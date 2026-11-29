@@ -1,0 +1,462 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/session-gate/internal/tools"
+)
+
+type startSessionIn struct {
+	Reason    string `json:"reason,omitempty" jsonschema:"One short sentence shown to the user on the approval screen, saying what you want to do."`
+	TOTPCode  string `json:"totp_code,omitempty" jsonschema:"A 6-digit code the user gave you from their authenticator app. With a valid code the session starts immediately."`
+	RequestID string `json:"request_id,omitempty" jsonschema:"The request_id from an earlier start_session call. Pass it after the user says they approved, to receive the session token."`
+}
+
+type endSessionIn struct {
+	SessionToken string `json:"session_token" jsonschema:"The session token from start_session."`
+}
+
+type runCommandIn struct {
+	SessionToken   string `json:"session_token" jsonschema:"The session token from start_session."`
+	Command        string `json:"command" jsonschema:"Shell command line. Runs in the user's login shell with no stdin (interactive prompts will not work)."`
+	Cwd            string `json:"cwd,omitempty" jsonschema:"Working directory: absolute, ~/..., or relative to the home directory. Default: the home directory."`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"Kill the command after this many seconds. Default 60."`
+}
+
+type readFileIn struct {
+	SessionToken string `json:"session_token" jsonschema:"The session token from start_session."`
+	Path         string `json:"path" jsonschema:"File path: absolute, ~/..., or relative to the home directory."`
+	Offset       int64  `json:"offset,omitempty" jsonschema:"Byte offset to start reading from. Default 0."`
+	MaxBytes     int    `json:"max_bytes,omitempty" jsonschema:"Maximum number of bytes to return."`
+}
+
+type writeFileIn struct {
+	SessionToken string `json:"session_token" jsonschema:"The session token from start_session."`
+	Path         string `json:"path" jsonschema:"File path: absolute, ~/..., or relative to the home directory."`
+	Content      string `json:"content" jsonschema:"The content to write."`
+	Encoding     string `json:"encoding,omitempty" jsonschema:"utf-8 (default) or base64 for binary content."`
+	Mode         string `json:"mode,omitempty" jsonschema:"overwrite (default; replaces the file atomically), append, or create (fails if the file exists)."`
+	CreateDirs   bool   `json:"create_dirs,omitempty" jsonschema:"Create missing parent directories."`
+}
+
+func (s *Server) addTools() {
+	tc := s.opts.Tools.Config()
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:  "start_session",
+		Title: "Start a session",
+		Description: `Start a session on the user's computer. The user must approve it. Pass the session_token you get to every other tool.
+
+- If the user already gave you a 6-digit authenticator code (for example "connect to my laptop, 603501"), call start_session with totp_code right away. The session starts immediately.
+- Otherwise call start_session without arguments. You get a verification code and a request_id. Tell the user the code and ask them to approve the request on their phone or from the Session Gate menu-bar icon. Then STOP and wait for their reply. Do not call start_session again until they answer.
+- When the user says they approved it, call start_session with request_id to receive the session_token. If they give you a 6-digit code instead, pass request_id and totp_code.`,
+		Annotations: &mcp.ToolAnnotations{Title: "Start a session", ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
+	}, s.startSession)
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "end_session",
+		Title:       "End the session",
+		Description: "End the current session. Call this when you are done with the user's computer.",
+		Annotations: &mcp.ToolAnnotations{Title: "End the session", DestructiveHint: ptr(false), IdempotentHint: true, OpenWorldHint: ptr(false)},
+	}, s.endSession)
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:  "run_command",
+		Title: "Run a command",
+		Description: fmt.Sprintf(`Run a shell command on the user's computer and return its exit code, stdout and stderr.
+
+- Runs with the user's permissions in their login shell, with no stdin.
+- Default timeout is %d s, maximum %d s. On timeout the command and all its child processes are killed.
+- Output above about %d KB is cut in the middle (the start and end are kept).
+- Use it for short, self-contained commands. For anything long-running, start it in the background and redirect its output to a file.`,
+			int(tc.DefaultTimeout/time.Second), int(tc.MaxTimeout/time.Second), tc.MaxOutputBytes/1000),
+		Annotations: &mcp.ToolAnnotations{Title: "Run a command", DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
+	}, s.runCommand)
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:  "read_file",
+		Title: "Read a file",
+		Description: fmt.Sprintf(`Read a file on the user's computer. Text is returned as UTF-8; binary content is returned base64-encoded.
+Returns at most %d KB per call. If the result says it was truncated, call again with the given offset to read more.`, tc.MaxReadBytes/1000),
+		Annotations: &mcp.ToolAnnotations{Title: "Read a file", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
+	}, s.readFile)
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:  "write_file",
+		Title: "Write a file",
+		Description: fmt.Sprintf(`Write a file on the user's computer (up to %d MB).
+In the default "overwrite" mode the file is replaced atomically and keeps its permissions. If the path is a symlink, its target is written.`, tc.MaxWriteBytes>>20),
+		Annotations: &mcp.ToolAnnotations{Title: "Write a file", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
+	}, s.writeFile)
+}
+
+// ---- start_session / end_session ----
+
+func (s *Server) startSession(ctx context.Context, req *mcp.CallToolRequest, in startSessionIn) (*mcp.CallToolResult, any, error) {
+	src := source(req)
+	id := strings.TrimSpace(in.RequestID)
+	code := strings.TrimSpace(in.TOTPCode)
+	switch {
+	case id == "" && code != "":
+		return s.startWithCode(in.Reason, code, src), nil, nil
+	case id == "":
+		return s.newRequest(in.Reason, src), nil, nil
+	case code != "":
+		if res := s.approveWithCode(id, code, src); res != nil {
+			return res, nil, nil
+		}
+	}
+	return s.claim(id, src), nil, nil
+}
+
+// checkCode verifies a TOTP code under the global lockout. It returns nil
+// if the code is valid, otherwise a result to send back. label names what
+// the code was for, for the audit log.
+func (s *Server) checkCode(code, src, label string) *mcp.CallToolResult {
+	if s.opts.TOTP == nil || !s.opts.TOTP.Enrolled() {
+		return toolError("Authenticator codes are not set up on this Session Gate. Call start_session without totp_code to ask the user to approve on their phone instead.")
+	}
+	if ok, retry := s.totpLockout.Check("totp"); !ok {
+		return toolError("Too many wrong codes. Code entry is locked for %s. Call start_session without totp_code to ask the user to approve on their phone instead.", roundUp(retry))
+	}
+	valid, err := s.opts.TOTP.Verify(code)
+	if err != nil {
+		s.opts.Logger.Error("totp verification", "err", err)
+		return toolError("Could not check the code (internal error). Call start_session without totp_code to ask the user to approve on their phone instead.")
+	}
+	if valid {
+		s.totpLockout.Succeed("totp")
+		return nil
+	}
+	locked := s.totpLockout.Fail("totp")
+	s.opts.Audit.Record(audit.Entry{
+		Event: audit.EventAuthFailed, Outcome: audit.OutcomeDenied, Source: src,
+		Summary: "Wrong or reused authenticator code (" + label + ")",
+	})
+	if locked {
+		s.opts.Audit.Record(audit.Entry{Event: audit.EventLockout, Outcome: audit.OutcomeDenied, Source: src,
+			Summary: "Too many wrong authenticator codes; code entry locked"})
+	}
+	return toolError("Wrong, expired or already-used code.")
+}
+
+// startWithCode opens a session immediately from an authenticator code given
+// up front. No approval request is created and no notification is sent.
+func (s *Server) startWithCode(reason, code, src string) *mcp.CallToolResult {
+	if res := s.checkCode(code, src, "start_session"); res != nil {
+		if res.IsError && strings.HasPrefix(textOf(res), "Wrong") {
+			return toolError("Wrong, expired or already-used code. Codes are valid for about 30 to 60 seconds and work only once. Do not retry automatically: ask the user for the code currently shown in their authenticator app, or call start_session without totp_code to ask them to approve on their phone.")
+		}
+		return res
+	}
+	res, err := s.opts.Gate.StartDirect(reason, src, gate.MethodTOTP)
+	if err != nil {
+		return toolError("%s.", capitalize(err.Error()))
+	}
+	s.opts.Audit.Record(audit.Entry{
+		Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: res.Request.ID, Source: src,
+		Summary: fmt.Sprintf("Session %s approved with an authenticator code given up front: %s", res.Request.Code, orDash(res.Request.Reason)),
+	})
+	return s.sessionStarted(res, src)
+}
+
+func textOf(r *mcp.CallToolResult) string {
+	var b strings.Builder
+	for _, c := range r.Content {
+		if t, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(t.Text)
+		}
+	}
+	return b.String()
+}
+
+func (s *Server) newRequest(reason, src string) *mcp.CallToolResult {
+	ways := s.approvalWays()
+	if len(ways) == 0 {
+		return toolError("Session Gate on the user's computer isn't set up to approve sessions yet. Ask the user to open Session Gate's setup page on their computer (menu-bar icon → Open setup page…) and connect their phone. Do not retry automatically.")
+	}
+	if !s.startLimit.Allow("") {
+		return toolError("Too many session requests recently. Ask the user to approve or deny the ones already waiting, or try again later. Do not retry automatically.")
+	}
+	r, err := s.opts.Gate.CreateRequest(reason, src)
+	if err != nil {
+		return toolError("%s. Do not retry automatically.", capitalize(err.Error()))
+	}
+	s.opts.Audit.Record(audit.Entry{
+		Event: audit.EventSessionRequested, Outcome: audit.OutcomeOK, RequestID: r.ID, Source: src,
+		Summary: fmt.Sprintf("Session requested (%s): %s", r.Code, orDash(r.Reason)),
+	})
+	return text(`Approval requested.
+
+Verification code: %s
+request_id: %s
+
+Ask the user to approve Session Gate request %s %s.
+
+Do not call start_session again yet. Wait until the user tells you they approved it (or gives you a code). Then call start_session with request_id%s.
+The request expires in %s.`,
+		r.Code, r.ID, r.Code, joinOr(ways), totpHint(s), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
+}
+
+// approvalWays lists, for Claude to relay, how the user can approve.
+func (s *Server) approvalWays() []string {
+	ap := Approvers{Phones: 1, PushDevices: 1}
+	if s.opts.Approvers != nil {
+		ap = s.opts.Approvers()
+	}
+	var ways []string
+	switch {
+	case ap.PushDevices > 0:
+		ways = append(ways, "on their phone (they'll get a notification)")
+	case ap.Phones > 0:
+		ways = append(ways, "in the Session Gate app on their phone")
+	}
+	if ap.TouchID {
+		ways = append(ways, "with Touch ID on their computer (Session Gate menu-bar icon)")
+	}
+	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
+		ways = append(ways, "by telling you the 6-digit code from their authenticator app")
+	}
+	return ways
+}
+
+func joinOr(items []string) string {
+	switch len(items) {
+	case 0:
+		return ""
+	case 1:
+		return items[0]
+	case 2:
+		return items[0] + ", or " + items[1]
+	}
+	return strings.Join(items[:len(items)-1], ", ") + ", or " + items[len(items)-1]
+}
+
+func totpHint(s *Server) string {
+	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
+		return " (plus totp_code, if they gave you one)"
+	}
+	return ""
+}
+
+// approveWithCode verifies a TOTP code for a pending request. It returns a
+// result only on failure; on success the caller proceeds to claim.
+func (s *Server) approveWithCode(id, code, src string) *mcp.CallToolResult {
+	r, ok := s.opts.Gate.Request(id)
+	if !ok {
+		return toolError("%s", capitalize(gate.ErrUnknownRequest.Error()))
+	}
+	if r.State != gate.StatePending {
+		return nil // already approved (another method won), denied or expired: claim reports it
+	}
+	if res := s.checkCode(code, src, "request "+r.Code); res != nil {
+		if !strings.HasPrefix(textOf(res), "Wrong") {
+			return res
+		}
+		r, _ = s.opts.Gate.RecordCodeFailure(id)
+		if r.State == gate.StateDenied {
+			return toolError("Wrong code. Request %s was cancelled after %d wrong codes. Call start_session to make a new request when the user is ready.", r.Code, s.opts.Gate.Config().MaxCodeAttempts)
+		}
+		return toolError("Wrong, expired or already-used code. Ask the user for the code currently shown in their authenticator app, then call start_session with request_id and totp_code again.")
+	}
+	if _, err := s.opts.Gate.Approve(id, gate.MethodTOTP); err != nil {
+		return nil // another method approved it in the meantime; claim reports it
+	}
+	s.opts.Audit.Record(audit.Entry{
+		Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: id, Source: src,
+		Summary: fmt.Sprintf("Request %s approved with an authenticator code", r.Code),
+	})
+	return nil
+}
+
+func (s *Server) claim(id, src string) *mcp.CallToolResult {
+	res, err := s.opts.Gate.Claim(id)
+	switch {
+	case err != nil:
+		return toolError("%s.", capitalize(err.Error()))
+	case res.Token == "":
+		return text(`Request %s is still waiting for the user's approval.
+
+Do not retry automatically. Wait for the user to tell you they approved it (or to give you a 6-digit code). Then call start_session with request_id again.`, res.Request.Code)
+	}
+	return s.sessionStarted(res, src)
+}
+
+func (s *Server) sessionStarted(res gate.ClaimResult, src string) *mcp.CallToolResult {
+	cfg := s.opts.Gate.Config()
+	sess := res.Session
+	s.opts.Audit.Record(audit.Entry{
+		Event: audit.EventSessionStarted, Outcome: audit.OutcomeOK, RequestID: res.Request.ID, SessionID: sess.ID, Source: src,
+		Summary: fmt.Sprintf("Session %s started (approved %s)", sess.RequestCode, sess.ApprovedVia.Describe()),
+	})
+	return text(`Session started (approved %s).
+
+session_token: %s
+
+Pass session_token to run_command, read_file and write_file. The session ends after %s without use, %s after it started at the latest (%s), or when the user revokes it. Call end_session when you are done.`,
+		sess.ApprovedVia.Describe(), res.Token, humanDuration(cfg.IdleTimeout), humanDuration(cfg.MaxLifetime), sess.EndsAt.UTC().Format("2006-01-02 15:04 UTC"))
+}
+
+func (s *Server) endSession(ctx context.Context, req *mcp.CallToolRequest, in endSessionIn) (*mcp.CallToolResult, any, error) {
+	sess, err := s.opts.Gate.EndByToken(in.SessionToken)
+	if err != nil {
+		var ended *gate.SessionEndedError
+		if errors.As(err, &ended) {
+			return text("The session had already ended (%s).", ended.Reason), nil, nil
+		}
+		return toolError("%s", capitalize(err.Error())), nil, nil
+	}
+	s.opts.Audit.Record(audit.Entry{
+		Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: sess.ID, Source: source(req),
+		Summary: "Session ended by Claude (end_session)",
+	})
+	return text("Session ended."), nil, nil
+}
+
+// ---- run_command / read_file / write_file ----
+
+func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in runCommandIn) (*mcp.CallToolResult, any, error) {
+	sess, deny := s.authorize(req, "run_command", in.SessionToken)
+	if deny != nil {
+		return deny, nil, nil
+	}
+	start := time.Now()
+	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, time.Duration(in.TimeoutSeconds)*time.Second)
+	entry := audit.Entry{
+		Event: audit.EventToolCall, Tool: "run_command", SessionID: sess.ID, Source: source(req),
+		Summary:    truncate(in.Command, 300),
+		DurationMS: time.Since(start).Milliseconds(),
+		Detail:     map[string]any{"command": truncate(in.Command, 4000), "cwd": in.Cwd},
+	}
+	if err != nil {
+		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
+		s.opts.Audit.Record(entry)
+		return toolError("%s", capitalize(err.Error())), nil, nil
+	}
+	entry.Outcome = audit.OutcomeOK
+	entry.Detail["cwd"] = res.Cwd
+	entry.Detail["exit_code"] = res.ExitCode
+	entry.Detail["stdout_bytes"] = res.StdoutBytes
+	entry.Detail["stderr_bytes"] = res.StderrBytes
+	if res.TimedOut {
+		entry.Detail["timed_out"] = true
+	}
+	s.opts.Audit.Record(entry)
+	return text("%s", formatCommand(res)), nil, nil
+}
+
+func formatCommand(r tools.CommandResult) string {
+	var b strings.Builder
+	switch {
+	case r.TimedOut:
+		fmt.Fprintf(&b, "Timed out after %.1f s; the command and its child processes were killed.\n", r.Duration.Seconds())
+	case r.Signal != "":
+		fmt.Fprintf(&b, "Killed by signal %s after %.1f s.\n", r.Signal, r.Duration.Seconds())
+	default:
+		fmt.Fprintf(&b, "Exit code %d after %.1f s.\n", r.ExitCode, r.Duration.Seconds())
+	}
+	fmt.Fprintf(&b, "cwd: %s\n", r.Cwd)
+	stream := func(name, content string, total int64) {
+		if total == 0 {
+			fmt.Fprintf(&b, "\n%s: (empty)\n", name)
+			return
+		}
+		fmt.Fprintf(&b, "\n%s (%d bytes):\n%s", name, total, content)
+		if !strings.HasSuffix(content, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	stream("stdout", r.Stdout, r.StdoutBytes)
+	stream("stderr", r.Stderr, r.StderrBytes)
+	if r.Truncated {
+		b.WriteString("\n(Output was truncated in the middle. Redirect to a file and use read_file to see all of it.)\n")
+	}
+	return b.String()
+}
+
+func (s *Server) readFile(ctx context.Context, req *mcp.CallToolRequest, in readFileIn) (*mcp.CallToolResult, any, error) {
+	sess, deny := s.authorize(req, "read_file", in.SessionToken)
+	if deny != nil {
+		return deny, nil, nil
+	}
+	res, err := s.opts.Tools.ReadFile(in.Path, in.Offset, in.MaxBytes)
+	entry := audit.Entry{
+		Event: audit.EventToolCall, Tool: "read_file", SessionID: sess.ID, Source: source(req),
+		Summary: "read " + in.Path, Detail: map[string]any{"path": in.Path, "offset": in.Offset},
+	}
+	if err != nil {
+		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
+		s.opts.Audit.Record(entry)
+		return toolError("%s", capitalize(err.Error())), nil, nil
+	}
+	entry.Outcome, entry.Summary = audit.OutcomeOK, "read "+res.Path
+	entry.Detail["path"], entry.Detail["bytes_read"] = res.Path, res.BytesRead
+	s.opts.Audit.Record(entry)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s — %d bytes total", res.Path, res.Size)
+	if res.BytesRead > 0 {
+		fmt.Fprintf(&b, "; bytes %d–%d", res.Offset, res.Offset+int64(res.BytesRead)-1)
+	}
+	if res.Encoding == "base64" {
+		b.WriteString(" (binary, base64-encoded)")
+	}
+	b.WriteString(":\n")
+	b.WriteString(res.Content)
+	if res.Truncated {
+		fmt.Fprintf(&b, "\n\n(Truncated: %d more bytes. Call read_file with offset=%d to continue.)", res.Size-res.NextOffset, res.NextOffset)
+	}
+	return text("%s", b.String()), nil, nil
+}
+
+func (s *Server) writeFile(ctx context.Context, req *mcp.CallToolRequest, in writeFileIn) (*mcp.CallToolResult, any, error) {
+	sess, deny := s.authorize(req, "write_file", in.SessionToken)
+	if deny != nil {
+		return deny, nil, nil
+	}
+	res, err := s.opts.Tools.WriteFile(in.Path, in.Content, in.Encoding, in.Mode, in.CreateDirs)
+	entry := audit.Entry{
+		Event: audit.EventToolCall, Tool: "write_file", SessionID: sess.ID, Source: source(req),
+		Summary: "write " + in.Path, Detail: map[string]any{"path": in.Path, "mode": orDefault(in.Mode, tools.ModeOverwrite)},
+	}
+	if err != nil {
+		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
+		s.opts.Audit.Record(entry)
+		return toolError("%s", capitalize(err.Error())), nil, nil
+	}
+	entry.Outcome = audit.OutcomeOK
+	entry.Summary = fmt.Sprintf("write %s (%d bytes)", res.Path, res.BytesWritten)
+	entry.Detail["path"], entry.Detail["bytes"], entry.Detail["sha256"] = res.Path, res.BytesWritten, res.SHA256
+	s.opts.Audit.Record(entry)
+	verb := "Wrote"
+	if in.Mode == tools.ModeAppend {
+		verb = "Appended"
+	}
+	created := ""
+	if res.Created {
+		created = " (new file)"
+	}
+	return text("%s %d bytes to %s%s.", verb, res.BytesWritten, res.Path, created), nil, nil
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
+func orDefault(s, d string) string {
+	if s == "" {
+		return d
+	}
+	return s
+}
