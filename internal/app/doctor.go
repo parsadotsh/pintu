@@ -12,7 +12,6 @@ import (
 	"github.com/parsadotsh/session-gate/internal/localauth"
 	"github.com/parsadotsh/session-gate/internal/secrets"
 	"github.com/parsadotsh/session-gate/internal/store"
-	"github.com/parsadotsh/session-gate/internal/tray"
 )
 
 // Doctor prints a diagnostic report without changing anything. It returns
@@ -23,7 +22,7 @@ func Doctor(opts Options) int {
 	bad := func(name, detail string) { problems++; fmt.Printf("  ✗ %-20s %s\n", name, detail) }
 	info := func(name, detail string) { fmt.Printf("  · %-20s %s\n", name, detail) }
 
-	fmt.Printf("Session Gate %s (%s/%s, %s)\n\n", opts.Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+	fmt.Printf("Sesame %s (%s/%s, %s)\n\n", opts.Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
 	info("data folder", opts.DataDir)
 
 	cfgPath := filepath.Join(opts.DataDir, "config.json")
@@ -91,10 +90,10 @@ func Doctor(opts Options) int {
 	} else {
 		info("Touch ID", why)
 	}
-	if tray.Available {
-		ok("menu bar", "available")
+	if desktopAvailable() {
+		ok("desktop", "available (window and "+map[bool]string{true: "menu bar", false: "system tray"}[runtime.GOOS == "darwin"]+")")
 	} else {
-		info("menu bar", "not in this build (run with --headless)")
+		info("desktop", "no display: Sesame runs headless and prints a link to its page")
 	}
 	fmt.Println()
 	if problems > 0 {

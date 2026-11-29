@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/parsadotsh/session-gate/internal/localui"
 	"io"
 	"net"
 	"net/http"
@@ -171,7 +172,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// The OAuth connection survives the restart: refresh, then use the API.
-	setup, base = setupClient(t, a.App)
+	setup, base = setupClient(t, a)
 	getJSON(t, setup, base+"/api/state", &state)
 	tok3 := tokenRequest(t, oauthIssuer(state.Connector.URL)+"/oauth/token", url.Values{
 		"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID}})
@@ -308,7 +309,7 @@ func mcpStatus(t *testing.T, mcpURL, bearer string) int {
 	return resp.StatusCode
 }
 
-func setupClient(t *testing.T, a *App) (*http.Client, string) {
+func setupClient(t *testing.T, a *running) (*http.Client, string) {
 	t.Helper()
 	jar, _ := cookiejar.New(nil)
 	c := &http.Client{Jar: jar}
@@ -323,6 +324,7 @@ func setupClient(t *testing.T, a *App) (*http.Client, string) {
 
 type running struct {
 	*App
+	setup  *localui.Server
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -341,7 +343,11 @@ func start(t *testing.T, opts Options) *running {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &running{App: a, cancel: cancel, done: make(chan struct{})}
+	setup, err := localui.Start(a.uiDeps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &running{App: a, setup: setup, cancel: cancel, done: make(chan struct{})}
 	go func() { a.network.Run(ctx, a.router()); close(r.done) }()
 	t.Cleanup(func() {
 		select {

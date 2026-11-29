@@ -199,6 +199,12 @@ async function main() {
     assert.match(link, /\/r\/req_/); ok("start_session gives a per-request link: " + link.replace(/req_.*/, "req_…"));
     await mac.waitForSelector(".pending-card");
     await shot(mac, "dashboard-pending");
+    // The tray panel (in the app it opens by itself for a new request).
+    const panel = await desk.newPage({ viewport: { width: 360, height: 420 } });
+    watch(panel, "panel");
+    await panel.goto(new URL("/panel", mac.url()).href);
+    await panel.waitForSelector(".pp-req");
+    await shot(panel, "panel-request", { full: false });
 
     const p1 = await phone.newPage();
     watch(p1, "request");
@@ -225,6 +231,9 @@ async function main() {
     await mac.waitForSelector("#session-list .row");
     await mac.waitForSelector(".log .cmd");
     await shot(mac, "dashboard-active");
+    await panel.waitForSelector(".pp-body .row");
+    await shot(panel, "panel-sessions", { full: false });
+    await panel.close();
 
     // ---------- request page states ----------
     console.log("\nRequest page states");
@@ -283,7 +292,7 @@ async function main() {
     await p3.waitForSelector("#pending-list .panel");
     await shot(p3, "phone-dashboard");
     await p3.click("#pending-list >> text=Approve");
-    await p3.waitForSelector("text=Approved. Claude continues on its own.");
+    await p3.waitForSelector("text=Approved. Claude carries on by itself.");
     ok("approved from the phone dashboard");
 
     // ---------- consent page with a passkey, and from the phone ----------

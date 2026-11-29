@@ -24,6 +24,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,6 +101,21 @@ type Deps struct {
 	OnChanged    func() // e.g. to refresh the tray
 }
 
+// Desktop is what the page can ask of the desktop app around it (the Wails
+// window). It is nil when the page is served over loopback (--headless).
+type Desktop struct {
+	OpenURL   func(url string) error // in the default browser
+	Copy      func(text string) error
+	ShowMain  func()           // the main window (from the tray panel)
+	HidePanel func()           // the tray panel
+	PanelSize func(height int) // fit the tray panel to its content
+	Quit      func()
+	// Autostart: whether Sesame opens at login.
+	Autostart    func() (bool, error)
+	SetAutostart func(bool) error
+	OS           string // "darwin", "windows", "linux"
+}
+
 // SessionLimits are shown on the page.
 type SessionLimits struct {
 	Idle, Max time.Duration
@@ -106,10 +123,11 @@ type SessionLimits struct {
 
 // Server is the setup page.
 type Server struct {
-	d      Deps
-	ln     net.Listener
-	port   string
-	cookie string // session secret held in the browser's cookie
+	d       Deps
+	desktop *Desktop // nil over loopback
+	ln      net.Listener
+	port    string
+	cookie  string // session secret held in the browser's cookie
 
 	mu     sync.Mutex
 	launch map[[32]byte]time.Time
@@ -121,24 +139,39 @@ type Server struct {
 
 const cookieName = "sg_setup"
 
-// Start listens on a random loopback port.
-func Start(d Deps) (*Server, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
-	}
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
+func newServer(d Deps) *Server {
 	sub, _ := fs.Sub(staticFS, "static")
-	s := &Server{
-		d: d, ln: ln, port: port, cookie: randomString(32),
+	return &Server{
+		d: d, cookie: randomString(32),
 		launch:      map[[32]byte]time.Time{},
 		static:      http.FileServerFS(sub),
 		assets:      http.FileServerFS(webapp.Assets()),
 		crossOrigin: http.NewCrossOriginProtection(),
 	}
+}
+
+// Start listens on a random loopback port, for --headless and for systems
+// without a desktop. The page is opened with LaunchURL.
+func Start(d Deps) (*Server, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	s := newServer(d)
+	s.ln = ln
+	_, s.port, _ = net.SplitHostPort(ln.Addr().String())
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
 	return s, nil
+}
+
+// Embedded returns the page as a handler for the desktop app's own window
+// (the Wails asset server). It has no network listener: only Sesame's own
+// windows can reach it, so the launch link and cookie aren't needed.
+func Embedded(d Deps, desktop *Desktop) http.Handler {
+	s := newServer(d)
+	s.desktop = desktop
+	return http.HandlerFunc(s.serve)
 }
 
 // LaunchURL returns a one-time link that opens the setup page.
@@ -159,18 +192,13 @@ func (s *Server) LaunchURL() string {
 // Close stops the server.
 func (s *Server) Close() error { return s.ln.Close() }
 
+// ServeHTTP serves the loopback page.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// DNS rebinding: only accept requests addressed to the loopback name.
 	if r.Host != "127.0.0.1:"+s.port && r.Host != "localhost:"+s.port {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "no-store")
-
 	if tok, ok := strings.CutPrefix(r.URL.Path, "/launch/"); ok {
 		s.handleLaunch(w, r, tok)
 		return
@@ -182,13 +210,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "Open this page from the Sesame icon in the menu bar (Open Sesame…).")
 		return
 	}
+	s.serve(w, r)
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+
 	if strings.HasPrefix(r.URL.Path, "/api/") {
-		s.crossOrigin.Handler(http.HandlerFunc(s.api)).ServeHTTP(w, r)
+		rec := &statusRecorder{ResponseWriter: w, status: 200}
+		s.crossOrigin.Handler(http.HandlerFunc(s.api)).ServeHTTP(rec, r)
+		if rec.status >= 400 && rec.status != http.StatusConflict && s.d.Logger != nil {
+			s.d.Logger.Info("page request failed", "path", r.URL.Path, "status", rec.status,
+				"origin", r.Header.Get("Origin"), "fetch_site", r.Header.Get("Sec-Fetch-Site"), "host", r.Host)
+		}
 		return
 	}
 	switch p := r.URL.Path; {
-	case p == "/", p == "/setup.js", p == "/setup.css", strings.HasPrefix(p, "/img/"):
+	case p == "/", p == "/setup.js", p == "/setup.css", p == "/panel.js":
 		s.static.ServeHTTP(w, r)
+	case p == "/panel":
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/panel.html"
+		serveIndexless(w, r2, s.static)
 	case p == "/assets/icon-192.png":
 		w.Header().Set("Content-Type", "image/png")
 		w.Write(icon.AppPNG(192))
@@ -392,6 +439,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 
+	case strings.HasPrefix(route, "desktop/") && post:
+		s.apiDesktop(w, r, strings.TrimPrefix(route, "desktop/"))
+
 	case route == "sessions/revoke-all" && post:
 		n := s.d.Gate.RevokeAll()
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "setup page",
@@ -413,6 +463,53 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// apiDesktop is what the page asks of the desktop app around it.
+func (s *Server) apiDesktop(w http.ResponseWriter, r *http.Request, action string) {
+	d := s.desktop
+	if d == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var body struct {
+		URL    string `json:"url"`
+		Text   string `json:"text"`
+		On     bool   `json:"on"`
+		Height int    `json:"height"`
+	}
+	json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body)
+	var err error
+	switch action {
+	case "open":
+		// Links the page shows: Tailscale's pages, the passkey page.
+		u, perr := url.Parse(body.URL)
+		if perr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			writeError(w, http.StatusBadRequest, "That link can't be opened.")
+			return
+		}
+		err = d.OpenURL(u.String())
+	case "copy":
+		err = d.Copy(body.Text)
+	case "show":
+		d.ShowMain()
+	case "hide-panel":
+		d.HidePanel()
+	case "panel-size":
+		d.PanelSize(body.Height)
+	case "quit":
+		d.Quit()
+	case "autostart":
+		err = d.SetAutostart(body.On)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
 }
 
 // apiRequest approves (Touch ID) or denies a session request or a
@@ -451,13 +548,21 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		return
 	}
 	touch, detail := s.d.TouchID()
+	var desk any
+	if s.desktop != nil {
+		on, err := s.desktop.Autostart()
+		desk = map[string]any{"os": s.desktop.OS, "autostart": on && err == nil}
+	}
 	writeJSON(w, map[string]any{
+		"desktop":       desk,
+		"os":            runtime.GOOS,
 		"version":       s.d.Version,
 		"mode":          s.d.Mode,
 		"data_dir":      s.d.DataDir,
 		"network":       s.d.Network(),
 		"setup_done":    s.d.SetupDone(),
 		"approval_url":  s.d.App.URL(),
+		"request_base":  s.d.App.RequestURL(""),
 		"approval_page": s.d.ApprovalPage,
 		"fix": map[string]string{
 			"dns_url": netx.AdminDNSURL, "policy_url": netx.AdminPolicyURL, "machines_url": netx.AdminMachinesURL,
@@ -522,4 +627,26 @@ func randomString(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// serveIndexless serves one file through h without http.FileServer's
+// redirect of "/x.html" to "/x".
+func serveIndexless(w http.ResponseWriter, r *http.Request, h http.Handler) {
+	b, err := fs.ReadFile(staticFS, "static"+r.URL.Path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(b)
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
 }

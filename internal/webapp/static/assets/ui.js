@@ -42,12 +42,12 @@ export const spinner = () => h("span", { class: "spin", "aria-hidden": "true" })
 // Durations, the way people say them: "less than a minute", "14 minutes",
 // "3 hours", "30 days".
 export function duration(seconds) {
-  const s = Math.max(0, Math.round(seconds));
   const plural = (n, unit) => n === 1 ? `1 ${unit}` : `${n} ${unit}s`;
-  if (s < 60) return "less than a minute";
-  if (s < 7200 && s % 3600 !== 0) return plural(Math.round(s / 60), "minute");
-  if (s < 172800) return plural(Math.round(s / 3600), "hour");
-  return plural(Math.round(s / 86400), "day");
+  if (seconds < 59.5) return "less than a minute";
+  const m = Math.round(seconds / 60);
+  if (m < 120 && m % 60 !== 0) return plural(m, "minute");
+  if (m < 2880) return plural(Math.round(m / 60), "hour");
+  return plural(Math.round(m / 1440), "day");
 }
 const secondsFrom = (iso) => (Date.now() - new Date(iso).getTime()) / 1000;
 export function ago(iso) {
@@ -105,7 +105,8 @@ export function copyButton(getText, label = "Copy") {
   const btn = h("button", { class: "btn small", type: "button" }, icon("copy"), label);
   btn.addEventListener("click", async () => {
     try {
-      await navigator.clipboard.writeText(typeof getText === "function" ? getText() : getText);
+      const text = typeof getText === "function" ? getText() : getText;
+      if (copier) await copier(text); else await navigator.clipboard.writeText(text);
       btn.replaceChildren(icon("check"), "Copied");
     } catch {
       btn.replaceChildren("Press ⌘C to copy");
@@ -222,3 +223,20 @@ export function toast(text, tone = "") {
   clearTimeout(el._t);
   el._t = setTimeout(() => { el.className = "toast"; }, 3200);
 }
+
+// Words that differ by operating system.
+export function words(os) {
+  switch (os) {
+    case "darwin":
+      return { computer: "this Mac", Computer: "This Mac", tray: "menu bar", local: "Touch ID", keychain: "keychain items" };
+    case "windows":
+      return { computer: "this PC", Computer: "This PC", tray: "system tray", local: "Windows Hello", keychain: "saved credentials" };
+    default:
+      return { computer: "this computer", Computer: "This computer", tray: "system tray", local: "", keychain: "saved credentials" };
+  }
+}
+
+// In the desktop app, copying goes through the app (the web view's
+// clipboard API isn't always allowed).
+let copier = null;
+export function setCopier(f) { copier = f; }

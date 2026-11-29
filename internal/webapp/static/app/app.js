@@ -149,7 +149,7 @@ function renderPending(list) {
       say(note, "");
       try {
         await assertPasskey("approve", r.id);
-        say(note, "Approved. Claude continues on its own.", "ok");
+        say(note, "Approved. Claude carries on by itself.", "ok");
         approve.hidden = deny.hidden = true;
         setTimeout(refresh, 1500);
       } catch (e) { say(note, passkeyError(e), "err"); }
@@ -173,7 +173,7 @@ function renderSessions(list) {
     return;
   }
   $("session-list").replaceChildren(...list.map((s) => {
-    const btn = h("button", { class: "btn small danger", type: "button" }, "Revoke");
+    const btn = h("button", { class: "btn small danger", type: "button" }, "End");
     btn.onclick = () => busy(btn, async () => {
       try { await api("sessions/" + encodeURIComponent(s.id) + "/revoke", {}); } catch { /* already gone */ }
       refresh();

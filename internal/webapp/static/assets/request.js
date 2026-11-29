@@ -31,7 +31,7 @@ function done(kind, title, text) {
 function render() {
   const r = info;
   if (r.state === "approved" || r.state === "claimed") {
-    return done("ok", "Already approved", `Request ${r.code} was approved with ${via[r.approved_via] || "another method"}. Claude continues on its own.`);
+    return done("ok", "Already approved", `Request ${r.code} was approved with ${via[r.approved_via] || "another method"}. Claude carries on by itself.`);
   }
   if (r.state === "denied") return done("no", "Denied", `Request ${r.code} was denied. Claude can't use it.`);
   if (r.state === "expired") return done("no", "Request expired", "This approval link has expired. Ask Claude to start a new session.");
@@ -84,7 +84,7 @@ $("p-approve").addEventListener("click", () => {
       const begin = await api("passkey/begin", {});
       const assertion = await usePasskey(begin.options);
       info = await api("passkey/finish?ceremony=" + encodeURIComponent(begin.ceremony), assertion);
-      done("ok", "Approved", "Claude continues on its own. You can close this page.");
+      done("ok", "Approved", "Claude carries on by itself. You can close this page.");
     } catch (e) {
       if (e.status === 409 || e.status === 404) { acting = false; return refresh(); }
       say($("p-note"), passkeyError(e), "err");

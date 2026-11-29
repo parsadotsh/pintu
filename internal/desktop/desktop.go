@@ -1,0 +1,326 @@
+// Package desktop is Sesame's desktop shell (Wails): a tray icon with a
+// small attached panel for approving requests, and the main window for
+// setup, the dashboard and settings. Both windows load Sesame's own page
+// (package localui) through the Wails asset server, so the page has no
+// network listener at all.
+package desktop
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+)
+
+// Options configure the shell.
+type Options struct {
+	Handler  http.Handler // serves "/" (main window), "/panel" and "/api/…"
+	AppIcon  []byte       // PNG
+	TrayIcon []byte       // PNG; a black template image on macOS
+	Logger   *slog.Logger
+	// ShowMain opens the main window at start (first run).
+	ShowMain bool
+	// ConfirmQuit is asked before quitting; it returns the question to ask
+	// (e.g. when sessions are active), or "" to quit right away.
+	ConfirmQuit func() (title, message, ok string)
+	// OnQuit runs when the user quits (after any confirmation).
+	OnQuit func()
+	// InstanceID keeps one Sesame per data folder.
+	InstanceID string
+	// AutostartID registers "open at login"; empty disables it (development
+	// and test instances must never add themselves to the login items).
+	AutostartID string
+}
+
+// App is the running shell.
+type App struct {
+	opts  Options
+	app   *application.App
+	tray  *application.SystemTray
+	main  *application.WebviewWindow
+	panel *application.WebviewWindow
+
+	mu            sync.Mutex
+	pending       int
+	quitting      bool
+	fakeAutostart bool // when AutostartID is empty
+}
+
+const (
+	panelWidth  = 360
+	panelHeight = 420
+)
+
+// New prepares the shell. Call Run on the main goroutine.
+func New(opts Options) *App {
+	d := &App{opts: opts}
+	d.app = application.New(application.Options{
+		Name:        "Sesame",
+		Description: "Let Claude use this computer, only in sessions you approve.",
+		Icon:        opts.AppIcon,
+		Logger:      opts.Logger,
+		Assets:      application.AssetOptions{Handler: opts.Handler},
+		Mac: application.MacOptions{
+			// A tray app: no Dock icon, and closing the window doesn't quit.
+			ActivationPolicy: application.ActivationPolicyAccessory,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		Linux:   application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ProgramName: "sesame"},
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: opts.InstanceID,
+			// Opening Sesame again brings its window forward.
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) { d.ShowMain("") },
+		},
+		OnShutdown: func() {
+			if opts.OnQuit != nil {
+				opts.OnQuit()
+			}
+		},
+	})
+
+	d.main = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:      "main",
+		Title:     "Sesame",
+		Width:     780,
+		Height:    860,
+		MinWidth:  560,
+		MinHeight: 560,
+		URL:       "/",
+		Hidden:    !opts.ShowMain,
+		Mac: application.MacWindow{
+			TitleBar:                application.MacTitleBarHiddenInsetUnified,
+			InvisibleTitleBarHeight: 52,
+			Backdrop:                application.MacBackdropNormal,
+		},
+		BackgroundColour: application.NewRGB(0xf4, 0xf1, 0xea),
+		KeyBindings: map[string]func(application.Window){
+			"CmdOrCtrl+W": func(w application.Window) { w.Hide() },
+			"CmdOrCtrl+,": func(application.Window) { d.ShowMain("settings") },
+			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
+		},
+	})
+	// Closing the window hides it; Sesame keeps running in the tray.
+	d.main.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if d.isQuitting() {
+			return
+		}
+		d.main.Hide()
+		e.Cancel()
+	})
+
+	d.panel = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:            "panel",
+		Title:           "Sesame",
+		Width:           panelWidth,
+		Height:          panelHeight,
+		URL:             "/panel",
+		Frameless:       true,
+		Hidden:          true,
+		DisableResize:   true,
+		AlwaysOnTop:     true,
+		HideOnEscape:    true,
+		HideOnFocusLost: true,
+		Mac: application.MacWindow{
+			// A non-activating panel: showing it (for example when a request
+			// arrives) never takes the keyboard from the app you're using.
+			WindowClass: application.MacWindowClassPanel,
+			PanelPreferences: application.MacPanelPreferences{
+				FloatingPanel: true, NonActivating: true, BecomesKeyOnlyIfNeeded: true,
+			},
+			CornerRadius: 12,
+		},
+		Windows:          application.WindowsWindow{HiddenOnTaskbar: true},
+		BackgroundColour: application.NewRGB(0xf4, 0xf1, 0xea),
+		KeyBindings: map[string]func(application.Window){
+			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
+		},
+	})
+	d.panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if d.isQuitting() {
+			return
+		}
+		d.panel.Hide()
+		e.Cancel()
+	})
+
+	d.tray = d.app.SystemTray.New()
+	if runtime.GOOS == "darwin" {
+		d.tray.SetTemplateIcon(opts.TrayIcon)
+	} else {
+		d.tray.SetIcon(opts.TrayIcon)
+	}
+	d.tray.SetTooltip("Sesame")
+	menu := d.app.NewMenu()
+	menu.Add("Open Sesame…").OnClick(func(*application.Context) { d.ShowMain("") })
+	menu.AddSeparator()
+	menu.Add("Quit Sesame").OnClick(func(*application.Context) { d.Quit() })
+	d.tray.SetMenu(menu)
+	if runtime.GOOS == "linux" {
+		// Attached windows aren't reliable on Linux trays: left click opens
+		// the menu there.
+		d.tray.OnClick(func() { d.tray.OpenMenu() })
+	} else {
+		d.tray.AttachWindow(d.panel).WindowOffset(6)
+	}
+	return d
+}
+
+// Run shows the tray and blocks until Sesame quits. It must run on the
+// main goroutine.
+func (d *App) Run() error { return d.app.Run() }
+
+// ShowMain brings the main window forward, optionally on a view
+// ("settings", "dashboard").
+func (d *App) ShowMain(view string) {
+	application.InvokeAsync(func() {
+		d.panel.Hide()
+		if view != "" {
+			d.main.ExecJS(fmt.Sprintf("window.sesameShow && window.sesameShow(%q)", view))
+		}
+		d.app.Show()
+		d.main.Show()
+		d.main.Focus()
+	})
+}
+
+// RequestArrived shows the tray panel for a new request, unless the main
+// window is in front (the request is on screen already).
+func (d *App) RequestArrived() {
+	if runtime.GOOS == "linux" {
+		return
+	}
+	application.InvokeAsync(func() {
+		if d.main.IsVisible() && d.main.IsFocused() {
+			return
+		}
+		d.panel.ExecJS("window.sesameRefresh && window.sesameRefresh()")
+		d.tray.ShowWindow()
+	})
+}
+
+// HidePanel hides the tray panel.
+func (d *App) HidePanel() { application.InvokeAsync(func() { d.panel.Hide() }) }
+
+// SetPanelHeight fits the panel to its content.
+func (d *App) SetPanelHeight(h int) {
+	h = min(max(h, 160), 640)
+	d.opts.Logger.Debug("panel size", "height", h)
+	application.InvokeAsync(func() { d.panel.SetSize(panelWidth, h) })
+}
+
+// SetPending shows how many requests are waiting, next to the tray icon.
+func (d *App) SetPending(n int, headline string) {
+	d.mu.Lock()
+	d.pending = n
+	d.mu.Unlock()
+	application.InvokeAsync(func() {
+		if n > 0 {
+			d.tray.SetLabel(fmt.Sprint(n))
+			d.tray.SetTooltip(fmt.Sprintf("Sesame: %d waiting for approval", n))
+		} else {
+			d.tray.SetLabel("")
+			d.tray.SetTooltip("Sesame · " + headline)
+		}
+	})
+}
+
+// OpenURL opens a link in the default browser.
+func (d *App) OpenURL(u string) error { return d.app.Browser.OpenURL(u) }
+
+// Copy puts text on the clipboard.
+func (d *App) Copy(text string) error {
+	if !d.app.Clipboard.SetText(text) {
+		return fmt.Errorf("couldn't copy to the clipboard")
+	}
+	return nil
+}
+
+// Autostart reports whether Sesame opens at login.
+func (d *App) Autostart() (bool, error) {
+	if d.opts.AutostartID == "" {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.fakeAutostart, nil
+	}
+	return d.app.Autostart.IsEnabled()
+}
+
+// SetAutostart turns opening at login on or off.
+func (d *App) SetAutostart(on bool) error {
+	if d.opts.AutostartID == "" {
+		d.mu.Lock()
+		d.fakeAutostart = on
+		d.mu.Unlock()
+		return nil
+	}
+	if on {
+		return d.app.Autostart.EnableWithOptions(application.AutostartOptions{Identifier: d.opts.AutostartID})
+	}
+	return d.app.Autostart.Disable()
+}
+
+// Quit quits Sesame, asking first if ConfirmQuit says so. The question is
+// asked from a goroutine: the dialog itself runs on the main thread.
+func (d *App) Quit() {
+	go func() {
+		if d.shouldQuit() {
+			d.setQuitting()
+			d.app.Quit()
+		}
+	}()
+}
+
+func (d *App) shouldQuit() bool {
+	if d.isQuitting() || d.opts.ConfirmQuit == nil {
+		return true
+	}
+	title, message, ok := d.opts.ConfirmQuit()
+	if title == "" {
+		return true
+	}
+	answer := make(chan bool, 1)
+	dlg := d.app.Dialog.Question().SetTitle(title).SetMessage(message)
+	yes := dlg.AddButton(ok)
+	yes.OnClick(func() { answer <- true })
+	no := dlg.AddButton("Cancel")
+	no.OnClick(func() { answer <- false })
+	dlg.SetDefaultButton(no)
+	dlg.SetCancelButton(no)
+	dlg.Show()
+	select {
+	case v := <-answer:
+		if v {
+			d.setQuitting()
+		}
+		return v
+	case <-time.After(10 * time.Minute):
+		return false
+	}
+}
+
+func (d *App) isQuitting() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.quitting
+}
+
+func (d *App) setQuitting() {
+	d.mu.Lock()
+	d.quitting = true
+	d.mu.Unlock()
+}
+
+// Exec runs JavaScript in a window ("main" or "panel"); for tests.
+func (d *App) Exec(window, js string) {
+	w := d.main
+	if window == "panel" {
+		w = d.panel
+	}
+	application.InvokeAsync(func() { w.ExecJS(js) })
+}

@@ -14,14 +14,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/browser"
 	"github.com/parsadotsh/session-gate/internal/config"
+	"github.com/parsadotsh/session-gate/internal/desktop"
 	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/session-gate/internal/icon"
 	"github.com/parsadotsh/session-gate/internal/localauth"
 	"github.com/parsadotsh/session-gate/internal/localui"
 	"github.com/parsadotsh/session-gate/internal/mcpserver"
@@ -31,7 +33,6 @@ import (
 	"github.com/parsadotsh/session-gate/internal/store"
 	"github.com/parsadotsh/session-gate/internal/tools"
 	"github.com/parsadotsh/session-gate/internal/totp"
-	"github.com/parsadotsh/session-gate/internal/tray"
 	"github.com/parsadotsh/session-gate/internal/webapp"
 )
 
@@ -88,11 +89,11 @@ type App struct {
 	conn    *connector
 	tools   *tools.Tools
 	totp    *totp.Authenticator
-	setup   *localui.Server
 	network network
 
-	trayUpdates chan tray.Model
+	shell       *desktop.App // nil when headless
 	trayMu      sync.Mutex
+	lastPending map[string]bool
 
 	setupMu   sync.Mutex
 	setupDone bool
@@ -121,14 +122,21 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	defer a.db.Close()
 	a.stop = cancel
+	appForHarness = a
 
 	errc := make(chan error, 1)
 	go func() { errc <- a.network.Run(ctx, a.router()) }()
 	go a.sweep(ctx)
 
-	firstRun := a.needsSetup()
-	if opts.Headless || !tray.Available {
-		fmt.Printf("\nSesame %s is running (%s mode).\nOpen Sesame (this computer only): %s\n\n", opts.Version, a.cfg.Mode, a.setup.LaunchURL())
+	if opts.Headless || !desktopAvailable() {
+		// No desktop (a server, or --headless): the page is served on
+		// loopback and opened with a one-time link.
+		setup, err := localui.Start(a.uiDeps())
+		if err != nil {
+			return err
+		}
+		defer setup.Close()
+		fmt.Printf("\nSesame %s is running (%s mode).\nOpen Sesame (this computer only): %s\n\n", opts.Version, a.cfg.Mode, setup.LaunchURL())
 		select {
 		case <-ctx.Done():
 		case err := <-errc:
@@ -137,12 +145,32 @@ func Run(ctx context.Context, opts Options) error {
 		return nil
 	}
 
-	if firstRun {
-		go func() {
-			time.Sleep(500 * time.Millisecond)
-			a.openSetup()
-		}()
-	}
+	defer func() { shellForHarness = nil }()
+	a.shell = desktop.New(desktop.Options{
+		Handler: localui.Embedded(a.uiDeps(), &localui.Desktop{
+			OpenURL:   func(u string) error { return a.shell.OpenURL(u) },
+			Copy:      func(t string) error { return a.shell.Copy(t) },
+			ShowMain:  func() { a.shell.ShowMain("") },
+			HidePanel: func() { a.shell.HidePanel() },
+			PanelSize: func(h int) { a.shell.SetPanelHeight(h) },
+			Quit:      func() { a.shell.Quit() },
+			Autostart: func() (bool, error) { return a.shell.Autostart() },
+			SetAutostart: func(on bool) error {
+				a.markAutostartChosen()
+				return a.shell.SetAutostart(on)
+			},
+			OS: runtime.GOOS,
+		}),
+		AppIcon:     icon.AppPNG(512),
+		TrayIcon:    trayIcon(),
+		Logger:      a.logger,
+		ShowMain:    a.needsSetup(),
+		ConfirmQuit: a.confirmQuit,
+		OnQuit:      cancel,
+		InstanceID:  "dev.sesame.app" + a.instanceSuffix(),
+		AutostartID: a.autostartID(),
+	})
+	shellForHarness = a.shell
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -151,23 +179,59 @@ func Run(ctx context.Context, opts Options) error {
 				a.logger.Error("network stopped", "err", err)
 			}
 		}
-		tray.Quit()
+		a.shell.Quit()
 	}()
 	a.updateTray()
-	tray.Run(tray.Actions{
-		OpenSetup: a.openSetup,
-		OpenURL:   func(u string) { browser.Open(u) },
-		Approve:   func(id string) { go a.approveFromTray(id) },
-		Deny:      func(id string) { a.deny(id, "menu bar") },
-		RevokeAll: func() {
-			n := a.gate.RevokeAll()
-			a.web.LockAll()
-			a.audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "menu bar",
-				Summary: fmt.Sprintf("All sessions revoked from the menu bar (%d ended)", n)})
-		},
-		Quit: func() { cancel(); tray.Quit() },
-	}, a.trayUpdates)
-	return nil
+	return a.shell.Run()
+}
+
+// instanceSuffix tells development instances (another data folder) apart
+// from the real one.
+func (a *App) instanceSuffix() string {
+	if abs, _ := filepath.Abs(a.opts.DataDir); abs != DefaultDataDir() {
+		h := sha256.Sum256([]byte(abs))
+		return "." + hex.EncodeToString(h[:4])
+	}
+	return ""
+}
+
+// autostartID is the login-item identifier, only for the real instance.
+func (a *App) autostartID() string {
+	if a.instanceSuffix() != "" || harnessNetwork != nil {
+		return ""
+	}
+	return "dev.sesame.app"
+}
+
+// confirmQuit asks before quitting while Claude is using the computer:
+// with Sesame closed, Claude can't reach it.
+func (a *App) confirmQuit() (title, message, ok string) {
+	n := len(a.gate.Sessions())
+	if n == 0 {
+		return "", "", ""
+	}
+	if n == 1 {
+		return "Quit Sesame?", "Claude is using this computer in an active session. While Sesame is closed, Claude can't reach it.", "Quit"
+	}
+	return "Quit Sesame?", fmt.Sprintf("Claude is using this computer in %d active sessions. While Sesame is closed, Claude can't reach it.", n), "Quit"
+}
+
+// uiDeps are what Sesame's own page works with.
+func (a *App) uiDeps() localui.Deps {
+	gcfg := a.gate.Config()
+	return localui.Deps{
+		Gate: a.gate, Audit: a.audit, App: a.web, TOTP: a.totp, Connector: a.conn,
+		Network: a.network.Status, Owner: func(ctx context.Context, reason string) error { return ownerCheck(ctx, reason) },
+		ApproveLocal: a.approveLocal, Deny: func(id string) (localui.Result, error) { return a.deny(id, "Sesame") },
+		OAuth:             a.oauth,
+		TouchID:           touchIDStatus,
+		SetupDone:         func() bool { return !a.needsSetup() },
+		Reset:             a.reset,
+		ConnectorLastSeen: a.mcp.LastSeen, Logger: a.logger, Version: a.opts.Version, Mode: a.cfg.Mode,
+		DataDir: a.opts.DataDir, ApprovalPage: a.cfg.ApprovalPage,
+		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
+		OnChanged: a.updateTray,
+	}
 }
 
 func build(opts Options) (*App, error) {
@@ -203,7 +267,7 @@ func build(opts Options) (*App, error) {
 		return nil, err
 	}
 
-	a := &App{opts: opts, cfg: cfg, logger: logger, secrets: sec, db: db, trayUpdates: make(chan tray.Model, 8)}
+	a := &App{opts: opts, cfg: cfg, logger: logger, secrets: sec, db: db}
 	a.audit = audit.New(db, logger, 50_000)
 
 	restored, err := store.List[gate.SessionRecord](db, store.KindSession)
@@ -283,24 +347,7 @@ func build(opts Options) (*App, error) {
 		RequestURL: a.web.RequestURL, Version: opts.Version,
 	})
 
-	a.setup, err = localui.Start(localui.Deps{
-		Gate: a.gate, Audit: a.audit, App: a.web, TOTP: a.totp, Connector: a.conn,
-		Network: a.network.Status, Owner: func(ctx context.Context, reason string) error { return ownerCheck(ctx, reason) },
-		ApproveLocal: a.approveLocal, Deny: func(id string) (localui.Result, error) { return a.deny(id, "setup page") },
-		OAuth:             a.oauth,
-		TouchID:           touchIDStatus,
-		SetupDone:         func() bool { return !a.needsSetup() },
-		Reset:             a.reset,
-		ConnectorLastSeen: a.mcp.LastSeen, Logger: logger, Version: opts.Version, Mode: cfg.Mode,
-		DataDir: opts.DataDir, ApprovalPage: cfg.ApprovalPage,
-		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
-		OnChanged: a.updateTray,
-	})
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	logger.Info("Session Gate started", "version", opts.Version, "mode", cfg.Mode, "data", opts.DataDir,
+	logger.Info("Sesame started", "version", opts.Version, "mode", cfg.Mode, "data", opts.DataDir,
 		"secrets", sec.Describe(), "restored_sessions", len(recs))
 	return a, nil
 }
@@ -421,6 +468,12 @@ func (a *App) pruneOutputs() {
 
 // ---- approvals from this computer ----
 
+// shellForHarness and appForHarness let the test harness drive Sesame.
+var (
+	shellForHarness *desktop.App
+	appForHarness   *App
+)
+
 // harnessNetwork replaces the network in test builds (see harness.go). It
 // is always nil in normal builds.
 var harnessNetwork func(config.Config, *slog.Logger) network
@@ -519,13 +572,6 @@ func (a *App) approveLocal(ctx context.Context, id string) (localui.Result, erro
 	return approve()
 }
 
-func (a *App) approveFromTray(id string) {
-	if _, err := a.approveLocal(context.Background(), id); err != nil {
-		a.logger.Info("tray approval", "request", id, "result", err)
-	}
-	a.updateTray()
-}
-
 // deny refuses a session request or a connection request.
 func (a *App) deny(id, where string) (localui.Result, error) {
 	defer a.updateTray()
@@ -560,12 +606,6 @@ func (v oauthVerifier) Challenge(invalid bool) string { return v.s.Challenge(inv
 
 // ---- tray / setup page ----
 
-func (a *App) openSetup() {
-	if err := browser.Open(a.setup.LaunchURL()); err != nil {
-		a.logger.Error("opening the setup page", "err", err)
-	}
-}
-
 // needsSetup reports whether first-run setup is unfinished. Setup is done
 // once Sesame has been online and Claude has connected, with at least one
 // way to approve sessions; that is remembered, so a later restart (still
@@ -590,54 +630,104 @@ func (a *App) needsSetup() bool {
 			a.logger.Warn("saving setup state", "err", err)
 		}
 		a.setupDone = true
+		go a.defaultAutostart()
 		return false
 	}
 	return true
 }
 
-const settingSetupDone = "setup_done"
+const (
+	settingSetupDone       = "setup_done"
+	settingAutostartChosen = "autostart_chosen"
+)
 
+// defaultAutostart turns on "Open at login" when setup completes, unless
+// the owner has already chosen. Sesame has to be running for Claude to
+// reach this computer, so on is the right default; the switch is on the
+// ready screen and in Settings.
+func (a *App) defaultAutostart() {
+	if a.shell == nil {
+		return
+	}
+	var chosen bool
+	if err := a.db.Get(store.KindSetting, settingAutostartChosen, &chosen); err == nil && chosen {
+		return
+	}
+	a.markAutostartChosen()
+	if err := a.shell.SetAutostart(true); err != nil {
+		a.logger.Warn("turning on open at login", "err", err)
+	}
+}
+
+func (a *App) markAutostartChosen() {
+	if err := a.db.Put(store.KindSetting, settingAutostartChosen, true); err != nil {
+		a.logger.Warn("saving autostart choice", "err", err)
+	}
+}
+
+// desktopAvailable reports whether a desktop session can show windows.
+func desktopAvailable() bool {
+	if runtime.GOOS == "linux" {
+		return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
+	}
+	return true
+}
+
+// trayIcon is a black template image on macOS (the system tints it) and a
+// coloured icon elsewhere.
+func trayIcon() []byte {
+	if runtime.GOOS == "darwin" {
+		return icon.TrayPNG(44)
+	}
+	return icon.AppPNG(64)
+}
+
+// updateTray refreshes the tray (count and tooltip) and opens the tray
+// panel when a new request arrives.
 func (a *App) updateTray() {
 	a.trayMu.Lock()
 	defer a.trayMu.Unlock()
-	st := a.network.Status()
-	m := tray.Model{Sessions: len(a.gate.Sessions()), TouchID: touchIDAvailable(), Setup: a.needsSetup()}
+	if a.shell == nil {
+		return
+	}
+	ids := map[string]bool{}
 	for _, r := range a.oauth.Pending() {
-		m.Pending = append(m.Pending, tray.Item{ID: r.ID, Title: fmt.Sprintf("Connect Claude (%s)", r.Code)})
+		ids[r.ID] = true
 	}
 	for _, r := range a.gate.Pending() {
-		reason := []rune(r.Reason)
-		if len(reason) == 0 {
-			reason = []rune("no reason given")
-		}
-		if len(reason) > 40 {
-			reason = append(reason[:39], '…')
-		}
-		m.Pending = append(m.Pending, tray.Item{ID: r.ID, Title: fmt.Sprintf("Session %s: %s", r.Code, string(reason))})
+		ids[r.ID] = true
 	}
-	switch st.Phase {
+	arrived := false
+	for id := range ids {
+		if !a.lastPending[id] {
+			arrived = true
+		}
+	}
+	a.lastPending = ids
+
+	var headline string
+	switch st := a.network.Status(); st.Phase {
 	case netx.PhaseReady:
-		m.Headline = "Ready"
-		if m.Setup {
-			m.Headline = "Finish setting up"
+		headline = "Online"
+		if a.needsSetup() {
+			headline = "Finish setting up"
 		}
 	case netx.PhaseNeedsLogin:
-		m.Headline = "Sign in to Tailscale"
-		m.LoginURL = st.LoginURL
+		headline = "Sign in to Tailscale"
 	case netx.PhaseNeedsApproval:
-		m.Headline = "Waiting for Tailscale approval"
+		headline = "Waiting for Tailscale approval"
 	case netx.PhaseNeedsFunnel:
-		m.Headline = "Turn on Funnel to go online"
+		headline = "Turn on Funnel"
 	case netx.PhaseCertificate:
-		m.Headline = "Getting a certificate…"
+		headline = "Getting a certificate…"
 	case netx.PhaseError:
-		m.Headline = "Offline"
+		headline = "Offline"
 	default:
-		m.Headline = "Connecting…"
+		headline = "Connecting…"
 	}
-	select {
-	case a.trayUpdates <- m:
-	default: // tray not running (headless) or busy; the next update will catch up
+	a.shell.SetPending(len(ids), headline)
+	if arrived {
+		a.shell.RequestArrived()
 	}
 }
 

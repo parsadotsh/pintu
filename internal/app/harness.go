@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -195,6 +196,46 @@ func serveControl(addr string, fn *fakeNetwork) {
 		defer touch.mu.Unlock()
 		json.NewEncoder(w).Encode(touch.prompts)
 	})
+	mux.HandleFunc("POST /exec", func(w http.ResponseWriter, r *http.Request) {
+		js, _ := io.ReadAll(r.Body)
+		if shellForHarness != nil {
+			shellForHarness.Exec(r.URL.Query().Get("window"), string(js))
+		}
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("POST /request", func(w http.ResponseWriter, r *http.Request) {
+		a := appForHarness
+		if a == nil {
+			http.Error(w, "not running", 503)
+			return
+		}
+		req, err := a.gate.CreateRequest(r.URL.Query().Get("reason"), "203.0.113.7")
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+		json.NewEncoder(w).Encode(req)
+	})
+	mux.HandleFunc("GET /snapshot", func(w http.ResponseWriter, r *http.Request) {
+		png := snapshotFunc(r.URL.Query().Get("window") == "panel")
+		if png == nil {
+			http.Error(w, "no such window on screen", 404)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(png)
+	})
+	mux.HandleFunc("POST /show", func(w http.ResponseWriter, r *http.Request) {
+		if shellForHarness != nil {
+			switch r.URL.Query().Get("what") {
+			case "panel":
+				shellForHarness.RequestArrived()
+			default:
+				shellForHarness.ShowMain(r.URL.Query().Get("view"))
+			}
+		}
+		w.WriteHeader(204)
+	})
 	mux.HandleFunc("GET /network", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(fn.Status())
 	})
@@ -202,3 +243,5 @@ func serveControl(addr string, fn *fakeNetwork) {
 		fmt.Fprintln(os.Stderr, "harness control:", err)
 	}
 }
+
+var snapshotFunc = snapshot

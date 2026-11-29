@@ -1,10 +1,12 @@
 // Sesame's page on the Mac (loopback only): first-run setup, then the
 // dashboard and settings. Untrusted text is only ever inserted as text.
 
-import { $, h, icon, spinner, client, say, busy, patch, copyButton, ago, until, clock, duration, activityRows, via, ask, toast } from "/assets/ui.js";
+import { $, h, icon, spinner, client, say, busy, patch, copyButton, ago, until, clock, duration, activityRows, via, ask, toast, words, setCopier } from "/assets/ui.js";
 
 const api = client("/api/");
 let state = null;
+let W = words("darwin");  // OS-specific nouns, set from the state
+let desktop = null;       // { os, autostart } inside the desktop app
 let view = null;          // "setup" | "dashboard" | "settings"
 let inSetup = null;       // decided on first load; stays until the user leaves setup
 const ui = {              // page-local choices
@@ -17,6 +19,17 @@ const ui = {              // page-local choices
   keyShown: "",
 };
 try { if (localStorage.getItem("sesame_skip_passkey") === "1") ui.passkey = "skipped"; } catch { /* ignore */ }
+
+// In the desktop app, links open in the default browser.
+function openLink(url) {
+  if (desktop) return api("desktop/open", { url }).catch((e) => toast(e.message, "err"));
+  window.open(url, "_blank", "noopener");
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest && e.target.closest('a[target="_blank"]');
+  if (a && desktop) { e.preventDefault(); openLink(a.href); }
+}, true);
+window.sesameShow = (v) => { if (!inSetup) go(v); };
 
 const ext = (href, label, cls = "btn") => h("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, label, icon("external"));
 const waiting = (text) => h("div", { class: "waiting" }, spinner(), text);
@@ -56,7 +69,7 @@ function stepState(id, st) {
   el.classList.toggle("open", st === "done" && ui.openSteps.has(id));
   const m = el.querySelector(".marker");
   if (st === "done") m.replaceChildren(check());
-  else m.textContent = { online: "1", claude: "2", passkey: "3" }[id];
+  else m.textContent = el.dataset.n || "";
 }
 
 for (const id of ["online", "claude", "passkey"]) {
@@ -71,35 +84,48 @@ function renderSetup() {
   const s = state;
   const isOnline = online(s), isConnected = connected(s);
   const hasPasskey = (s.passkeys || []).length > 0;
-  const passkeyDone = hasPasskey || ui.passkey === "skipped";
   const touch = s.touch_id.available;
+  const passkeyDone = hasPasskey || (touch && ui.passkey === "skipped");
+  // Without local approval, the passkey comes before Claude: the connect
+  // page needs a way to approve.
+  const order = touch ? ["online", "claude", "passkey"] : ["online", "passkey", "claude"];
+  order.forEach((id, i) => {
+    const el = $("step-" + id);
+    el.dataset.n = String(i + 1);
+    if ($("setup-steps").children[i] !== el) $("setup-steps").append(el);
+  });
 
   // 1. Online
   stepState("online", isOnline ? "done" : "active");
   $("online-summary").textContent = isOnline ? (s.network.local ? "Local mode · " + s.network.origin : host(s)) : "";
   patch($("online-body"), JSON.stringify([s.network, ui.loginClicked, ui.funnelClicked]), () => onlineBody(s));
 
-  // 2. Claude
-  stepState("claude", !isOnline ? "todo" : isConnected ? "done" : "active");
+  // Connect Claude (after the passkey when there's no local approval)
+  const claudeReady = isOnline && (touch || passkeyDone);
+  stepState("claude", !claudeReady ? "todo" : isConnected ? "done" : "active");
   const client = (s.connections || [])[0];
   $("claude-summary").textContent = isConnected ? "Connected" : "";
-  patch($("claude-body"), JSON.stringify([s.connector, s.connect_requests, isOnline]), () => claudeBody(s));
+  patch($("claude-body"), JSON.stringify([s.connector, s.connect_requests, claudeReady]), () => claudeReady ? claudeBody(s) : [h("p", { class: "muted" }, "Available once the steps above are done.")]);
 
   // 3. Passkey (optional with Touch ID)
   $("passkey-title").textContent = touch ? "Add a passkey" : "Create a passkey";
-  stepState("passkey", !(isOnline && isConnected) ? "todo" : passkeyDone ? "done" : "active");
+  const passkeyReady = touch ? isOnline && isConnected : isOnline;
+  stepState("passkey", !passkeyReady ? "todo" : passkeyDone ? "done" : "active");
   $("passkey-summary").textContent = hasPasskey ? "Ready · " + s.passkeys[s.passkeys.length - 1].device
-    : ui.passkey === "skipped" ? "Skipped · using Touch ID on this Mac" : touch ? "Optional" : "";
+    : ui.passkey === "skipped" ? `Skipped · using ${W.local}` : touch ? "Optional" : "";
   patch($("passkey-body"), JSON.stringify([ui.passkey, ui.enroll, s.passkeys, touch]), () => passkeyBody(s));
 
   // Done
-  const allDone = isOnline && isConnected && passkeyDone && (hasPasskey || touch || s.totp.enrolled);
+  const allDone = isOnline && isConnected && passkeyDone;
   $("setup-done").hidden = !allDone;
-  patch($("setup-done"), "done", () => [
+  patch($("setup-done"), "done" + hasPasskey + (desktop && desktop.autostart), () => [
     h("div", { class: "ready-head" }, h("div", { class: "seal small" }, check()), h("h2", {}, "Sesame is ready")),
     h("p", { class: "muted mt-8" }, "Open a chat in Claude and try your first session:"),
     tryPrompt(),
-    h("p", { class: "faint small mt-12" }, "Claude shows you a link and a code. Approve it, and Claude carries on."),
+    h("p", { class: "faint small mt-12" }, hasPasskey
+      ? "Claude shows you a link and a code. Approve it, and Claude carries on."
+      : `Claude shows you a code. Approve it from the Sesame icon in the ${W.tray}, and Claude carries on.`),
+    desktop ? autostartRow() : null,
     h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: () => { inSetup = false; go("dashboard"); } }, "Open dashboard", icon("arrow"))),
   ]);
 }
@@ -132,13 +158,13 @@ function onlineBody(s) {
       return [waiting(n.phase === "starting" ? "Starting Tailscale…" : "Connecting to Tailscale…")];
     case "needs_login":
       return [
-        h("p", { class: "muted" }, "Sesame uses Tailscale to give this Mac a secure web address that Claude can reach. Sign in, or create a free account."),
+        h("p", { class: "muted" }, `Sesame uses Tailscale to give ${W.computer} a secure web address that Claude can reach. Sign in, or create a free account.`),
         h("div", { class: "actions" }, Object.assign(ext(n.login_url, "Sign in to Tailscale", "btn primary"), { onclick: () => { ui.loginClicked = true; setTimeout(render, 0); } })),
         ui.loginClicked ? waiting("Waiting for you to finish signing in…") : null,
       ];
     case "needs_approval":
       return [
-        h("p", { class: "muted" }, "Your Tailscale network requires an admin to approve new devices. Approve this Mac in the Tailscale admin console."),
+        h("p", { class: "muted" }, `Your Tailscale network requires an admin to approve new devices. Approve ${W.computer} in the Tailscale admin console.`),
         h("div", { class: "actions" }, ext(s.fix.machines_url, "Open Tailscale machines", "btn primary")),
         waiting("Checking automatically…"),
       ];
@@ -146,7 +172,7 @@ function onlineBody(s) {
     case "certificate": {
       const out = [
         h("p", { class: "muted" }, n.phase === "certificate"
-          ? "Everything's on. Tailscale is issuing this Mac's HTTPS certificate."
+          ? "Everything's on. Tailscale is issuing the HTTPS certificate."
           : "Claude reaches Sesame through Tailscale Funnel, which needs these turned on for your tailnet:"),
         checklist(n),
       ];
@@ -161,7 +187,7 @@ function onlineBody(s) {
         }
         out.push(manualFix(s, !n.enable_url));
         out.push(h("p", { class: "faint small mt-16" },
-          `Every HTTPS address goes into a public certificate log, so this Mac uses a name that says nothing about it: `,
+          `Every HTTPS address goes into a public certificate log, so ${W.computer} uses a name that says nothing about it: `,
           h("span", { class: "mono" }, n.machine || "—"), "."));
       }
       if (n.detail && n.phase === "certificate") out.push(h("p", { class: "faint small mt-12" }, n.detail));
@@ -256,7 +282,7 @@ function passkeyBody(s) {
   const touch = s.touch_id.available;
   if (ui.passkey === "mac" && ui.enroll) {
     return [
-      h("p", { class: "muted" }, "Finish creating your passkey in the browser tab that just opened. This page moves on by itself."),
+      h("p", { class: "muted" }, "Finish creating your passkey in the browser tab that just opened, then come back here. Sesame moves on by itself."),
       waiting("Waiting for your passkey…"),
       h("div", { class: "actions" },
         h("a", { class: "btn", href: ui.enroll.link, target: "_blank", rel: "noopener noreferrer" }, "Open the tab again", icon("external")),
@@ -279,8 +305,10 @@ function passkeyBody(s) {
   }
   const note = h("p", { class: "note", role: "status" });
   const mac = h("button", { class: "option primary", type: "button" },
-    h("span", { class: "title" }, icon("touch"), "Create a passkey on this Mac"),
-    h("span", { class: "muted" }, "Uses Touch ID. With iCloud Keychain or a password manager, it syncs to your phone too."));
+    h("span", { class: "title" }, icon("touch"), `Create a passkey on ${W.computer}`),
+    h("span", { class: "muted" }, desktop && desktop.os === "darwin"
+      ? "Uses Touch ID in your browser. With iCloud Keychain or a password manager, it syncs to your phone too."
+      : "Uses your browser. If your passkeys sync, your phone can approve too."));
   const phone = h("button", { class: "option", type: "button" },
     h("span", { class: "title" }, icon("phone"), "Use my phone instead"),
     h("span", { class: "muted" }, "Scan a QR code. Works with any phone."));
@@ -288,8 +316,8 @@ function passkeyBody(s) {
   phone.onclick = () => startEnroll("qr", note);
   return [
     h("p", { class: "muted" }, touch
-      ? "Touch ID already works when you're at this Mac. Add a passkey to also approve from your phone, or from the link Claude shows in the chat."
-      : "A passkey lets you approve Claude's sessions with Face ID, Touch ID or your device's lock."),
+      ? `${W.local} already works when you're at ${W.computer}. Add a passkey to also approve from your phone, or from the link Claude shows in the chat.`
+      : "A passkey lets you approve Claude's sessions with Face ID, Touch ID or your device's lock. You need one before Claude can connect."),
     h("div", { class: "choice" }, mac, phone),
     note,
     touch ? h("div", { class: "actions" }, h("button", { class: "btn quiet", type: "button", onclick: () => {
@@ -305,11 +333,25 @@ async function startEnroll(how, note) {
     const r = await api("phone/link", {});
     ui.enroll = r;
     ui.passkey = how;
-    if (how === "mac") window.open(r.link, "_blank", "noopener");
+    if (how === "mac") openLink(r.link);
     render();
   } catch (e) {
     if (note) say(note, e.message, "err");
   }
+}
+
+// "Open Sesame at login": a switch, on by default.
+function autostartRow() {
+  const input = h("input", { type: "checkbox", role: "switch", checked: !!desktop.autostart, id: "autostart" });
+  input.onchange = async () => {
+    try { await api("desktop/autostart", { on: input.checked }); }
+    catch (e) { toast(e.message, "err"); input.checked = !input.checked; }
+    refresh();
+  };
+  return h("label", { class: "switch-row", for: "autostart" },
+    h("span", {}, h("span", { class: "t" }, "Open Sesame at login"),
+      h("span", { class: "d" }, "Claude can only reach " + W.computer + " while Sesame is running.")),
+    h("span", { class: "switch" }, input, h("span", { class: "knob", "aria-hidden": "true" })));
 }
 
 // ---------- dashboard ----------
@@ -327,7 +369,7 @@ function renderDashboard() {
   const sess = s.sessions || [];
   $("revoke-all").hidden = sess.length < 2;
   patch($("session-list"), JSON.stringify(sess.map((x) => [x.id, x.last_used_at])), () => sess.length ? sess.map(sessionRow)
-    : [h("p", { class: "empty" }, "No active sessions. When Claude asks to use this Mac, the request shows up here.")]);
+    : [h("p", { class: "empty" }, `No active sessions. When Claude asks to use ${W.computer}, the request shows up here.`)]);
 
   const showTry = !sawSession && !sess.length && !reqs.length;
   try { if (localStorage.getItem("sesame_try_dismissed") === "1") sawSession = true; } catch { /* ignore */ }
@@ -345,7 +387,7 @@ function pendingCard(r, s) {
   const note = h("p", { class: "note", role: "status" });
   const approve = h("button", { class: "btn primary", type: "button", disabled: !s.touch_id.available }, icon("touch"), "Approve with Touch ID");
   const deny = h("button", { class: "btn quiet", type: "button" }, "Deny");
-  approve.onclick = () => decide(r.id, true, approve, deny, note, r.kind === "connect" ? "Approved. Claude is now connected." : "Approved. Claude continues on its own.");
+  approve.onclick = () => decide(r.id, true, approve, deny, note, r.kind === "connect" ? "Approved. Claude is now connected." : "Approved. Claude carries on by itself.");
   deny.onclick = () => decide(r.id, false, approve, deny, note);
   return h("div", { class: "panel pending-card" },
     h("div", { class: "head" }, h("p", { class: "eyebrow" }, r.kind === "connect" ? "Connection request" : "Session request"), h("span", { class: "faint small" }, ago(r.created_at))),
@@ -371,7 +413,7 @@ function sessionRow(x) {
 }
 
 $("revoke-all").onclick = async () => {
-  if (!await ask({ title: "End all sessions?", body: "Claude loses access to this Mac right away.", ok: "End all sessions", danger: true })) return;
+  if (!await ask({ title: "End all sessions?", body: `Claude loses access to ${W.computer} right away.`, ok: "End all sessions", danger: true })) return;
   try { await api("sessions/revoke-all", {}); } finally { refresh(); }
 };
 
@@ -415,7 +457,9 @@ function renderSettings() {
   patch(c._body, JSON.stringify([s.connector, s.connections, ui.keyShown]), () => settingsClaude(s, c._note));
   patch(m._body, JSON.stringify([s.passkeys, s.totp, s.touch_id, ui.totp, ui.enroll && ui.passkey]), () => settingsMethods(s, m._note));
   patch(n._body, JSON.stringify([s.network, s.limits]), () => settingsNetwork(s));
-  patch(e._body, "erase", () => settingsErase(e._note));
+  patch(e._body, "erase" + W.computer, () => settingsErase(e._note));
+  $("set-general-wrap").hidden = !desktop;
+  if (desktop) patch($("set-general"), JSON.stringify(desktop), () => [autostartRow()]);
   $("footer").textContent = `Sesame ${s.version} · ${s.mode} mode · data in ${s.data_dir}`;
 }
 
@@ -497,7 +541,7 @@ function settingsMethods(s, note) {
       h("div", { class: "title" }, k.device || "Passkey"),
       h("div", { class: "meta" }, `Added ${ago(k.created_at)} · last used ${ago(k.last_used_at)}`)), h("div", { class: "side" }, btn));
   });
-  const addMac = h("button", { class: "btn small", type: "button" }, icon("touch"), "Add on this Mac");
+  const addMac = h("button", { class: "btn small", type: "button" }, icon("touch"), "Add on " + W.computer);
   const addPhone = h("button", { class: "btn small", type: "button" }, icon("phone"), "Add a phone");
   addMac.onclick = () => busy(addMac, () => startEnroll("mac", note));
   addPhone.onclick = () => busy(addPhone, () => startEnroll("qr", note));
@@ -546,8 +590,8 @@ function settingsMethods(s, note) {
   return [
     h("p", { class: "small muted" }, "Use whichever is handy. The first one you use approves the request."),
     h("div", { class: "set-row mt-16" }, h("div", { class: "main" },
-      h("div", { class: "title" }, "Touch ID on this Mac", status(tid.available, "On", "Unavailable")),
-      h("p", { class: "desc" }, tid.available ? "Approve from the Sesame icon in the menu bar, or from the dashboard. Nothing to set up." : (tid.detail || "Not available on this computer.")))),
+      h("div", { class: "title" }, (W.local || "Approval") + " on " + W.computer, status(tid.available, "On", "Unavailable")),
+      h("p", { class: "desc" }, tid.available ? `Approve from the Sesame icon in the ${W.tray}, or from the dashboard. Nothing to set up.` : (tid.detail || "Not available on this computer.")))),
     h("div", { class: "set-row" }, h("div", { class: "main" },
       h("div", { class: "title" }, "Passkeys", status(keys.length > 0, keys.length === 1 ? "1 passkey" : keys.length + " passkeys", "None yet")),
       h("p", { class: "desc" }, "Approve from the link Claude shows in the chat, on your phone or in a browser."),
@@ -570,14 +614,14 @@ function settingsNetwork(s) {
   rows.push(["Sessions end", `after ${duration(s.limits.idle_seconds)} idle, ${duration(s.limits.max_seconds)} at most`]);
   return [
     h("dl", { class: "facts" }, rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-    n.local ? null : h("p", { class: "faint small mt-16" }, "Every HTTPS address goes into a public certificate log, so this Mac uses a name that says nothing about it."),
+    n.local ? null : h("p", { class: "faint small mt-16" }, `Every HTTPS address goes into a public certificate log, so ${W.computer} uses a name that says nothing about it.`),
   ];
 }
 
 function settingsErase(note) {
   const btn = h("button", { class: "btn danger", type: "button" }, "Erase Sesame…");
   btn.onclick = async () => {
-    if (!await ask({ title: "Erase Sesame and start over?", body: "This signs the Mac out of Tailscale, deletes Sesame's data and keychain items, ends every session and restarts setup.", ok: "Erase everything", danger: true })) return;
+    if (!await ask({ title: "Erase Sesame and start over?", body: `This signs ${W.computer} out of Tailscale, deletes Sesame's data and ${W.keychain}, ends every session and restarts setup.`, ok: "Erase everything", danger: true })) return;
     busy(btn, async () => {
       try {
         await api("reset", {});
@@ -587,7 +631,7 @@ function settingsErase(note) {
     }, "Erasing…");
   };
   return [
-    h("p", { class: "muted" }, "Sign this Mac out of Tailscale, delete Sesame's data and keychain items, and go through setup again."),
+    h("p", { class: "muted" }, `Sign ${W.computer} out of Tailscale, delete Sesame's data and ${W.keychain}, and go through setup again.`),
     h("div", { class: "actions" }, btn),
   ];
 }
@@ -627,6 +671,14 @@ async function refresh() {
   try {
     state = await api("state");
     $("offline").hidden = true;
+    W = words(state.os);
+    if (state.desktop && !desktop) {
+      // The Wails runtime lets the app talk to this window (⌘, → Settings).
+      import("/wails/runtime.js").catch(() => {});
+      document.body.classList.add("desktop", "os-" + state.desktop.os);
+      setCopier((text) => api("desktop/copy", { text }));
+    }
+    desktop = state.desktop;
   } catch {
     if (view === "erased") return;
     $("offline").hidden = false;

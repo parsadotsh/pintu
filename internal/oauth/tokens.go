@@ -180,7 +180,7 @@ func (s *Server) exchangeCode(r *http.Request, c Client) (tokenResponse, error) 
 	s.grants[g.ID] = g
 	ac.grantID = g.ID
 	s.opts.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: clientip.String(clientip.FromRequest(r)),
-		Summary: "Claude connected: " + g.ClientName})
+		Summary: connectedSummary(g.ClientName)})
 	s.changed()
 	return s.issueLocked(g, refresh, now), nil
 }
@@ -435,4 +435,11 @@ func (s *Server) sweepLocked(now time.Time) (changed bool) {
 		}
 	}
 	return changed
+}
+
+func connectedSummary(client string) string {
+	if client == "" || client == "Claude" {
+		return "Claude connected"
+	}
+	return "Claude connected (" + client + ")"
 }
