@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os/exec"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,7 +100,7 @@ func New(opts Options) *App {
 			InvisibleTitleBarHeight: 52,
 			Backdrop:                application.MacBackdropNormal,
 		},
-		BackgroundColour: application.NewRGB(0xf4, 0xf1, 0xea),
+		BackgroundColour: background(),
 		KeyBindings: map[string]func(application.Window){
 			"CmdOrCtrl+W": func(w application.Window) { w.Hide() },
 			"CmdOrCtrl+,": func(application.Window) { d.ShowMain("settings") },
@@ -136,7 +138,7 @@ func New(opts Options) *App {
 			CornerRadius: 12,
 		},
 		Windows:          application.WindowsWindow{HiddenOnTaskbar: true},
-		BackgroundColour: application.NewRGB(0xf4, 0xf1, 0xea),
+		BackgroundColour: background(),
 		KeyBindings: map[string]func(application.Window){
 			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
 		},
@@ -161,6 +163,13 @@ func New(opts Options) *App {
 	menu.AddSeparator()
 	menu.Add("Quit Sesame").OnClick(func(*application.Context) { d.Quit() })
 	d.tray.SetMenu(menu)
+	if opts.ShowMain {
+		// First run: bring the window forward even when Sesame wasn't
+		// launched by a click (a tray app isn't activated by default).
+		d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+			d.ShowMain("")
+		})
+	}
 	if runtime.GOOS == "linux" {
 		// Attached windows aren't reliable on Linux trays: left click opens
 		// the menu there.
@@ -323,4 +332,15 @@ func (d *App) Exec(window, js string) {
 		w = d.panel
 	}
 	application.InvokeAsync(func() { w.ExecJS(js) })
+}
+
+// background is the page colour, so a window never flashes white (or light
+// in dark mode) before its content is painted.
+func background() application.RGBA {
+	if runtime.GOOS == "darwin" {
+		if out, err := exec.Command("/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle").Output(); err == nil && strings.TrimSpace(string(out)) == "Dark" {
+			return application.NewRGB(0x13, 0x12, 0x10)
+		}
+	}
+	return application.NewRGB(0xf4, 0xf1, 0xea)
 }
