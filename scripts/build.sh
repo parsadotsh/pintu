@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible build of Session Gate. See docs/reproducible-builds.md.
+# Reproducible build of Sesame. See docs/reproducible-builds.md.
 #
 #   ./scripts/build.sh                        # this machine's OS/arch
 #   GOOS=linux GOARCH=arm64 ./scripts/build.sh
@@ -29,8 +29,13 @@ if [[ "$GOOS" == darwin ]]; then
   # Silence a harmless duplicate -lobjc warning from Apple's linker.
   export CGO_LDFLAGS="${CGO_LDFLAGS:-} -Wl,-no_warn_duplicate_libraries"
 else
+  # Windows and Linux build without cgo. On Linux the desktop app loads
+  # GTK and WebKitGTK at run time (Wails' purego backend), so no C
+  # toolchain or sysroot is involved and builds cross-compile.
   export CGO_ENABLED=0
 fi
+tags=""
+[[ "$GOOS" == linux ]] && tags="purego"
 
 ext=""
 ldflags_extra=""
@@ -51,7 +56,7 @@ TS_VERSION="$(go list -m -f '{{.Version}}' tailscale.com)"
 TS_VERSION="${TS_VERSION#v}"
 ldflags_extra="${ldflags_extra} -X tailscale.com/version.longStamp=${TS_VERSION} -X tailscale.com/version.shortStamp=${TS_VERSION}"
 
-go build -ldflags "-s -w -buildid= -X main.version=${VERSION} ${ldflags_extra}" -o "$out" ./cmd/session-gate
+go build -tags "$tags" -ldflags "-s -w -buildid= -X main.version=${VERSION} ${ldflags_extra}" -o "$out" ./cmd/session-gate
 
 {
   echo "version:   ${VERSION}"
