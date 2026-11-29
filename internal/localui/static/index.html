@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Session Gate setup</title>
+<link rel="icon" type="image/png" href="icon.png">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="setup.css">
+<script type="module" src="setup.js"></script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><img src="icon.png" alt="" width="28" height="28"><span>Session Gate</span></div>
+  <span class="pill" id="overall">…</span>
+</header>
+
+<main class="wide-main">
+  <p class="lead">Let Claude use this computer, but only in sessions you approve. Set it up once, top to bottom.</p>
+
+  <section class="step" id="step-network">
+    <div class="step-head"><span class="num">1</span><h3>Go online</h3><span class="check" hidden>✓</span></div>
+    <div class="step-body">
+      <p id="net-message" class="muted">Checking…</p>
+      <div class="actions">
+        <a id="net-login" class="button secondary" target="_blank" rel="noopener noreferrer" hidden>Sign in to Tailscale</a>
+        <a id="net-fix" class="button ghost" target="_blank" rel="noopener noreferrer" hidden>How to fix this</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="step" id="step-phone">
+    <div class="step-head"><span class="num">2</span><h3>Connect your phone</h3><span class="check" hidden>✓</span></div>
+    <div class="step-body">
+      <p class="muted">Your phone gets a notification when Claude asks for a session, and you approve with Face&nbsp;ID or Touch&nbsp;ID (a passkey).</p>
+      <div id="passkeys" class="list compact"></div>
+      <div id="phone-qr" class="qr-panel" hidden>
+        <img id="phone-qr-img" alt="QR code to connect your phone" width="240" height="240">
+        <div>
+          <ol class="howto">
+            <li>Scan this with your phone's camera and open the link.</li>
+            <li>Tap <strong>Create passkey</strong>.</li>
+            <li>On iPhone: <strong>Share → Add to Home Screen</strong>, then open Session Gate from your Home Screen, unlock it and turn on notifications.</li>
+          </ol>
+          <p class="muted small">This code works once and expires <span id="phone-qr-exp"></span>. <button class="linkish" id="phone-copy">Copy link</button></p>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="phone-add" class="secondary">Connect a phone</button>
+      </div>
+      <h4>Notifications</h4>
+      <div id="push-devices" class="list compact"></div>
+      <div class="actions"><button id="push-test" class="ghost" hidden>Send a test notification</button></div>
+      <p class="msg" id="phone-msg" role="status"></p>
+    </div>
+  </section>
+
+  <section class="step" id="step-claude">
+    <div class="step-head"><span class="num">3</span><h3>Add Session Gate to Claude</h3><span class="check" hidden>✓</span></div>
+    <div class="step-body">
+      <p id="claude-wait" class="muted" hidden>The connector URL appears once Session Gate is online (step 1).</p>
+      <div id="claude-ready">
+        <ol class="howto">
+          <li>In Claude, open <strong>Settings → Connectors → Add custom connector</strong>.</li>
+          <li>Name it <strong>Session Gate</strong> and paste this URL:
+            <div class="copy-row"><code id="mcp-url"></code><button class="ghost small" data-copy="mcp-url">Copy</button></div>
+          </li>
+          <li id="key-step">Under <strong>Request headers</strong>, add the header <code>Authorization</code> with this value:
+            <div class="copy-row"><code id="key-value">Bearer ••••••••••••••••</code><button class="ghost small" id="key-reveal">Show</button><button class="ghost small" data-copy="key-value" id="key-copy" hidden>Copy</button></div>
+          </li>
+        </ol>
+        <label class="toggle"><input type="checkbox" id="no-headers"> My Claude account doesn't show a <em>Request headers</em> section</label>
+        <p class="muted small" id="no-headers-note" hidden>Claude connects with the URL alone, so the URL is the secret: keep it private. Approval on your phone is still required for every session.</p>
+        <details class="danger-zone">
+          <summary>Replace URL and key</summary>
+          <p class="muted small">Use this if the URL or key may have leaked. Every active session ends, and you'll need to add the connector to Claude again.</p>
+          <button id="rotate" class="danger-ghost small">Replace URL and key…</button>
+        </details>
+      </div>
+      <p class="msg" id="claude-msg" role="status"></p>
+    </div>
+  </section>
+
+  <section class="step" id="step-more">
+    <div class="step-head"><span class="num">4</span><h3>More ways to approve <span class="muted">(optional)</span></h3></div>
+    <div class="step-body">
+      <p class="muted">All methods work side by side. Whichever you use first approves the request; the others then see that it's done.</p>
+      <div class="method">
+        <div class="method-head"><strong>Authenticator app</strong><span id="totp-status" class="badge">Off</span></div>
+        <p class="muted small">Give Claude the 6-digit code from your authenticator app. If you say it when you start (“connect to my laptop, 603501”), the session opens right away without a notification. Handy in voice chats.</p>
+        <div id="totp-setup" class="qr-panel" hidden>
+          <img id="totp-qr" alt="QR code for your authenticator app" width="220" height="220">
+          <div>
+            <p>Scan with your authenticator app (1Password, Google Authenticator, Authy, …), or enter this key:</p>
+            <p><code id="totp-secret" class="secret"></code></p>
+            <form id="totp-form" class="inline-form">
+              <input id="totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" aria-label="Current code">
+              <button class="secondary small" type="submit">Confirm</button>
+            </form>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="totp-begin" class="ghost small">Set up</button>
+          <button id="totp-remove" class="danger-ghost small" hidden>Remove</button>
+        </div>
+      </div>
+      <div class="method">
+        <div class="method-head"><strong>Touch ID on this computer</strong><span id="touch-status" class="badge">…</span></div>
+        <p class="muted small" id="touch-detail">Approve from the Session Gate menu-bar icon, or below.</p>
+      </div>
+      <p class="msg" id="more-msg" role="status"></p>
+    </div>
+  </section>
+
+  <h2>Requests and sessions</h2>
+  <div id="pending-list" class="list"></div>
+  <div id="session-list" class="list"></div>
+  <button id="revoke-all" class="danger-ghost wide" hidden>Revoke all sessions</button>
+  <p class="msg" id="sessions-msg" role="status"></p>
+
+  <h2>Activity</h2>
+  <div id="audit-list" class="list audit"></div>
+  <button id="audit-more" class="ghost wide" hidden>Show older</button>
+
+  <footer class="muted small" id="footer"></footer>
+</main>
+</body>
+</html>
