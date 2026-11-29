@@ -194,8 +194,10 @@ function renderSetup() {
   // Back and Continue: only where they go somewhere.
   const back = view > 0 && step ? h("button", { class: "btn", type: "button", onclick: () => goStep(list[view - 1].id) }, "Back") : null;
   const next = revisit ? h("button", { class: "btn primary", type: "button", onclick: () => goStep(view + 1 < cur ? list[view + 1].id : null) }, "Continue", icon("arrowRight")) : null;
-  const bbar = [back, ...(v.bbar || []), next].filter(Boolean);
-  if (bbar.length && !bbar.some((n) => n.classList && n.classList.contains("msg"))) bbar.splice(back ? 1 : 0, 0, h("span", { class: "msg" }));
+  let bbar = [back, ...(v.bbar || []), next].filter(Boolean);
+  // A bar with nothing in it isn't shown.
+  if (!bbar.some((n) => !n.classList.contains("msg") || n.textContent.trim())) bbar = [];
+  if (bbar.length && !bbar.some((n) => n.classList.contains("msg"))) bbar.splice(back ? 1 : 0, 0, h("span", { class: "msg" }));
   show({ where: [step ? step.id : "done", v.where === undefined ? state.network.phase : v.where], key: v.key, title: v.title || [step.title, step.optional && !step.done ? h("span", { class: "tag" }, "Optional") : null], tb: [meta], pane: v.pane, paneClass: v.paneClass, bbar });
 }
 
@@ -330,11 +332,13 @@ function stepOnline(s) {
 // attempts, count down to the next one ("checking again in 8 s"), with the
 // bar draining to it.
 function tickCertificate() {
-  if (!state || state.network.phase !== "certificate") { ui.certSince = 0; return; }
+  if (!state || state.network.phase !== "certificate") { ui.certSince = 0; ui.slowShown = false; return; }
   if (!ui.certSince) ui.certSince = Date.now();
   const n = state.network;
   const s = certElapsed();
-  if (mode === "setup" && s === 90) render();
+  // Crossing 90 s changes the card ("Taking longer than usual"); ticks can
+  // be skipped (sleep, a hidden window), so compare, don't test for 90.
+  if (mode === "setup" && (s >= 90) !== !!ui.slowShown) { ui.slowShown = s >= 90; render(); }
   const el = $("cert-elapsed"), rowEl = $("cert-row"), bar = $("cert-progress");
   if (!el) return;
   const now = Date.now();
@@ -482,7 +486,7 @@ function stepPasskey(s, step) {
         h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, "Tap ", h("b", {}, "Create passkey"), " and confirm with Face ID or Touch ID.")),
         h("li", { class: "meta" }, spinner(), h("span", {}, "Waiting for your phone · expires ", live("until", e.expires_at))),
         h("li", {}, copyButton(e.link, "Copy link"))));
-  } else if (how === "mac" && e) {
+  } else if (how === "mac" && e && ui.macOpened) {
     detail = h("div", { class: "mac-wait" },
       h("p", {}, "Finish creating your passkey in the browser tab that just opened."),
       h("div", { class: "waiting mt-12" }, spinner(), "Waiting for your passkey…"),
@@ -490,12 +494,15 @@ function stepPasskey(s, step) {
   } else if (how === "mac") {
     detail = h("div", { class: "mac-wait" },
       h("p", {}, s.os === "darwin" ? "Your browser asks for Touch ID and saves the passkey. With iCloud Keychain or a password manager, it syncs to your phone too." : "Your browser creates the passkey and saves it."),
-      h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: (ev) => busy(ev.currentTarget, () => startEnroll("mac", "setup")) }, "Create a passkey", icon("external"))));
+      h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: (ev) => {
+        ui.macOpened = true;
+        if (e) { openLink(e.link); render(); } else busy(ev.currentTarget, () => startEnroll("mac", "setup"));
+      } }, "Create a passkey", icon("external"))));
   } else {
     detail = h("div", { class: "waiting" }, spinner(), "Getting a code…");
   }
   return {
-    key: ["choose", how, e && e.link, e && e.how],
+    key: ["choose", how, e && e.link, ui.macOpened],
     pane: [
       intro("key", touch
         ? `${W.local} works whenever you're at ${W.computer}. Add a passkey if you also want to approve sessions from your phone or browser.`
@@ -978,7 +985,7 @@ function settingsMethods(s) {
       h("div", { class: "qrtile" }, h("img", { src: ui.totp.qr, alt: "QR code for your authenticator app", width: 120, height: 120 })),
       h("div", { class: "how" },
         h("p", { class: "small" }, "Scan with 1Password, Apple Passwords, or any authenticator app — or enter this key:"),
-        h("div", { class: "urlbox mt-8" }, h("code", {}, ui.totp.secret), copyButton(ui.totp.secret.replace(/\s/g, ""), "Copy key")),
+        h("div", { class: "urlbox mt-8" }, h("code", { class: "words" }, ui.totp.secret), copyButton(ui.totp.secret.replace(/\s/g, ""), "Copy key")),
         h("p", { class: "small mt-12" }, "Then enter the code it shows:"), form)));
     setTimeout(() => { if (document.activeElement === document.body) input.focus(); }, 0);
   }

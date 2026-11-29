@@ -377,3 +377,5 @@ dialog.ask .btn.primary.danger { background: var(--danger); color: #fff; }
   .codecard .keys .key { width: 38px; height: 47px; font-size: 21px; border-radius: 7px; }
   .codecard .keys .gap { width: 10px; margin: 0 4px; }
 }
+header.top #lock { margin-left: auto; }
+.urlbox code.words { word-break: normal; overflow-wrap: anywhere; }

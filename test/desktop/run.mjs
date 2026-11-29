@@ -65,7 +65,7 @@ try {
   const consent = new URL(res.headers.get("location"), origin);
   await sleep(2200);
   await snap("main", "connect-request");
-  await click("main", ".incoming .btn.primary");
+  await click("main", ".req .btn.primary");
   let info;
   await until(async () => (info = await (await fetch(consent.href + "/info")).json()).redirect, "the approval");
   const code = new URL(info.redirect).searchParams.get("code");
@@ -75,17 +75,17 @@ try {
   await sleep(2500);
   await snap("main", "passkey-step");
 
-  await click("main", "#passkey-body .actions .btn.quiet");
+  await click("main", "#bbar > button:last-child");
   await sleep(1200);
   await snap("main", "ready");
 
   // A session request while the window is hidden: the panel opens itself.
   await post("/request?reason=Deploy%20the%20site");
-  await click("main", "#setup-done .btn.primary");
+  await click("main", "#bbar .btn.primary");
   await snap("main", "dashboard-request");
   await post("/show?what=panel");
   await snap("panel", "panel-request");
-  await click("panel", ".pp-req .btn.primary");
+  await click("panel", ".mod.req .btn.primary");
   await snap("panel", "panel-approved", 750); // the panel closes itself ~1.4 s after the decision
   await post("/show?what=main&view=settings");
   await snap("main", "settings");

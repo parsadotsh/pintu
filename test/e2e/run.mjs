@@ -25,6 +25,8 @@ function ok(msg) { console.log("  ✓ " + msg); }
 
 async function shot(page, name, { full = true } = {}) {
   await page.waitForTimeout(250);
+  // Sesame's window and panel fill the viewport and scroll inside.
+  if (await page.evaluate(() => /\b(app|panel-page)\b/.test(document.body.className))) full = false;
   const problems = await audit(page);
   for (const p of problems) fail(`${name}: ${p}`);
   const n = String(++shotN).padStart(2, "0");
@@ -73,13 +75,15 @@ async function main() {
   }
 
   try {
+    // Sesame's window: the size the desktop app opens at.
     const mac = await desk.newPage();
+    await mac.setViewportSize({ width: 900, height: 620 });
     watch(mac, "setup");
     await mac.goto(launch);
 
     // ---------- 1. Go online ----------
     console.log("\n1. Go online");
-    await mac.waitForSelector("#step-online.active");
+    await mac.waitForSelector('.rstep.on:has-text("Go online")');
     await shot(mac, "setup-starting");
 
     await hs.network({ phase: "needs_login" });
@@ -87,12 +91,12 @@ async function main() {
     await shot(mac, "setup-sign-in");
 
     // Clicking "Sign in" opens Tailscale (simulated); the page follows.
-    const [login] = await Promise.all([desk.waitForEvent("page"), mac.click("text=Sign in to Tailscale")]);
+    const [login] = await Promise.all([desk.waitForEvent("page"), mac.click("a.btn:has-text(\"Sign in to Tailscale\")")]);
     await login.waitForLoadState();
     await login.close();
     await mac.waitForSelector("text=Turn on Funnel in Tailscale");
     await shot(mac, "setup-funnel-checklist");
-    const checks = await mac.locator("ul.checks li").count();
+    const checks = await mac.locator(".checks .row").count();
     assert.equal(checks, 4, "four checks shown at once"); ok("all four checks shown together");
 
     await hs.network({ phase: "needs_funnel", checks: { magic_dns: true }, enable_url: "-",
@@ -105,7 +109,7 @@ async function main() {
     await shot(mac, "setup-needs-approval", { full: false });
 
     await hs.network({ phase: "error", detail: "dial tcp: lookup controlplane.tailscale.com: no such host" });
-    await mac.waitForSelector("#online-body .callout.err");
+    await mac.waitForSelector("#pane .callout.err");
     await shot(mac, "setup-error", { full: false });
 
     // The certificate wait counts up, and explains itself after 90 s.
@@ -117,11 +121,13 @@ async function main() {
     await mac.waitForSelector("text=checking again in");
     await shot(mac, "setup-certificate-retry", { full: false });
     await hs.network({ phase: "certificate", checks: { magic_dns: true, https: true, funnel: true }, cert_attempt: 3 });
-    await mac.waitForSelector("text=(attempt 3)");
-    ok("certificate wait tells requesting from waiting to retry");
+    await mac.waitForFunction(() => /^Getting it · \d+ s$/.test(document.getElementById("cert-row").textContent));
+    assert.match(await mac.locator("#cert-progress").getAttribute("class"), /busy/);
+    ok("certificate wait tells asking from waiting to retry");
     await mac.clock.install();
     await mac.clock.fastForward("01:35");
-    await mac.waitForSelector("#cert-slow:not([hidden])", { timeout: 5000 });
+    await mac.waitForSelector("text=Taking longer than usual", { timeout: 5000 });
+    assert.match(await mac.locator("#cert-row").textContent(), /^Still trying · 1 min/);
     await shot(mac, "setup-certificate-slow");
     ok("certificate wait shows a counter and a long-wait note");
 
@@ -129,18 +135,18 @@ async function main() {
     await mac.waitForSelector("text=Turn on Funnel in Tailscale");
     await mac.click("text=Set it up yourself");
     await shot(mac, "setup-funnel-manual");
-    const [enable] = await Promise.all([desk.waitForEvent("page"), mac.click("text=Turn on Funnel in Tailscale")]);
+    const [enable] = await Promise.all([desk.waitForEvent("page"), mac.click("a.btn:has-text(\"Turn on Funnel in Tailscale\")")]);
     await enable.close();
-    await mac.waitForSelector("#cert-what");
+    await mac.waitForSelector("#cert-elapsed");
     await shot(mac, "setup-certificate");
-    await mac.waitForSelector("#step-online.done", { timeout: 10000 });
+    await mac.waitForSelector('.rstep.done:has-text("Go online")', { timeout: 10000 });
     ok("online after the one-click link");
 
     // ---------- 2. Connect Claude ----------
     console.log("\n2. Connect Claude");
-    await mac.waitForSelector("#step-claude.active");
+    await mac.waitForSelector('.rstep.on:has-text("Connect Claude")');
     await shot(mac, "setup-claude");
-    const mcpURL = await mac.locator("#claude-body .copy code").first().textContent();
+    const mcpURL = await mac.locator("#pane .urlbox code").first().textContent();
     assert.match(mcpURL, /^http:\/\/localhost:8811\/mcp\//);
 
     // Claude: discover, register and open the consent page in the browser.
@@ -156,11 +162,11 @@ async function main() {
 
     // The setup page shows the same request inline; approve with Touch ID.
     await mac.bringToFront();
-    await mac.waitForSelector(".incoming");
-    const consentCode = await consent.locator("#code").textContent();
-    assert.equal(await mac.locator(".incoming .code").textContent(), consentCode, "same code on both pages"); ok("same verification code on the connect page and the setup page");
+    await mac.waitForSelector(".req");
+    const consentCode = await consent.locator("#code").getAttribute("data-code");
+    assert.equal(await mac.locator(".req .keys").getAttribute("aria-label"), "Verification code " + consentCode, "same code on both pages"); ok("same verification code on the connect page and in Sesame");
     await shot(mac, "setup-claude-request");
-    await mac.click(".incoming >> text=Approve with Touch ID");
+    await mac.click(".req >> text=Approve with Touch ID");
     await consent.waitForURL(/claude\.ai/, { timeout: 10000 });
     const cb = callbacks.at(-1);
     assert.equal(cb.searchParams.get("state"), az.state);
@@ -169,22 +175,21 @@ async function main() {
     await claude.init();
     ok("Claude connected via OAuth (Touch ID on the setup page)");
     await consent.close();
-    await mac.waitForSelector("#step-claude.done");
+    await mac.waitForSelector('.rstep.done:has-text("Connect Claude")');
 
     // ---------- 3. Passkey ----------
     console.log("\n3. Passkey");
-    await mac.waitForSelector("#step-passkey.active");
-    await shot(mac, "setup-passkey-choose");
-    await mac.click("text=Use my phone instead");
-    await mac.waitForSelector("#passkey-body .qr img");
+    await mac.waitForSelector('.rstep.on:has-text("Add a passkey")');
+    // The phone's QR code is ready at once (no click needed).
+    await mac.waitForSelector(".choice .qr img");
     await shot(mac, "setup-passkey-qr");
-    const enrollLink = await mac.evaluate(() => navigator.clipboard.readText().catch(() => ""));
-    await mac.click("#passkey-body >> text=Back");
+    await mac.click("text=Create a passkey on this Mac");
+    await shot(mac, "setup-passkey-mac");
 
     // On this Mac: a new tab opens the enrolment page; create the passkey there.
     let enrollPage;
     desk.once("page", (p) => { enrollPage = p; });
-    await mac.click("text=Create a passkey on this Mac");
+    await mac.click(".choice .detail >> text=Create a passkey");
     for (let i = 0; i < 50 && !enrollPage; i++) await sleep(100);
     assert.ok(enrollPage, "enrolment tab opened");
     watch(enrollPage, "enroll");
@@ -199,14 +204,14 @@ async function main() {
     assert.equal(creds.length, 1);
     await enrollPage.close();
     await mac.bringToFront();
-    await mac.waitForSelector("#setup-done:not([hidden])");
+    await mac.waitForSelector("text=Sesame is ready");
     await shot(mac, "setup-done");
     ok("passkey created on this Mac; setup finished");
 
     // ---------- the first session, approved on the phone ----------
     console.log("\nFirst session");
-    await mac.click("text=Open dashboard");
-    await mac.waitForSelector("#view-dashboard:not([hidden])");
+    await mac.click("text=Open Dashboard");
+    await mac.waitForSelector('.navi.on:has-text("All activity")');
     await shot(mac, "dashboard-empty");
 
     let res = await claude.call("start_session", { reason: "List what's on the Desktop" });
@@ -214,13 +219,16 @@ async function main() {
     const link = res.text.match(/Approval link: (\S+)/)[1];
     const reqID = res.text.match(/request_id: (\S+)/)[1];
     assert.match(link, /\/r\/req_/); ok("start_session gives a per-request link: " + link.replace(/req_.*/, "req_…"));
-    await mac.waitForSelector(".pending-card");
+    // The new request is selected in the window by itself.
+    await mac.waitForSelector(".req");
+    assert.equal(await mac.locator(".navi.on .t").textContent(), "List what's on the Desktop");
     await shot(mac, "dashboard-pending");
     // The tray panel (in the app it opens by itself for a new request).
-    const panel = await desk.newPage({ viewport: { width: 360, height: 420 } });
+    const panel = await desk.newPage();
+    await panel.setViewportSize({ width: 360, height: 460 });
     watch(panel, "panel");
     await panel.goto(new URL("/panel", mac.url()).href);
-    await panel.waitForSelector(".pp-req");
+    await panel.waitForSelector(".mod.req");
     await shot(panel, "panel-request", { full: false });
 
     const p1 = await phone.newPage();
@@ -245,10 +253,26 @@ async function main() {
     await claude.call("read_file", { session_token: token, path: join(root, "README.md"), max_bytes: 200 });
     await claude.call("write_file", { session_token: token, path: join(hs.dir, "note.txt"), content: "hello\n" });
     await claude.call("run_command", { session_token: token, command: "false" });
-    await mac.waitForSelector("#session-list .row");
-    await mac.waitForSelector(".log .cmd");
-    await shot(mac, "dashboard-active");
-    await panel.waitForSelector(".pp-body .row");
+    // Once approved, the window shows the new session, with what it did.
+    await mac.waitForSelector(".counters");
+    await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length >= 7);
+    const counts = await mac.locator(".counter b").allTextContents();
+    assert.deepEqual(counts, ["3", "1", "1"], "session counters: 3 commands, 1 read, 1 write");
+    await shot(mac, "dashboard-session");
+    ok("the session's own ledger and counters");
+    await mac.click('.navi:has-text("All activity")');
+    await mac.waitForSelector(".log-tbl .tr code");
+    await shot(mac, "dashboard-activity");
+    await mac.click('.seg >> text=Commands');
+    await mac.waitForFunction(() => [...document.querySelectorAll(".log-tbl .tr .c-act")].every((e) => e.textContent.trim() === "Ran"));
+    assert.equal(await mac.locator(".log-tbl .tr").count(), 3);
+    await mac.fill("#all-search", "git status");
+    await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length === 1);
+    await shot(mac, "dashboard-activity-filtered");
+    await mac.fill("#all-search", "");
+    await mac.click('.seg >> text=All');
+    ok("activity filters and search");
+    await panel.waitForSelector(".mod.sessions .row");
     await shot(panel, "panel-sessions", { full: false });
     await panel.close();
 
@@ -265,8 +289,8 @@ async function main() {
     await shot(p2, "request-other-ways");
     // Approve on the Mac (Touch ID): the phone page follows.
     await mac.bringToFront();
-    await mac.waitForSelector(".pending-card");
-    await mac.click(".pending-card >> text=Approve with Touch ID");
+    await mac.waitForSelector(".req");
+    await mac.click(".req >> text=Approve with Touch ID");
     await p2.waitForSelector("text=Already approved", { timeout: 8000 });
     await shot(p2, "request-already-approved");
     ok("request page notices an approval made with Touch ID");
@@ -319,10 +343,8 @@ async function main() {
     watch(c2, "consent2");
     await c2.goto(az2.url);
     await c2.waitForSelector("#view-consent:not([hidden])");
-    await shot(c2, "consent-with-passkey");
-    await c2.click("#show-other");
     await c2.waitForSelector("#ways:not([hidden])");
-    await shot(c2, "consent-other-ways");
+    await shot(c2, "consent-with-passkey");
     // Approve from the phone via the QR's link.
     const authID = new URL(c2.url()).pathname.split("/").pop();
     const p4 = await phone.newPage();
@@ -341,16 +363,22 @@ async function main() {
     // ---------- settings ----------
     console.log("\nSettings");
     await mac.bringToFront();
-    await mac.click("#tab-settings");
-    await mac.waitForSelector("#view-settings:not([hidden])");
+    await mac.click(".navi.settings-row");
+    await mac.waitForSelector("text=Ways to approve");
     await shot(mac, "settings");
-    await mac.click("#set-methods button:text-is(\"Set up\")");
-    await mac.waitForSelector("#set-methods .qr img");
-    const secret = (await mac.locator("#set-methods .copy code").textContent()).replace(/\s/g, "");
+    await mac.fill("#settings-search", "passkey");
+    await mac.waitForFunction(() => !document.body.innerText.includes("Erase Sesame"));
+    await shot(mac, "settings-search");
+    await mac.fill("#settings-search", "");
+    await mac.waitForSelector("text=Erase Sesame…");
+    ok("settings search");
+    await mac.click('button:text-is("Set up")');
+    await mac.waitForSelector(".row.inset .qr img");
+    const secret = (await mac.locator(".row.inset .urlbox code").textContent()).replace(/\s/g, "");
     await shot(mac, "settings-totp-setup");
-    await mac.fill("#set-methods input", totp(secret));
-    await mac.click("#set-methods >> text=Confirm");
-    await mac.waitForSelector("text=Authenticator app is on");
+    await mac.fill(".inline-form input", totp(secret));
+    await mac.click(".inline-form >> text=Confirm");
+    await mac.waitForSelector("text=Authenticator app is active");
     ok("authenticator app set up");
     // A code given up front opens a session at once.
     // (The confirmation used this 30-second step's code; codes work once.)
@@ -358,7 +386,8 @@ async function main() {
     res = await claude.call("start_session", { totp_code: totp(secret) });
     assert.ok(!res.isError && /session_token/.test(res.text), res.text);
     ok("a code given up front opens a session at once");
-    await mac.click("#set-claude >> text=Advanced");
+    await mac.click("text=Advanced sign-in options");
+    await mac.waitForSelector(".modes");
     await shot(mac, "settings-advanced");
     await mac.click("text=Erase Sesame…");
     await mac.waitForSelector("dialog.ask");
@@ -366,8 +395,8 @@ async function main() {
     await mac.click("dialog.ask >> text=Cancel");
 
     // Phone QR from settings.
-    await mac.click("#set-methods >> text=Add a phone");
-    await mac.waitForSelector("#set-methods .qr img");
+    await mac.click("text=Connect a phone");
+    await mac.waitForSelector(".row.inset .qr img");
     await shot(mac, "settings-add-phone");
 
     // ---------- erase ----------
@@ -376,13 +405,14 @@ async function main() {
     for (const pg of phone.pages()) await pg.close();
     await mac.click("text=Erase Sesame…");
     await mac.click("dialog.ask >> text=Erase everything");
-    await mac.waitForSelector("#view-erased:not([hidden])");
+    await mac.waitForSelector(".erased");
     await shot(mac, "erased", { full: false });
     const launch2 = await hs.waitForLaunch(1);
     const fresh = await desk.newPage();
     watch(fresh, "after-erase");
+    await fresh.setViewportSize({ width: 900, height: 620 });
     await fresh.goto(launch2);
-    await fresh.waitForSelector("#step-online.active");
+    await fresh.waitForSelector('.rstep.on:has-text("Go online")');
     ok("erased and restarted into first run");
 
     // ---------- WebKit rendering ----------
