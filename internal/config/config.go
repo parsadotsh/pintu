@@ -1,0 +1,195 @@
+// Package config loads Session Gate's settings file (config.json in the data
+// directory). The file is created with defaults on first run so that it is
+// easy to find and edit; unknown keys are rejected to catch typos.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+)
+
+// Modes.
+const (
+	ModeFunnel = "funnel" // public HTTPS via Tailscale Funnel
+	ModeLocal  = "local"  // http://localhost only, for development
+)
+
+// AnthropicOutboundCIDRs are the ranges Anthropic documents for outbound
+// traffic such as MCP tool calls (platform.claude.com/docs/en/api/ip-addresses,
+// checked 2026-11-29).
+var AnthropicOutboundCIDRs = []string{"160.79.104.0/21", "153.61.208.0/20"}
+
+// Config is the settings file.
+type Config struct {
+	// Mode is "funnel" (default) or "local".
+	Mode string `json:"mode"`
+	// Hostname is the Tailscale machine name; the public address becomes
+	// https://<hostname>.<tailnet>.ts.net. Changing it invalidates passkeys.
+	Hostname string `json:"hostname"`
+	// LocalAddr is the listen address in local mode.
+	LocalAddr string `json:"local_addr"`
+
+	IdleTimeout        Duration `json:"idle_timeout"`
+	MaxSessionLifetime Duration `json:"max_session_lifetime"`
+
+	IPAllowlist IPAllowlist `json:"ip_allowlist"`
+
+	// TailscaleLogUpload sends tsnet's diagnostic logs to Tailscale
+	// (log.tailscale.com). Off by default.
+	TailscaleLogUpload bool `json:"tailscale_log_upload"`
+
+	Commands Commands `json:"commands"`
+	Files    Files    `json:"files"`
+}
+
+// IPAllowlist restricts the MCP endpoint (not the approval page) to
+// source addresses in CIDRs.
+type IPAllowlist struct {
+	Enabled bool     `json:"enabled"`
+	CIDRs   []string `json:"cidrs"`
+}
+
+// Commands configures run_command.
+type Commands struct {
+	// Shell overrides the shell prefix, e.g. ["/bin/zsh", "-l", "-c"].
+	// Empty means the user's login shell.
+	Shell          []string `json:"shell,omitempty"`
+	DefaultTimeout Duration `json:"default_timeout"`
+	MaxTimeout     Duration `json:"max_timeout"`
+	MaxOutputBytes int      `json:"max_output_bytes"`
+}
+
+// Files configures read_file and write_file.
+type Files struct {
+	MaxReadBytes  int `json:"max_read_bytes"`
+	MaxWriteBytes int `json:"max_write_bytes"`
+}
+
+// Default returns the default configuration.
+func Default() Config {
+	return Config{
+		Mode:               ModeFunnel,
+		Hostname:           "session-gate",
+		LocalAddr:          "localhost:8787",
+		IdleTimeout:        Duration(60 * time.Minute),
+		MaxSessionLifetime: Duration(12 * time.Hour),
+		IPAllowlist:        IPAllowlist{Enabled: false, CIDRs: slices.Clone(AnthropicOutboundCIDRs)},
+		Commands: Commands{
+			DefaultTimeout: Duration(60 * time.Second),
+			MaxTimeout:     Duration(220 * time.Second),
+			MaxOutputBytes: 60_000,
+		},
+		Files: Files{MaxReadBytes: 100_000, MaxWriteBytes: 2 << 20},
+	}
+}
+
+// Load reads path, creating it with defaults if it does not exist.
+func Load(path string) (Config, error) {
+	cfg := Default()
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, Save(path, cfg)
+	}
+	if err != nil {
+		return cfg, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return cfg, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Save writes cfg to path.
+func Save(path string, cfg Config) error {
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o600)
+}
+
+// Validate checks that values are usable.
+func (c Config) Validate() error {
+	switch c.Mode {
+	case ModeFunnel, ModeLocal:
+	default:
+		return fmt.Errorf("mode must be %q or %q, not %q", ModeFunnel, ModeLocal, c.Mode)
+	}
+	if c.Hostname == "" {
+		return errors.New("hostname must not be empty")
+	}
+	if c.IdleTimeout.D() < time.Minute {
+		return errors.New("idle_timeout must be at least 1m")
+	}
+	if c.MaxSessionLifetime.D() < c.IdleTimeout.D() {
+		return errors.New("max_session_lifetime must be at least idle_timeout")
+	}
+	if _, err := c.AllowedPrefixes(); err != nil {
+		return err
+	}
+	if c.IPAllowlist.Enabled && len(c.IPAllowlist.CIDRs) == 0 {
+		return errors.New("ip_allowlist is enabled but has no cidrs")
+	}
+	if c.Commands.MaxTimeout.D() < c.Commands.DefaultTimeout.D() || c.Commands.DefaultTimeout.D() <= 0 {
+		return errors.New("commands: need 0 < default_timeout <= max_timeout")
+	}
+	if c.Commands.MaxTimeout.D() > 235*time.Second {
+		return errors.New("commands.max_timeout must be under 235s (Claude.ai gives up on a tool call after 240s)")
+	}
+	if c.Commands.MaxOutputBytes < 1000 || c.Files.MaxReadBytes < 1000 || c.Files.MaxWriteBytes < 1000 {
+		return errors.New("output/read/write limits must be at least 1000 bytes")
+	}
+	return nil
+}
+
+// AllowedPrefixes parses the allowlist; nil means "allow all".
+func (c Config) AllowedPrefixes() ([]netip.Prefix, error) {
+	if !c.IPAllowlist.Enabled {
+		return nil, nil
+	}
+	out := make([]netip.Prefix, 0, len(c.IPAllowlist.CIDRs))
+	for _, s := range c.IPAllowlist.CIDRs {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("ip_allowlist: %w", err)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+// Duration is a time.Duration that reads and writes as "60m", "12h", ….
+type Duration time.Duration
+
+// D returns d as a time.Duration.
+func (d Duration) D() time.Duration { return time.Duration(d) }
+
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("durations are strings like \"60m\" or \"12h\": %w", err)
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
