@@ -38,12 +38,13 @@ func credID(c webauthn.Credential) string { return base64.RawURLEncoding.EncodeT
 // owner is the single WebAuthn user.
 type owner struct {
 	id    []byte
+	name  string // shown in password managers next to the passkey
 	creds []webauthn.Credential
 }
 
 func (o *owner) WebAuthnID() []byte                         { return o.id }
-func (o *owner) WebAuthnName() string                       { return "owner" }
-func (o *owner) WebAuthnDisplayName() string                { return "Session Gate owner" }
+func (o *owner) WebAuthnName() string                       { return o.name }
+func (o *owner) WebAuthnDisplayName() string                { return "Sesame" }
 func (o *owner) WebAuthnCredentials() []webauthn.Credential { return o.creds }
 
 const settingOwnerID = "webauthn_owner_id"
@@ -63,7 +64,11 @@ func (a *App) loadOwner() (*owner, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &owner{id: id}
+	name := a.opts.ComputerName
+	if name == "" {
+		name = "Sesame"
+	}
+	o := &owner{id: id, name: name}
 	for _, k := range keys {
 		o.creds = append(o.creds, k.Credential)
 	}
@@ -213,7 +218,7 @@ func (a *App) beginAssertion(action, target string) (*protocol.CredentialAsserti
 	return opts, id, nil
 }
 
-var errNoPasskeys = errors.New("no passkey is registered yet; set up this phone from Session Gate's setup page on your computer")
+var errNoPasskeys = errors.New("no passkey is registered yet; add one in Sesame on your computer")
 
 // deviceName makes a short label from a User-Agent string.
 func deviceName(ua string) string {

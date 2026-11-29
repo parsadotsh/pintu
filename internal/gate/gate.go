@@ -163,7 +163,7 @@ const (
 	EndedByOwner   EndReason = "revoked by the owner"
 	EndedIdle      EndReason = "expired after being idle"
 	EndedLifetime  EndReason = "reached its maximum lifetime"
-	EndedOnRestore EndReason = "expired while Session Gate was not running"
+	EndedOnRestore EndReason = "expired while Sesame was not running"
 )
 
 // Errors. Messages are written to be shown to Claude, which relays them.

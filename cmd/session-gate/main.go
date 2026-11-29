@@ -26,7 +26,7 @@ func init() {
 func main() {
 	attachConsole()
 	var opts app.Options
-	flag.StringVar(&opts.DataDir, "data-dir", app.DefaultDataDir(), "where Session Gate keeps its database, config and logs")
+	flag.StringVar(&opts.DataDir, "data-dir", app.DefaultDataDir(), "where Sesame keeps its database, config and logs")
 	flag.StringVar(&opts.Mode, "mode", "", `"funnel" (public HTTPS via Tailscale) or "local" (http://localhost, development); overrides config.json`)
 	flag.BoolVar(&opts.Headless, "headless", false, "run without a menu-bar icon and print the setup link instead")
 	flag.StringVar(&opts.Secrets, "secrets", "keychain", `where to keep secrets: "keychain" or "file" (plaintext; development only)`)

@@ -97,7 +97,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		redirect = c.RedirectURIs[0]
 	}
 	if !slices.Contains(c.RedirectURIs, redirect) || !slices.Contains(s.opts.RedirectURIs, redirect) {
-		s.errorPage(w, http.StatusBadRequest, "This connection link isn't valid", "The redirect address isn't one Session Gate allows.")
+		s.errorPage(w, http.StatusBadRequest, "This connection link isn't valid", "The redirect address isn't one Sesame allows.")
 		return
 	}
 	state := q.Get("state")

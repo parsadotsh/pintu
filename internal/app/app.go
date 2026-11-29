@@ -513,7 +513,7 @@ func (a *App) approveLocal(ctx context.Context, id string) (localui.Result, erro
 			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, ok && r.Status == oauth.StatusPending
 		}
 		r, _ := a.oauth.Authorization(id)
-		reason = fmt.Sprintf("connect Claude to Session Gate (request %s)", r.Code)
+		reason = fmt.Sprintf("connect Claude to Sesame (code %s)", r.Code)
 		approve = func() (localui.Result, error) {
 			r, err := a.oauth.Approve(id, oauth.ViaLocal)
 			if err != nil {

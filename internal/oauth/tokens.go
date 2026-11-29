@@ -103,7 +103,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.tokFail.Fail("token")
 		if _, _, basic := r.BasicAuth(); basic {
-			w.Header().Set("WWW-Authenticate", `Basic realm="Session Gate"`)
+			w.Header().Set("WWW-Authenticate", `Basic realm="Sesame"`)
 		}
 		writeOAuthError(w, http.StatusUnauthorized, "invalid_client", capitalize(err.Error())+".")
 		return

@@ -1,102 +1,110 @@
-# Session Gate (working name)
+# Sesame
 
-Let Claude.ai run commands on your computer, **but only in sessions you
-approve**.
+Let Claude use your computer, **but only in sessions you approve**.
 
-Session Gate is one binary you run on your own machine. It exposes a remote
-MCP server that you add to Claude.ai as a custom connector. Before Claude can
-do anything, it has to ask for a session, and you approve it in one of three
-ways:
+Sesame is a desktop app (macOS, Windows, Linux) that gives Claude.ai a
+custom connector to your computer: run commands, read and write files.
+Before Claude can do anything it has to ask for a session, and you approve
+it in one of these ways:
 
-* **on your phone** with a passkey (Face ID / Touch ID), after a push notification;
-* **with an authenticator code** that you give Claude. If you say it up front ("connect to my laptop, 603501"), the session starts right away;
-* **with Touch ID on the computer**, from the menu bar (macOS).
+* **Touch ID on the computer**: the Sesame panel drops down from the menu
+  bar with the request and its code. Click *Approve with Touch ID*.
+* **A passkey**, from the link Claude shows in the chat: tap it on your
+  phone (or open it on the computer) and confirm with Face ID or Touch ID.
+* **An authenticator code** you give Claude. Say it up front ("connect to
+  my laptop, 603501") and the session starts straight away, which is handy
+  in voice chats.
 
-Set up any or all of them. Whichever you use first approves the request.
-Sessions end after 60 minutes idle (12 hours at most), and you can revoke
-them at any time. Everything Claude does is logged, and you can read the log on
-your phone or on the setup page.
+Use whichever is handy; the first one approves the request, and Claude
+carries on by itself. Sessions end after an hour idle (12 hours at most),
+and you can end them at any time. Everything Claude does is in the activity
+log.
 
-There is no Session Gate server. Tailscale Funnel gives your machine a stable
-public HTTPS address, and notifications go straight to Apple's or Google's
-push service, encrypted end to end.
+There is no Sesame server. Tailscale Funnel gives your computer a stable
+public HTTPS address; Claude connects to it directly.
 
-> **Status:** v1, not yet audited. Read [`docs/architecture.md`](docs/architecture.md),
-> especially §10 *Threats* and §11 *Verified vs. unverified*. What's next is in
-> [`docs/roadmap.md`](docs/roadmap.md).
+> **Status:** milestone 1, not yet audited. Read
+> [`docs/architecture.md`](docs/architecture.md), especially *Threats* and
+> *Verified vs. unverified*. What's next is in [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Using it
 
-1. **Run it.** A keyhole icon appears in the menu bar. On the first run the
-   setup page opens; later, use *Open setup page…* in the menu.
-2. **Go online.** Click *Sign in to Tailscale* (first run only). Funnel must be
-   allowed for your tailnet; the page links to the fix if it isn't.
-3. **Connect your phone.** Scan the QR code and create a passkey. On iPhone,
-   then use *Share → Add to Home Screen*, open Session Gate from the Home
-   Screen, unlock it and turn on notifications.
-4. **Add to Claude.** In Claude, go to Settings → Connectors → Add custom
-   connector and paste the URL from the setup page. Claude opens a Session
-   Gate page. Check that its code matches the one in the menu bar, then allow
-   the connection with your passkey or Touch ID. That's a one-time sign-in.
-   For quick testing you can switch to a static key header (if your account
-   has *Request headers*) or to URL-only on the setup page.
-5. *(Optional)* Set up an authenticator app.
+1. **Open Sesame.** Its window walks you through setup; afterwards it lives
+   in the menu bar (system tray on Windows and Linux) and opens at login.
+2. **Go online.** Sign in to Tailscale (a free account works). Sesame shows
+   what your tailnet still needs (MagicDNS, HTTPS certificates, Funnel) all
+   at once, with Tailscale's one-click link to turn them on.
+3. **Connect Claude.** In Claude: *Customize → Connectors → Add custom
+   connector*, name it Sesame and paste the URL. Claude opens a Sesame page;
+   approve the connection (the same code shows in Sesame).
+4. **Add a passkey** (optional where Touch ID works): on the computer, or
+   on your phone with a QR code.
 
-In a chat, ask Claude to use your computer. Claude calls `start_session`,
-tells you a verification code such as `K7Q-4MZ`, and waits. Approve the
-request whose code matches, tell Claude, and it continues.
+Then ask Claude to use your computer. Claude shows a link and a code; approve,
+and it continues.
 
 ## Building
 
-You need Go 1.27.4 (pinned in `go.mod`). macOS builds use cgo (menu bar,
-Touch ID); Linux and Windows builds are pure Go.
+You need Go 1.27.4 (pinned in `go.mod`).
 
 ```sh
-./scripts/build.sh                 # → dist/session-gate-<os>-<arch>
+./scripts/build.sh                     # → dist/sesame-<os>-<arch>
+GOOS=windows GOARCH=amd64 ./scripts/build.sh
 GOOS=linux GOARCH=arm64 ./scripts/build.sh
 go test -race ./...
 ```
 
-Builds are reproducible: see [`docs/reproducible-builds.md`](docs/reproducible-builds.md).
-To verify the provenance of a release binary:
+macOS builds use cgo (Wails, Touch ID). Windows and Linux build without cgo
+(on Linux, Wails' purego backend loads GTK 4 and WebKitGTK 6 at run time), so
+every platform cross-compiles. Builds are reproducible: see
+[`docs/reproducible-builds.md`](docs/reproducible-builds.md).
 
-```sh
-gh attestation verify session-gate-darwin-arm64 --repo parsadotsh/session-gate
-```
+## Testing
+
+* `go test -race ./...`: unit and integration tests.
+* `test/e2e`: real-browser tests (Playwright) of every page and state,
+  against a harness build with simulated Tailscale and Touch ID, virtual
+  passkeys, and real OAuth and MCP calls. They take screenshots of each
+  state in `test/e2e/shots/`.
+
+  ```sh
+  cd test/e2e && npm install && node run.mjs      # SHOTS=dark for dark mode too
+  ```
+
+  It uses Microsoft Edge if Playwright's own Chromium isn't installed
+  (`CHANNEL=chromium` to use that instead).
+* The harness build (`go build -tags harness`) also runs the real desktop
+  app with a control port (`SESAME_HARNESS_CONTROL`) for scripted states,
+  requests, and snapshots of the windows. It is never part of a release.
 
 ## Command line
 
 ```
-session-gate [--data-dir DIR] [--mode funnel|local] [--headless] [--secrets keychain|file] [--verbose]
-session-gate doctor        # checks config, keychain, database, Touch ID; changes nothing
-session-gate --version
+sesame [--data-dir DIR] [--mode funnel|local] [--headless] [--secrets keychain|file] [--verbose]
+sesame doctor        # checks config, keychain, database, Touch ID; changes nothing
+sesame reset         # erases Sesame (Tailscale sign-in, data, keychain items)
+sesame --version
 ```
 
 * Data folder (database, `config.json`, log): `~/Library/Application Support/session-gate` on macOS.
-* `config.json` is created on the first run. It holds the timeouts, the IP
-  allowlist, the Tailscale host name, whether the approval page is `public` or
-  `tailnet`-only, and command and file limits. Unknown keys are rejected.
-* Long command output is never dropped. Claude gets the first and last 20 KB
-  inline, plus the path of a file holding the rest. Such files are deleted
-  when the session ends.
+* `--headless`, and Linux without a display, serve Sesame's page on
+  loopback and print a one-time link to it instead of opening a window.
+* `config.json` is created on the first run with a random, bland machine
+  name (HTTPS names are public in certificate logs). Unknown keys are
+  rejected.
 
 ### Development mode (no Tailscale, no keychain)
 
 ```sh
-go run ./cmd/session-gate --mode=local --headless --data-dir=/tmp/sg-dev --secrets=file
+go run ./cmd/session-gate --mode=local --headless --data-dir=/tmp/sesame-dev --secrets=file
 ```
 
-This serves the MCP endpoint and approval page on `http://localhost:8787`, and
-prints a one-time link to the setup page. `--secrets=file` keeps secrets in a
+This serves Claude's endpoint and the approval pages on `http://localhost:8787`
+and prints a link to Sesame's page. `--secrets=file` keeps secrets in a
 plaintext file in the data folder: **for development only**.
-
-## Platforms
-
-macOS is the primary target (menu bar and Touch ID). The Linux build should
-show a tray icon (StatusNotifierItem; untested) and has no local approval
-yet. Windows builds but is untested.
 
 ## Licence
 
 No licence is granted. The source is published for transparency and review;
-all rights reserved.
+all rights reserved. Fonts are under the SIL Open Font License (see
+`internal/webapp/static/assets/fonts/`).

@@ -1,15 +1,31 @@
 # Roadmap
 
-## Next
+## Milestone 1 (done)
 
-### ✓ OAuth for the connector (done in v1)
+The first real test's feedback: one name (Sesame), a guided first run with
+Tailscale's one-click Funnel link, per-request approval links with a waiting
+`start_session`, no Web Push, Erase/reset, the Wails desktop app with a tray
+panel, and a real-browser test suite. OAuth for the connector was done
+before that.
 
-Implemented as sketched: CIMD first with a DCR fallback, PKCE S256, redirect
-limited to Claude's callback, passkey or Touch ID consent, 1 h in-memory
-access tokens, and rotating hashed refresh tokens with reuse detection,
-listed and revocable on the setup page. See
-[architecture.md](architecture.md) §4.2. Still to do: verify the flow
-against the real Claude.ai.
+## Milestone 2 (backlog, agreed with the owner)
+
+* **Write-mode guardrail.** An `enable_writes(minutes, reason)` tool the owner
+  leaves on "ask" in Claude while the other tools are on "always allow";
+  outside the window `write_file` and `run_command` refuse with "Writes are
+  locked".
+* **Read-only command tool.** Shell commands under `sandbox-exec` with file
+  writes denied (except a temp folder), optionally no network, so reads don't
+  need the write window.
+* **Sesame as an MCP gateway.** Proxy the owner's local MCP servers under
+  their real tool names, each with a `session_token` that Sesame checks and
+  strips. The OAuth token must not count as approval (it is shared by every
+  chat on the account).
+* **On-screen overlay** showing each command and file access live.
+* **Windows Hello** for local approval; polkit on Linux.
+* Maybe: ntfy for phone notifications.
+
+## After that
 
 ### 1. Keychain through Security.framework (after signing)
 

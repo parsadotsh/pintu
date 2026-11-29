@@ -1,20 +1,23 @@
-# Session Gate: architecture
+# Sesame: architecture
 
-Status: v1. "Session Gate" is a working name.
+Status: milestone 1. Sesame was called Session Gate; internal names (module
+path, data folder, keychain service) still use that name.
 
 ## 1. Goal and non-goals
 
-A single binary that runs on the owner's computer and exposes a remote MCP
-server to Claude.ai (custom connector). Claude can run commands and read/write
+A desktop app (one binary) that runs on the owner's computer and exposes a
+remote MCP server to Claude.ai (custom connector). Claude can run commands and read/write
 files **only inside a session the owner approved**. There is no server operated by
-us. The only third parties are:
-- Tailscale, for coordination and the Funnel relay;
-- the browser vendors' push services (Apple/Google/Mozilla/Microsoft).
+us. The only third party is Tailscale, for coordination and the Funnel relay.
 
 The owner can approve with:
-- a passkey on their phone, after a push notification;
-- an authenticator code;
-- Touch ID on the computer.
+- Touch ID on the computer, from the tray panel that opens by itself;
+- a passkey, from the per-request link Claude shows in the chat (phone or
+  computer);
+- an authenticator code.
+
+Web Push was removed in milestone 1: it was unreliable (silent on iPhone,
+needs a Home Screen install) and only opened the approval page anyway.
 
 Non-goals for v1:
 - sandboxing what an approved session can do;
@@ -33,20 +36,23 @@ An approved session has the same power as the owner's user account.
              ┌───────────────────────── HTTP router ─────────────────────────────┐
              │ /mcp/<mcp-secret>     MCP streamable HTTP (stateless, JSON)        │
              │                       IP allowlist → secret path → rate limit →    │
-             │                       connector key → session token (per tool)     │
-             │ /app/<app-secret>/…   approval PWA + JSON API (passkeys, push)     │
+             │                       connector auth → session token (per tool)    │
+             │ /r/<request-id>       the page for one approval request (passkey)  │
+             │ /app/<app-secret>/…   phone page: passkeys, requests, sessions, log │
+             │ /assets/…             shared styles, fonts, scripts (public)       │
              │ /.well-known/…, /oauth/…  OAuth for the connector (oauth mode only) │
              │ anything else         404                                          │
              └────────────────────────────────────────────────────────────────────┘
-                      │                          │
-             gate (requests, sessions,   webpush (VAPID) ──▶ APNs / FCM / … ──▶ phone
-             expiry, first-wins)         webauthn (passkeys)
                       │
+             gate (requests, sessions, expiry, first-wins, waiting for decisions)
+             webauthn (passkeys)
              store: SQLite, every row AES-256-GCM sealed
-             secrets: OS keychain (master key, Tailscale state key, connector key, VAPID key)
+             secrets: OS keychain (master key, Tailscale state key, connector key)
 
- Loopback only: http://127.0.0.1:<random>/  setup page (onboarding, QR codes, connector, activity)
- Menu bar (systray): status, pending requests → Approve with Touch ID / Deny, revoke all, setup page
+ Desktop (Wails): main window + tray panel, both served by the Wails asset
+ server from package localui: no network listener. Setup, dashboard,
+ settings; the panel shows requests (Touch ID approve / deny) and sessions.
+ Headless / no display: the same page on 127.0.0.1:<random>, one-time link.
 ```
 
 | package     | responsibility | security-critical |
@@ -57,15 +63,15 @@ An approved session has the same power as the owner's user account.
 | `store`     | encrypted record store on SQLite | **yes** |
 | `secrets`   | keychain (zalando/go-keyring), plus file (development) and memory (test) backends | **yes** |
 | `mcpserver` | MCP tools, HTTP auth chain | **yes** |
-| `webapp`    | approval page API, WebAuthn ceremonies, embedded PWA | **yes** |
+| `webapp`    | request page, phone page and their API, WebAuthn ceremonies | **yes** |
 | `oauth`     | OAuth authorization server for the connector, consent page | **yes** |
 | `localauth` | macOS LocalAuthentication via cgo | **yes** |
-| `localui`   | loopback setup page | yes |
+| `localui`   | Sesame's own page (window, tray panel, or loopback) | yes |
+| `desktop`   | Wails shell: window, tray panel, single instance, open at login | no |
 | `tools`     | run_command / read_file / write_file | no: by design it has full power |
 | `audit`     | append-only, encrypted activity log | no |
-| `push`      | Web Push sending | no |
 | `netx`      | tsnet + Funnel; local development listener | moderate |
-| `tray`, `icon`, `browser`, `app` | menu bar, generated icons, wiring | no |
+| `icon`, `qrcode`, `human`, `app` | generated icons, QR codes, durations, wiring | no |
 
 The phone page is deliberately thin. It renders state and runs WebAuthn
 ceremonies. Every decision is made in Go: whether a request can be approved,
@@ -76,12 +82,11 @@ whether an assertion is valid, whether a token grants access.
 | actor | trusted for | not trusted for |
 |-------|-------------|-----------------|
 | Owner at the computer | everything (setup, enrolment) | — |
-| Owner's phone + passkey | approving, revoking, reading the activity log | — |
+| Owner's passkeys (phone or computer) | approving, ending sessions, reading the activity log | — |
 | Owner's authenticator app | approving (code passed through Claude) | — |
 | Claude.ai (connector) | calling tools **within an approved session** | starting a session on its own |
 | Anthropic infrastructure | carrying tool calls | — |
 | Tailscale | routing; issuing the ts.net certificate; asserting the Funnel client IP | reading traffic |
-| Push services | delivering opaque payloads (encrypted end to end, RFC 8291) | content |
 | Internet | nothing | everything |
 | Other processes running as the owner | **out of scope** (see §10) | — |
 
@@ -121,7 +126,7 @@ it and get 404.
 ### 4.1 Connector authentication
 
 The secret path is always required. On top of it, the owner picks one mode
-on the setup page (changing it asks for Touch ID):
+in Settings → Claude → Advanced (changing it asks for Touch ID):
 
 * **`oauth` (default).** Claude signs in with OAuth, and the owner consents
   once with a passkey or Touch ID. See §4.2.
@@ -132,7 +137,7 @@ on the setup page (changing it asks for Touch ID):
   succeed.
 * **`url`.** The 256-bit secret path is the only connector credential.
 
-*Replace URL and key* on the setup page does four things, without a restart:
+*Replace URL and key* (Settings) does four things, without a restart:
 - creates a new secret path and key;
 - ends all sessions;
 - signs out every OAuth connection;
@@ -184,7 +189,8 @@ authorization spec.
     1. **On the consent page, with a passkey.** The WebAuthn assertion is bound
        to the request (action `authorize`). On a computer, the phone's passkey
        works through the browser's cross-device flow.
-    2. **With Touch ID on the computer**, from the menu bar or the setup page.
+    2. **With Touch ID on the computer**, in Sesame: inline in setup step 2,
+       in the tray panel, or on the dashboard.
        The consent page only waits and polls; it never triggers the prompt
        itself, so a stranger's browser can't make Touch ID prompts appear on
        the owner's Mac.
@@ -201,7 +207,7 @@ authorization spec.
     is a single retry within 60 s, which covers a lost response.
   - A connection expires after 30 days unused, or 90 days after consent
     (`oauth` in `config.json`).
-  - Revocation (RFC 7009) is supported. The setup page lists connected apps,
+  - Revocation (RFC 7009) is supported. Settings lists connected apps,
     and each can be disconnected.
 * **Unchanged.** `start_session`, `session_token` and per-session approval
   don't change.
@@ -215,26 +221,33 @@ authorization spec.
     ▼                                             ▼
  DENIED / EXPIRED                               EXPIRED
 
- start_session(totp_code) ── valid code ──▶ CLAIMED directly (no pending state, no push)
+ start_session(totp_code) ── valid code ──▶ CLAIMED directly (no pending state)
 ```
 
 * **`start_session(reason)`** creates a pending request. It has a random 128-bit
-  id and a **verification code** such as `K7Q-4MZ`, which Claude shows and the
-  phone shows.
-  - The reply tells Claude which approval methods are actually set up. It also
-    tells Claude not to retry automatically.
-  - If nothing is set up (no phone, no TOTP, no Touch ID), no request is
+  id and a **verification code** such as `K7Q-4MZ`, shown by Claude and by
+  every approval surface.
+  - With a passkey registered, the reply includes the **approval link**
+    `https://<host>/r/<request id>`: a page for that one request (§6.1).
+  - The reply tells Claude which approval methods are actually set up, and to
+    show the link and code in its message before calling again.
+  - If nothing is set up (no passkey, no TOTP, no Touch ID), no request is
     created, and Claude is told to ask the user to finish setup.
-* **Approval** only flips the state. Claude then calls
-  `start_session(request_id)` and gets the token **once**; any later claim fails.
+* **Waiting.** `start_session(request_id)` **waits** up to 2 minutes for the
+  decision (`Gate.Wait`, woken by every request event) and returns the token
+  as soon as the request is approved, so Claude carries on without being told.
+  After the wait it returns "still waiting"; Claude asks the user and calls
+  again. Claude.ai allows about 4 minutes per tool call.
+* **Approval** only flips the state. The claim returns the token **once**; any
+  later claim fails.
 * **Session token.** It is `sgs_` followed by 256 random bits. Only its SHA-256
   is stored, both in memory and in the encrypted database, and lookup is by hash.
 * **Expiry.** A session ends after an idle timeout (default 60 min) or an
   absolute lifetime (default 12 h), both configurable. `last_used` is written
   to the database at most every 30 s. After a crash a session can only look
   *more* idle, never less.
-* **Ending a session.** Claude can call `end_session`; the owner can revoke one
-  or all sessions from the phone, the setup page or the menu bar.
+* **Ending a session.** Claude can call `end_session`; the owner can end one
+  or all sessions from Sesame's window, the tray panel or the phone page.
   - Ended sessions are remembered by token hash for 24 h. Claude then gets
     "session expired after being idle" rather than "invalid token".
   - Sessions survive a restart. Pending requests don't.
@@ -249,68 +262,66 @@ authorization spec.
 
 ### 6.0 All methods at once, first one wins
 
-Passkeys, push subscriptions, the TOTP secret and Touch ID are enrolled and
-stored independently, so any combination can be active.
+Passkeys, the TOTP secret and Touch ID are enrolled and stored
+independently, so any combination can be active.
 - Approval is one atomic pending → approved transition in the gate. Whichever
   method acts first wins.
 - Every later attempt (another phone, a TOTP code, the Touch ID prompt) gets
   "Request K7Q-4MZ was already approved *with Touch ID*" rather than an error.
+  Open pages and the tray panel follow along (they poll) and say so.
 - An open Touch ID prompt is dismissed (`LAContext invalidate`) as soon as
   another method approves or denies the request.
 - A TOTP code sent with a `request_id` that is already approved is ignored, and
   the claim goes ahead.
 
-Known limitation: a notification already shown on the phone can't be
-withdrawn silently on iOS. Tapping it shows "already approved with …".
+### 6.1 Passkeys: the request link, the phone page
 
-### 6.1 Phone: Web Push → PWA → passkey
-
-* **Enrolment.** The setup page shows a QR code for
-  `https://<host>/app/<app-secret>/#enroll=<token>`.
+* **Enrolment.** Sesame mints a single-use link
+  `https://<host>/app/<app-secret>/#enroll=<token>` and either opens it in the
+  default browser ("Create a passkey on this Mac": the passkey is made with
+  Touch ID and syncs through iCloud Keychain or a password manager) or shows
+  it as a QR code for a phone.
   - The token is in the fragment, so it is never sent in requests or logs.
   - It is single use and expires after 15 min. It is bound to the WebAuthn
     ceremony and consumed when that finishes.
-* **iOS order.** Safari's storage and the Home Screen app's storage are
-  separate, so nothing may depend on Safari storage carrying over:
-  1. Scan the QR code. Safari opens; create the passkey.
-  2. Add to Home Screen, open the installed app, and unlock with the passkey.
-  3. Tap *Turn on notifications*. This must be a user gesture inside the
-     installed app.
+  - The first passkey needs no Touch ID (it is part of first-run setup);
+    adding another asks for it.
+* **The request link** `/r/<request id>` (what Claude shows) serves a page
+  for that one request: code, reason, *Approve with passkey*, *Deny*.
+  - It never reveals the app's secret path and never unlocks the phone page.
+  - Knowing the id (128 random bits) lets you see and deny the request, as
+    before; approving needs a passkey assertion bound to that request.
+  - "No passkey on this device?" shows the other ways: a QR code of the same
+    link for a phone (from a computer only), and Touch ID on the Mac.
+* **The phone page** `/app/<app-secret>/` (bookmark or Home Screen) unlocks
+  with a passkey and shows waiting requests, active sessions and the activity
+  log.
 * **WebAuthn settings.**
-  - RP ID is the Funnel host name.
+  - RP ID is the Funnel host name; the user name is the computer's name.
   - User verification is **required** (checked server-side via the UV flag).
   - Resident key is preferred; attestation is none.
   - A sign-counter regression is rejected.
 * **Action binding.** Each assertion is bound to its action. The challenge is
   `SHA-256(nonce ‖ action ‖ target)`, where the action is `approve` (target:
-  the request id) or `unlock`. Ceremonies are server-side, single use and
-  expire after 2 min. A signature made for request B is rejected for request A
-  (tested).
-* **UI token.** *Unlock*, and also a successful approval, returns a token that
-  lasts 15 min idle and 2 h at most.
+  the request id), `unlock`, or `authorize` (OAuth consent). Ceremonies are
+  server-side, single use and expire after 2 min. A signature made for
+  request B is rejected for request A (tested).
+* **UI token** (phone page only). *Unlock*, and also an approval from the
+  phone page, returns a token that lasts 15 min idle and 2 h at most.
   - It is kept in sessionStorage and sent as `Authorization: Bearer`. There are
     no cookies, so no CSRF.
   - There are no CORS headers. `http.CrossOriginProtection` rejects cross-site
     POSTs.
-  - It grants viewing the activity log and revoking sessions.
-* **Push.**
-  - The payload is `{id, code, reason}`, encrypted end to end.
-  - The VAPID `sub` is the approval page's origin; no email address is sent.
-  - Subscriptions are accepted only for known push services.
 * **Deny** needs only the request id. Denying is the safe direction.
 * **Exposure.** `approval_page` in `config.json`:
   - `public` (default): reachable from anywhere, behind the secret path.
-  - `tailnet`: requests that arrive over Funnel get 404, so only devices on
-    the owner's tailnet can reach the page. The phone then needs the
-    Tailscale app connected to approve; the setup page says so.
-  - In both modes the listener also accepts tailnet connections, because a
-    phone running Tailscale resolves the ts.net name to the tailnet address.
-  - Every connection is tagged `funnel` or `tailnet` (`clientip.Route`):
-    Funnel connections are `ipn.FunnelConn`, and everything else on the
-    listener came over the tailnet.
+  - `tailnet`: requests that arrive over Funnel get 404 (`/r/` and `/app/`),
+    so only devices on the owner's tailnet can reach them. `/assets/` stays
+    public because the OAuth consent page uses it.
+  - Every connection is tagged `funnel` or `tailnet` (`clientip.Route`).
   - The host name, and therefore the passkey RP ID, is the same either way.
-* **Headers.** A strict CSP (no inline script), `Referrer-Policy: no-referrer`
-  (the secret path never leaks), and `frame-ancestors 'none'`.
+* **Headers.** A strict CSP (no inline script or style), `Referrer-Policy:
+  no-referrer` (the secret path never leaks), and `frame-ancestors 'none'`.
 
 ### 6.2 Authenticator app (TOTP)
 
@@ -320,56 +331,72 @@ withdrawn silently on iOS. Tapping it shows "already approved with …".
 * **Replay.** The last accepted step is persisted, and steps at or before it
   are rejected, including across restarts.
 * **Pre-emptive codes.** `start_session(totp_code=…)` without a `request_id`
-  opens the session immediately: there is no pending state and no push. This
+  opens the session immediately: there is no pending state. This
   suits a voice chat: "connect to my laptop, 603501".
-  - A wrong code returns an error. It does not quietly create a push request;
+  - A wrong code returns an error. It does not quietly create a request;
     Claude is told it may call `start_session` without a code instead.
 * **Code for a pending request.** `start_session(request_id, totp_code)`. After 3
   wrong codes the request is cancelled.
 * **Brute force.** A global lockout applies after 5 failures in 15 min. It lasts
-  5 min, doubling up to 24 h. Approval on the phone keeps working meanwhile.
-* **Enrolment** is on the setup page (behind Touch ID). It is confirmed with a
+  5 min, doubling up to 24 h. The other approval methods keep working.
+* **Enrolment** is in Settings (behind Touch ID). It is confirmed with a
   current code before it replaces an existing secret.
 * The code transits Anthropic's systems. That is acceptable because it is
   short-lived and single use.
 
 ### 6.3 Touch ID on the computer
 
-Pending requests appear in the menu bar (*Approve with Touch ID… / Deny*) and
-on the setup page. Approval calls
-`LAContext evaluatePolicy:LAPolicyDeviceOwnerAuthentication`, which accepts
-Touch ID, Apple Watch or the account password.
+When a request arrives and Sesame's window isn't in front, the **tray panel**
+opens by itself under the menu-bar icon: reason, code, *Approve with Touch
+ID*, *Deny*. It is a non-activating panel (an `NSPanel`): it never takes the
+keyboard from the app in use, has no default button, and closes once the
+request is decided anywhere. Requests also show on the dashboard. Approval
+calls `LAContext evaluatePolicy:LAPolicyDeviceOwnerAuthentication` (Touch ID,
+Apple Watch or the account password); the prompt is dismissed if another
+method decides first.
 
-The same check protects these setup-page actions:
-- showing an enrolment QR code;
+The same check protects these actions in Sesame's window:
+- adding a second (or later) passkey;
 - revealing the connector key;
-- switching to URL-only mode;
+- changing how Claude signs in;
 - replacing the URL and key;
 - setting up or removing TOTP;
-- removing a passkey.
+- removing a passkey;
+- erasing Sesame.
 
-It is not available on Linux or Windows in v1. There, the menu item is
-disabled; setup actions rely on the loopback page's own access control.
+There is no local approval on Linux or Windows yet (Windows Hello is next).
+There, the passkey step comes before *Connect Claude* in setup, the panel
+offers *Approve in browser* (the request link), and setup actions rely on the
+window's own access control.
 
-## 7. Setup page (loopback)
+## 7. Sesame's window (desktop app)
 
-* It listens on `127.0.0.1` on a random port.
-* The menu bar opens a **one-time launch link**, which sets an
-  `HttpOnly; SameSite=Strict` cookie. The link expires after 2 min and stops
-  working once used.
-* `Host` must be `127.0.0.1:<port>` or `localhost:<port>`, which defends
-  against DNS rebinding.
-* POSTs are protected with `CrossOriginProtection`, and the same strict CSP
-  applies.
-* On the first run the menu-bar app opens the page automatically.
+* **Desktop:** a Wails v3 app. The main window and the tray panel load
+  Sesame's page from the Wails asset server, which calls the page's handler in
+  process: there is **no network listener**, so no launch link or cookie is
+  needed. Single instance per data folder; closing the window hides it;
+  quitting asks first while sessions are active (Claude can't reach a closed
+  Sesame). "Open at login" is turned on when setup completes (never for test
+  or development instances), with a switch in Settings.
+* **Headless or no display:** the same page on `127.0.0.1` on a random port.
+  - A **one-time launch link** (printed) sets an `HttpOnly; SameSite=Strict`
+    cookie. The link expires after 2 min and stops working once used.
+  - `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (DNS rebinding).
+* In both, POSTs are protected with `CrossOriginProtection` and the strict CSP
+  applies. The desktop-only API (`/api/desktop/…`: open a link in the default
+  browser, copy, open at login, panel size, quit) exists only in the window.
 
-The page walks through four steps:
-1. Go online (Tailscale sign-in, Funnel problems with a fix link).
-2. Connect a phone (QR code, passkeys, notification devices, test notification).
-3. Add to Claude (URL, key header or URL-only, *Claude last connected …*).
-4. Optional methods (authenticator app, Touch ID status).
+First run walks through: **Go online** (Tailscale sign-in; then a checklist of
+MagicDNS, HTTPS certificates and Funnel, all checked at once, with Tailscale's
+one-click enable link from `QueryFeature("funnel")` and a manual fallback),
+**Connect Claude** (URL, a sketch of Claude's dialog; the connection request
+appears inline with Touch ID approve), and an optional **passkey**. Then the
+dashboard (requests, sessions, activity) and Settings (Claude, ways to approve,
+network, Erase Sesame).
 
-It then shows requests and sessions, and the activity log.
+**Erase Sesame** (Settings, or `sesame reset`) signs the machine out of
+Tailscale (which removes it from the tailnet), deletes Sesame's files in the
+data folder and its keychain items, and restarts into first run.
 
 ## 8. Storage
 
@@ -392,8 +419,9 @@ It then shows requests and sessions, and the activity log.
   codes and pending connection requests live in memory only.
 * **Keychain items** use the service `session-gate`. A non-default `--data-dir`
   gets its own `session-gate (<hash>)`, so development runs never touch the
-  real items. The items are `master-key`, `tailscale-state-key`,
-  `connector-key` and `vapid-private-key`.
+  real items. The items are `master-key`, `tailscale-state-key` and
+  `connector-key` (a `vapid-private-key` from earlier versions is deleted on
+  reset).
 * **Tailscale log upload** (`log.tailscale.com`) is **off** unless
   `tailscale_log_upload` is set (`logtail.Disable()`).
 
@@ -447,16 +475,16 @@ Output content is not logged. The newest 50,000 entries are kept.
 | threat | mitigation |
 |--------|------------|
 | Scanner finds the ts.net host name | secret paths (404); optional Anthropic IP allowlist |
-| Connector URL/key leaks | a session still needs owner approval; requests show a verification code; rotation on the setup page |
+| Connector URL/key leaks | a session still needs owner approval; requests show a verification code; rotation in Settings |
 | OAuth endpoints are discoverable at the origin root | they need the owner's passkey or Touch ID to issue anything; codes go only to Claude's callback; tokens only work at the secret MCP path |
-| Someone tricks the owner into approving their connection request | the consent page and menu bar show a verification code to match; a connection still can't run anything without a per-session approval |
+| Someone tricks the owner into approving their connection request | the consent page and Sesame show a verification code to match; a connection still can't run anything without a per-session approval |
 | Metadata-document fetch used for SSRF | host allowlist, HTTPS only, no redirects, private/loopback addresses refused at connect time |
-| Stolen refresh token | rotation with reuse detection revokes the connection; expiry after 30 days idle and 90 days total; disconnect on the setup page |
+| Stolen refresh token | rotation with reuse detection revokes the connection; expiry after 30 days idle and 90 days total; disconnect in Settings |
 | Prompt-injected Claude spams `start_session` | 3 pending at most, rate limit, deny button; requests show the reason and code |
 | Owner approves the wrong request | verification code shown in Claude and on the phone |
 | Guessing TOTP codes | global lockout, 3 attempts per request, replay protection, no future steps |
 | Stolen session token | idle and absolute expiry, revocation, lockout on guessing |
-| Push service reads or forges notifications | RFC 8291 encryption; a notification only links to the page, and approving needs a passkey |
+| Someone gets a request link (`/r/<id>`) | they can see and deny that request; approving needs the owner's passkey; the link never reveals the app path |
 | Phishing the passkey | WebAuthn origin binding |
 | Replaying or redirecting an assertion | challenge bound to the action and request; single-use ceremonies |
 | Disk or backup theft | database rows sealed with a key held in the keychain |
@@ -468,7 +496,7 @@ Output content is not logged. The newest 50,000 entries are kept.
 Same-user local malware can already do anything the owner can. In particular,
 `zalando/go-keyring` on macOS shells out to `/usr/bin/security`. The keychain
 items' access list therefore trusts that tool, and any same-user process can
-read them without a prompt. Touch ID stops synthetic clicks in the menu bar;
+read them without a prompt. Touch ID stops synthetic clicks in the tray panel;
 it does not stop a process that reads the keychain.
 
 **Planned:** once binaries are signed, call Security.framework directly (cgo),
@@ -490,21 +518,21 @@ Verified:
 * **Reproducible builds.** A darwin/arm64 cgo build is bit-identical across
   checkout paths and with a cold build cache.
 
+* **OAuth with the real Claude.ai** (first real test, 29 Nov 2026): Claude
+  signed in through the consent page with a passkey and called the tools.
+* **The desktop shell on macOS 27** (harness build, real Wails window and
+  panel): the panel opens by itself without taking focus, Touch ID approval
+  from it (simulated), auto-close after a decision, POSTs from the web view
+  pass cross-origin protection.
+
 Unverified:
-* **OAuth with the real Claude.ai.** The flow is tested end to end against
-  our own client implementation, not against Claude. Open points:
-  - which client Claude.ai uses: the host of its "published identity" (CIMD)
-    document is assumed to be claude.ai, claude.com or anthropic.com;
-  - whether Claude sends the `resource` parameter, and which token endpoint
-    authentication its DCR registration asks for;
-  - whether it accepts protected resource metadata at a path-inserted URL.
-* The Touch ID **prompt** itself, and its "<app> is trying to …" wording for an
-  unbundled binary.
-* iOS PWA push: it needs iOS 16.4+, Home Screen install, and a user gesture.
-  Also unverified: whether Apple accepts `sub = https://<host>.ts.net` in the
-  VAPID JWT.
-* Whether the owner's Claude.ai account has *Request headers*. Also how
-  Claude.ai behaves with a stateless server in practice.
-* Real-world Funnel behaviour: first-certificate latency, and the error text
-  when the tailnet policy lacks the `funnel` attribute.
-* Linux tray (StatusNotifierItem over D-Bus) and anything on Windows.
+* **Tailscale's one-click Funnel link** (`QueryFeature("funnel")`) and the
+  live checklist against the real control plane, on a fresh machine.
+* **The waiting `start_session`** with the real Claude.ai: that Claude shows
+  the link and code before its second call, in chat and in voice mode.
+* The Touch ID **prompt** wording for an unbundled binary.
+* Open at login from an unbundled binary (LaunchAgent) across reboots.
+* The desktop app on Windows (WebView2) and Linux (GTK 4 / WebKitGTK 6 via
+  purego): it builds; nothing has run there yet.
+* Real-world Funnel behaviour: first-certificate latency and public DNS
+  propagation for a new machine name.
