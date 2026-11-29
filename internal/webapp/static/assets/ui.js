@@ -101,18 +101,26 @@ export function say(el, text, tone = "") {
 }
 
 // A button that copies text and briefly confirms.
+// Both labels are laid over each other, so the button keeps its width
+// (and nothing around it reflows) when it says "Copied".
 export function copyButton(getText, label = "Copy") {
-  const btn = h("button", { class: "btn small", type: "button" }, icon("copy"), label);
+  const idle = h("span", { class: "swap-item" }, icon("copy"), label);
+  const done = h("span", { class: "swap-item", "aria-hidden": "true" }, icon("check"), "Copied");
+  const btn = h("button", { class: "btn small copy-btn", type: "button" }, h("span", { class: "swap" }, idle, done));
+  const show = (copied) => {
+    idle.setAttribute("aria-hidden", copied ? "true" : "false");
+    done.setAttribute("aria-hidden", copied ? "false" : "true");
+  };
   btn.addEventListener("click", async () => {
     try {
       const text = typeof getText === "function" ? getText() : getText;
       if (copier) await copier(text); else await navigator.clipboard.writeText(text);
-      btn.replaceChildren(icon("check"), "Copied");
+      show(true);
     } catch {
-      btn.replaceChildren(/Mac/.test(navigator.platform) ? "Press ⌘C to copy" : "Press Ctrl+C to copy");
+      toast(/Mac/.test(navigator.platform) ? "Couldn't copy. Select the text and press ⌘C." : "Couldn't copy. Select the text and press Ctrl+C.", "err");
     }
     clearTimeout(btn._t);
-    btn._t = setTimeout(() => btn.replaceChildren(icon("copy"), label), 1600);
+    btn._t = setTimeout(() => show(false), 1600);
   });
   return btn;
 }

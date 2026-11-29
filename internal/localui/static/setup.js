@@ -98,7 +98,7 @@ function renderSetup() {
   // 1. Online
   stepState("online", isOnline ? "done" : "active");
   $("online-summary").textContent = isOnline ? (s.network.local ? "Local mode · " + s.network.origin : host(s)) : "";
-  patch($("online-body"), JSON.stringify([s.network, ui.loginClicked, ui.funnelClicked]), () => onlineBody(s));
+  patch($("online-body"), JSON.stringify([{ ...s.network, detail: s.network.phase === "certificate" ? "" : s.network.detail }, ui.loginClicked, ui.funnelClicked]), () => onlineBody(s));
 
   // Connect Claude (after the passkey when there's no local approval)
   const claudeReady = isOnline && (touch || passkeyDone);
@@ -146,9 +146,37 @@ function checklist(n) {
     item(c.https, "HTTPS certificates", c.https ? "" : "off"),
     item(c.funnel, "Funnel", c.funnel ? "" : "not allowed for this machine"),
   ];
-  if (n.phase === "certificate") items.push(item(false, "HTTPS certificate", "usually 10 to 30 seconds", true));
+  if (n.phase === "certificate") {
+    items.push(h("li", { class: "wait" }, h("span", { class: "mark" }, spinner()),
+      h("span", { class: "label" }, h("span", { id: "cert-what" }, "Requesting certificate from Tailscale…"), h("span", { class: "faint", id: "cert-elapsed" }, ""))));
+  }
   return h("ul", { class: "checks mt-16" }, items);
 }
+
+// The certificate usually takes under a minute, sometimes longer: count the
+// seconds so it's clear Sesame is working, and explain a long wait.
+// Between attempts, say so ("trying again in 8 s") rather than counting up
+// as if a request were out.
+function tickCertificate() {
+  const el = document.getElementById("cert-elapsed");
+  if (!state || state.network.phase !== "certificate") { ui.certSince = 0; return; }
+  if (!ui.certSince) ui.certSince = Date.now();
+  if (!el) return;
+  const n = state.network;
+  const s = Math.floor((Date.now() - ui.certSince) / 1000);
+  const retryIn = n.cert_retry_at ? Math.max(0, Math.ceil(n.cert_retry_at - Date.now() / 1000)) : 0;
+  const attempt = n.cert_attempt > 1 ? ` (attempt ${n.cert_attempt})` : "";
+  if (n.cert_retry_at && retryIn > 0) {
+    $("cert-what").textContent = "Certificate not ready yet";
+    el.textContent = ` · checking again in ${retryIn} s`;
+  } else {
+    $("cert-what").textContent = "Requesting certificate from Tailscale…" + attempt;
+    el.textContent = " · " + (s < 60 ? s + " s" : Math.floor(s / 60) + " min " + String(s % 60).padStart(2, "0") + " s");
+  }
+  const slow = document.getElementById("cert-slow");
+  if (slow) slow.hidden = s < 90;
+}
+setInterval(tickCertificate, 1000);
 
 function onlineBody(s) {
   const n = s.network;
@@ -172,10 +200,14 @@ function onlineBody(s) {
     case "certificate": {
       const out = [
         h("p", { class: "muted" }, n.phase === "certificate"
-          ? "Everything's on. Tailscale is issuing the HTTPS certificate."
+          ? "Everything's on. Tailscale is setting up your HTTPS certificate. Usually takes about a minute on first setup."
           : "Claude reaches Sesame through Tailscale Funnel, which needs these turned on for your tailnet:"),
         checklist(n),
       ];
+      if (n.phase === "certificate") {
+        out.push(h("div", { class: "callout mt-16", id: "cert-slow", hidden: true }, icon("info"),
+          h("span", {}, "Taking longer than usual. Tailscale is still issuing the certificate and Sesame keeps checking. Nothing you need to do; if it's still waiting after a few minutes, check your connection or quit and reopen Sesame.")));
+      }
       if (n.phase === "needs_funnel") {
         if (n.enable_url) {
           out.push(h("div", { class: "actions" },
@@ -190,7 +222,6 @@ function onlineBody(s) {
           `Every HTTPS address goes into a public certificate log, so ${W.computer} uses a name that says nothing about it: `,
           h("span", { class: "mono" }, n.machine || "—"), "."));
       }
-      if (n.detail && n.phase === "certificate") out.push(h("p", { class: "faint small mt-12" }, n.detail));
       return out;
     }
     case "error":
@@ -240,14 +271,20 @@ function claudeBody(s) {
   return out;
 }
 
+// A picture of Claude's dialog (not something to click): a small framed
+// screenshot with a caption and a pointer at the field to paste into.
 function sketch(url) {
-  return h("div", { class: "sketch", "aria-hidden": "true" },
-    h("div", { class: "win" },
-      h("div", { class: "t" }, "Add custom connector"),
-      h("div", { class: "fieldset" },
-        h("div", { class: "f name" }, h("span", {}, "Name"), h("div", {}, "Sesame")),
-        h("div", { class: "f hl" }, h("span", {}, "Remote MCP server URL"), h("div", {}, url)),
-        h("div", { class: "add" }, "Add"))));
+  return h("figure", { class: "sketch", "aria-hidden": "true" },
+    h("figcaption", {}, "What you'll see in Claude", h("span", { class: "tag-preview" }, "Preview")),
+    h("div", { class: "shot" },
+      h("div", { class: "chrome" }, h("i"), h("i"), h("i"), h("span", {}, "Claude")),
+      h("div", { class: "win" },
+        h("div", { class: "t" }, "Add custom connector"),
+        h("div", { class: "fieldset" },
+          h("div", { class: "f name" }, h("span", {}, "Name"), h("div", {}, "Sesame")),
+          h("div", { class: "f hl" }, h("span", {}, "Remote MCP server URL"), h("div", {}, url),
+            h("b", { class: "pin" }, "Paste here")),
+          h("div", { class: "add" }, "Add")))));
 }
 
 function incoming(r, s) {
@@ -682,6 +719,7 @@ function render() {
 // ---------- loop ----------
 
 async function refresh() {
+  if (view === "erased") return; // Sesame is restarting; this page is done
   try {
     state = await api("state");
     $("offline").hidden = true;

@@ -108,13 +108,30 @@ async function main() {
     await mac.waitForSelector("#online-body .callout.err");
     await shot(mac, "setup-error", { full: false });
 
+    // The certificate wait counts up, and explains itself after 90 s.
+    await hs.network({ phase: "certificate", checks: { magic_dns: true, https: true, funnel: true } });
+    await mac.waitForSelector("#cert-elapsed");
+    await mac.waitForFunction(() => /\d+ s/.test(document.getElementById("cert-elapsed").textContent));
+    // Between attempts it says so, instead of counting up.
+    await hs.network({ phase: "certificate", checks: { magic_dns: true, https: true, funnel: true }, cert_attempt: 2, cert_retry_at: Math.floor(Date.now() / 1000) + 9 });
+    await mac.waitForSelector("text=checking again in");
+    await shot(mac, "setup-certificate-retry", { full: false });
+    await hs.network({ phase: "certificate", checks: { magic_dns: true, https: true, funnel: true }, cert_attempt: 3 });
+    await mac.waitForSelector("text=(attempt 3)");
+    ok("certificate wait tells requesting from waiting to retry");
+    await mac.clock.install();
+    await mac.clock.fastForward("01:35");
+    await mac.waitForSelector("#cert-slow:not([hidden])", { timeout: 5000 });
+    await shot(mac, "setup-certificate-slow");
+    ok("certificate wait shows a counter and a long-wait note");
+
     await hs.network({ phase: "needs_funnel", checks: { magic_dns: true } });
     await mac.waitForSelector("text=Turn on Funnel in Tailscale");
     await mac.click("text=Set it up yourself");
     await shot(mac, "setup-funnel-manual");
     const [enable] = await Promise.all([desk.waitForEvent("page"), mac.click("text=Turn on Funnel in Tailscale")]);
     await enable.close();
-    await mac.waitForSelector("text=HTTPS certificate");
+    await mac.waitForSelector("#cert-what");
     await shot(mac, "setup-certificate");
     await mac.waitForSelector("#step-online.done", { timeout: 10000 });
     ok("online after the one-click link");
@@ -355,6 +372,8 @@ async function main() {
 
     // ---------- erase ----------
     console.log("\nErase");
+    // Pages on the other "devices" would see Sesame restart under them.
+    for (const pg of phone.pages()) await pg.close();
     await mac.click("text=Erase Sesame…");
     await mac.click("dialog.ask >> text=Erase everything");
     await mac.waitForSelector("#view-erased:not([hidden])");

@@ -73,6 +73,10 @@ type Status struct {
 	EnableText string `json:"enable_text,omitempty"`
 	// Local is true in local (development) mode.
 	Local bool `json:"local,omitempty"`
+	// While getting the certificate: which attempt, and (between attempts)
+	// when the next one starts, in Unix seconds. 0 means a request is out.
+	CertAttempt int   `json:"cert_attempt,omitempty"`
+	CertRetryAt int64 `json:"cert_retry_at,omitempty"`
 }
 
 // Manual fix-up links, for when the one-click link isn't available.
@@ -318,7 +322,10 @@ func (f *Funnel) Run(ctx context.Context, h http.Handler) error {
 	// wait for Let's Encrypt.
 	go func() {
 		domain := strings.TrimPrefix(f.Status().Origin, "https://")
-		for attempt := 0; ; attempt++ {
+		for attempt := 1; ; attempt++ {
+			// One request, in flight until the certificate is issued (or
+			// it fails); the page shows that it's active, not waiting.
+			f.t.update(func(s *Status) { s.CertAttempt, s.CertRetryAt = attempt, 0 })
 			cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			_, _, err := lc.CertPair(cctx, domain)
 			cancel()
@@ -328,15 +335,17 @@ func (f *Funnel) Run(ctx context.Context, h http.Handler) error {
 			if err == nil {
 				f.t.update(func(s *Status) {
 					s.Phase, s.Detail, s.Checks.Certificate = PhaseReady, "", true
+					s.CertAttempt, s.CertRetryAt = 0, 0
 				})
 				return
 			}
-			f.Logger.Warn("fetching HTTPS certificate", "err", err)
-			f.t.update(func(s *Status) { s.Detail = err.Error() })
+			f.Logger.Warn("fetching HTTPS certificate", "err", err, "attempt", attempt)
+			wait := min(time.Duration(attempt)*10*time.Second, time.Minute)
+			f.t.update(func(s *Status) { s.Detail, s.CertRetryAt = err.Error(), time.Now().Add(wait).Unix() })
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(min(time.Duration(attempt+1)*10*time.Second, time.Minute)):
+			case <-time.After(wait):
 			}
 		}
 	}()
