@@ -22,7 +22,8 @@ func newTools(t *testing.T) (*Tools, string) {
 	cfg := DefaultConfig()
 	cfg.Shell = []string{"/bin/sh", "-c"}
 	cfg.HomeDir = home
-	cfg.MaxOutputBytes = 1000
+	cfg.InlineHead, cfg.InlineTail = 500, 500
+	cfg.OutputDir = filepath.Join(home, ".outputs")
 	cfg.MaxReadBytes = 100
 	cfg.MaxWriteBytes = 1000
 	cfg.MaxTimeout = 5 * time.Second
@@ -35,71 +36,104 @@ func skipOnWindows(t *testing.T) {
 	}
 }
 
-// ---- headTail ----
+// ---- output capture ----
 
-func TestHeadTailMatchesReference(t *testing.T) {
+func tempFileFunc(t *testing.T) (func() (*os.File, error), *string) {
+	var path string
+	dir := t.TempDir()
+	return func() (*os.File, error) {
+		f, err := os.CreateTemp(dir, "out-*.txt")
+		if err == nil {
+			path = f.Name()
+		}
+		return f, err
+	}, &path
+}
+
+// Whatever the write pattern, the inline head/tail are right and the saved
+// file (created only when needed) holds every byte.
+func TestCaptureMatchesReference(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
 	for iter := 0; iter < 2000; iter++ {
 		hc, tc := r.Intn(20), r.Intn(20)
-		h := newHeadTail(hc, tc)
+		newFile, path := tempFileFunc(t)
+		c := newCapture(hc, tc, 1<<20, newFile)
 		var all []byte
 		for w := r.Intn(8); w > 0; w-- {
 			chunk := make([]byte, r.Intn(30))
 			for i := range chunk {
 				chunk[i] = byte('a' + r.Intn(26))
 			}
-			h.Write(chunk)
+			c.Write(chunk)
 			all = append(all, chunk...)
 		}
-		if h.total != int64(len(all)) {
-			t.Fatalf("total %d want %d", h.total, len(all))
-		}
 		wantHead := all[:min(hc, len(all))]
-		if !bytes.Equal(h.head, wantHead) {
-			t.Fatalf("head %q want %q", h.head, wantHead)
+		if !bytes.Equal(c.head, wantHead) {
+			t.Fatalf("head %q want %q", c.head, wantHead)
 		}
 		rest := all[len(wantHead):]
-		wantTail := rest[len(rest)-min(tc, len(rest)):]
-		if got := h.tailBytes(); !bytes.Equal(got, wantTail) {
-			t.Fatalf("iter %d: tail %q want %q (all %q, hc=%d tc=%d)", iter, got, wantTail, all, hc, tc)
+		if got, want := c.tailBytes(), rest[len(rest)-min(tc, len(rest)):]; !bytes.Equal(got, want) {
+			t.Fatalf("iter %d: tail %q want %q", iter, got, want)
 		}
-		// render with the full budget reproduces the input when nothing was dropped.
+		res := c.result()
+		if res.Total != int64(len(all)) {
+			t.Fatalf("total %d want %d", res.Total, len(all))
+		}
 		if len(all) <= hc+tc {
-			if s, tr := h.render(hc + tc); s != string(all) || tr {
-				t.Fatalf("render %q want %q", s, all)
+			if res.Text != string(all) || res.Truncated || *path != "" {
+				t.Fatalf("small output: %+v (file %q)", res, *path)
 			}
+			continue
+		}
+		if !res.Truncated || res.SavedPath == "" || res.SaveNote != "" {
+			t.Fatalf("large output: %+v", res)
+		}
+		saved, _ := os.ReadFile(res.SavedPath)
+		if !bytes.Equal(saved, all) {
+			t.Fatalf("iter %d: saved file %q want %q", iter, saved, all)
+		}
+		if !strings.HasPrefix(res.Text, string(wantHead)) || !strings.HasSuffix(res.Text, string(all[len(all)-tc:])) {
+			t.Fatalf("inline text %q", res.Text)
 		}
 	}
 }
 
-func TestRenderTruncates(t *testing.T) {
-	h := newHeadTail(50, 50)
-	h.Write([]byte(strings.Repeat("a", 30) + strings.Repeat("m", 1000) + strings.Repeat("z", 30)))
-	s, tr := h.render(40)
-	if !tr || !strings.HasPrefix(s, strings.Repeat("a", 20)) || !strings.HasSuffix(s, strings.Repeat("z", 20)) {
-		t.Fatalf("render: %q", s)
+func TestCaptureKeepsRunesWhole(t *testing.T) {
+	newFile, _ := tempFileFunc(t)
+	c := newCapture(10, 10, 1<<20, newFile)
+	// "é" is 2 bytes; with 9 ASCII bytes first, the head cut falls inside it,
+	// and the tail cut falls inside one of the trailing ones.
+	c.Write([]byte(strings.Repeat("a", 9) + "é" + strings.Repeat("m", 50) + "éééééé"))
+	res := c.result()
+	if strings.ContainsRune(res.Text, '\uFFFD') || !utf8.ValidString(res.Text) {
+		t.Fatalf("broken rune in %q", res.Text)
 	}
-	if !strings.Contains(s, "[1020 bytes omitted]") {
-		t.Fatalf("missing omission marker: %q", s)
+	if !strings.HasPrefix(res.Text, strings.Repeat("a", 9)+"\n") {
+		t.Fatalf("head %q", res.Text)
 	}
 }
 
-func TestSplitBudget(t *testing.T) {
-	for _, tc := range []struct {
-		max    int
-		a, b   int64
-		wa, wb int
-	}{
-		{100, 10, 20, 10, 20},
-		{100, 10, 1000, 10, 90},
-		{100, 1000, 10, 90, 10},
-		{100, 1000, 1000, 50, 50},
-		{100, 60, 60, 50, 50},
-	} {
-		a, b := splitBudget(tc.max, tc.a, tc.b)
-		if a != tc.wa || b != tc.wb {
-			t.Errorf("splitBudget(%d,%d,%d) = %d,%d want %d,%d", tc.max, tc.a, tc.b, a, b, tc.wa, tc.wb)
-		}
+func TestCaptureSaveCap(t *testing.T) {
+	newFile, _ := tempFileFunc(t)
+	c := newCapture(5, 5, 100, newFile)
+	c.Write(bytes.Repeat([]byte("x"), 60))
+	c.Write(bytes.Repeat([]byte("y"), 60))
+	res := c.result()
+	fi, _ := os.Stat(res.SavedPath)
+	if fi.Size() != 100 || !strings.Contains(res.SaveNote, "100-byte limit") || res.Total != 120 {
+		t.Fatalf("size %d, %+v", fi.Size(), res)
+	}
+	if !strings.HasSuffix(res.Text, "yyyyy") {
+		t.Fatalf("inline tail must still be the real end: %q", res.Text)
+	}
+}
+
+func TestCaptureWithoutOutputDir(t *testing.T) {
+	c := newCapture(5, 5, 100, nil)
+	c.Write(bytes.Repeat([]byte("x"), 50))
+	res := c.result()
+	if !res.Truncated || res.SavedPath != "" || !strings.Contains(res.SaveNote, "could not be saved") {
+		t.Fatalf("%+v", res)
 	}
 }
 
@@ -108,16 +142,16 @@ func TestSplitBudget(t *testing.T) {
 func TestRunCommandBasics(t *testing.T) {
 	skipOnWindows(t)
 	tl, home := newTools(t)
-	res, err := tl.RunCommand(context.Background(), `echo out; echo err >&2; pwd; exit 3`, "", 0)
+	res, err := tl.RunCommand(context.Background(), `echo out; echo err >&2; pwd; exit 3`, "", 0, "ses_test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.ExitCode != 3 || res.TimedOut || res.Truncated {
+	if res.ExitCode != 3 || res.TimedOut || res.Stdout.Truncated {
 		t.Fatalf("%+v", res)
 	}
 	realHome, _ := filepath.EvalSymlinks(home)
-	if !strings.HasPrefix(res.Stdout, "out\n") || !strings.Contains(res.Stdout, realHome) || res.Stderr != "err\n" {
-		t.Fatalf("stdout %q stderr %q", res.Stdout, res.Stderr)
+	if !strings.HasPrefix(res.Stdout.Text, "out\n") || !strings.Contains(res.Stdout.Text, realHome) || res.Stderr.Text != "err\n" {
+		t.Fatalf("stdout %q stderr %q", res.Stdout.Text, res.Stderr.Text)
 	}
 	if res.Cwd != home {
 		t.Fatalf("cwd %q", res.Cwd)
@@ -127,8 +161,8 @@ func TestRunCommandBasics(t *testing.T) {
 func TestRunCommandStdinIsEmpty(t *testing.T) {
 	skipOnWindows(t)
 	tl, _ := newTools(t)
-	res, err := tl.RunCommand(context.Background(), `cat; echo done`, "", 2*time.Second)
-	if err != nil || res.TimedOut || res.Stdout != "done\n" {
+	res, err := tl.RunCommand(context.Background(), `cat; echo done`, "", 2*time.Second, "ses_test")
+	if err != nil || res.TimedOut || res.Stdout.Text != "done\n" {
 		t.Fatalf("commands reading stdin must not hang: %+v %v", res, err)
 	}
 }
@@ -137,11 +171,11 @@ func TestRunCommandCwd(t *testing.T) {
 	skipOnWindows(t)
 	tl, home := newTools(t)
 	os.Mkdir(filepath.Join(home, "sub"), 0o755)
-	res, err := tl.RunCommand(context.Background(), `basename "$PWD"`, "sub", 0)
-	if err != nil || strings.TrimSpace(res.Stdout) != "sub" {
+	res, err := tl.RunCommand(context.Background(), `basename "$PWD"`, "sub", 0, "ses_test")
+	if err != nil || strings.TrimSpace(res.Stdout.Text) != "sub" {
 		t.Fatalf("relative cwd: %+v %v", res, err)
 	}
-	if _, err := tl.RunCommand(context.Background(), "true", "nope", 0); !isUserErr(err) {
+	if _, err := tl.RunCommand(context.Background(), "true", "nope", 0, "ses_test"); !isUserErr(err) {
 		t.Fatalf("missing cwd: %v", err)
 	}
 }
@@ -152,7 +186,7 @@ func TestRunCommandTimeoutKillsProcessGroup(t *testing.T) {
 	marker := filepath.Join(home, "survived")
 	start := time.Now()
 	// The background grandchild would write the marker if it survived the kill.
-	res, err := tl.RunCommand(context.Background(), fmt.Sprintf(`(sleep 1.5; touch %q) & echo started; sleep 30`, marker), "", 500*time.Millisecond)
+	res, err := tl.RunCommand(context.Background(), fmt.Sprintf(`(sleep 1.5; touch %q) & echo started; sleep 30`, marker), "", 500*time.Millisecond, "ses_test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,8 +196,8 @@ func TestRunCommandTimeoutKillsProcessGroup(t *testing.T) {
 	if time.Since(start) > 4*time.Second {
 		t.Fatalf("took %v", time.Since(start))
 	}
-	if res.Stdout != "started\n" {
-		t.Fatalf("output before timeout lost: %q", res.Stdout)
+	if res.Stdout.Text != "started\n" {
+		t.Fatalf("output before timeout lost: %q", res.Stdout.Text)
 	}
 	time.Sleep(1500 * time.Millisecond)
 	if _, err := os.Stat(marker); err == nil {
@@ -173,26 +207,76 @@ func TestRunCommandTimeoutKillsProcessGroup(t *testing.T) {
 
 func TestRunCommandRejectsExcessiveTimeout(t *testing.T) {
 	tl, _ := newTools(t)
-	if _, err := tl.RunCommand(context.Background(), "true", "", time.Hour); !isUserErr(err) {
+	if _, err := tl.RunCommand(context.Background(), "true", "", time.Hour, "ses_test"); !isUserErr(err) {
 		t.Fatalf("got %v", err)
 	}
 }
 
-func TestRunCommandTruncatesOutput(t *testing.T) {
+func TestRunCommandSavesFullOutput(t *testing.T) {
 	skipOnWindows(t)
 	tl, _ := newTools(t)
-	res, err := tl.RunCommand(context.Background(), `i=0; while [ $i -lt 2000 ]; do echo "line $i"; i=$((i+1)); done`, "", 0)
+	res, err := tl.RunCommand(context.Background(), `i=0; while [ $i -lt 2000 ]; do echo "line $i"; i=$((i+1)); done; echo small >&2`, "", 0, "ses_abc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Truncated || !strings.HasPrefix(res.Stdout, "line 0\n") || !strings.HasSuffix(res.Stdout, "line 1999\n") {
-		t.Fatalf("truncated=%v head=%q tail=%q", res.Truncated, res.Stdout[:20], res.Stdout[len(res.Stdout)-20:])
+	out := res.Stdout
+	if !out.Truncated || !strings.HasPrefix(out.Text, "line 0\n") || !strings.HasSuffix(out.Text, "line 1999\n") || len(out.Text) > 1100 {
+		t.Fatalf("inline stdout: truncated=%v len=%d", out.Truncated, len(out.Text))
 	}
-	if len(res.Stdout) > 1100 {
-		t.Fatalf("stdout %d bytes", len(res.Stdout))
+	saved, err := os.ReadFile(out.SavedPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if res.StdoutBytes < 15000 {
-		t.Fatalf("StdoutBytes = %d", res.StdoutBytes)
+	if int64(len(saved)) != out.Total || !strings.HasPrefix(string(saved), "line 0\n") || !strings.Contains(string(saved), "\nline 1000\n") {
+		t.Fatalf("saved %d bytes of %d", len(saved), out.Total)
+	}
+	if !strings.HasPrefix(filepath.Base(out.SavedPath), "ses_abc-") || !strings.HasSuffix(out.SavedPath, ".stdout.txt") {
+		t.Fatalf("file name %s", out.SavedPath)
+	}
+	fi, _ := os.Stat(out.SavedPath)
+	di, _ := os.Stat(filepath.Dir(out.SavedPath))
+	if fi.Mode().Perm() != 0o600 || di.Mode().Perm() != 0o700 {
+		t.Fatalf("modes: file %v dir %v", fi.Mode().Perm(), di.Mode().Perm())
+	}
+	// stderr was small: inline, no file.
+	if res.Stderr.Text != "small\n" || res.Stderr.Truncated || res.Stderr.SavedPath != "" {
+		t.Fatalf("stderr %+v", res.Stderr)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(out.SavedPath))
+	if len(entries) != 1 {
+		t.Fatalf("%d files saved, want 1", len(entries))
+	}
+}
+
+func TestPruneOutputs(t *testing.T) {
+	tl, _ := newTools(t)
+	tl.cfg.OutputRetention = time.Hour
+	dir := tl.cfg.OutputDir
+	os.MkdirAll(dir, 0o700)
+	now := time.Now()
+	mk := func(name string, age time.Duration) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte("x"), 0o600)
+		os.Chtimes(p, now.Add(-age), now.Add(-age))
+		return p
+	}
+	a := mk("ses_a-20261129-120000-0000000a.stdout.txt", 0)
+	b := mk("ses_b-20261129-120000-0000000b.stderr.txt", 0)
+	old := mk("ses_b-20261129-100000-0000000c.stdout.txt", 2*time.Hour)
+	gone := mk("ses_c-20261129-120000-0000000d.stdout.txt", 0)
+	foreign := mk("notes.txt", 48*time.Hour)
+
+	if n, err := tl.DeleteOutputs("ses_a"); n != 1 || err != nil {
+		t.Fatalf("DeleteOutputs: %d %v", n, err)
+	}
+	n, err := tl.PruneOutputs(func(tag string) bool { return tag == "ses_b" }, now)
+	if n != 2 || err != nil {
+		t.Fatalf("PruneOutputs: %d %v", n, err)
+	}
+	for p, want := range map[string]bool{a: false, b: true, old: false, gone: false, foreign: true} {
+		if _, err := os.Stat(p); (err == nil) != want {
+			t.Errorf("%s exists=%v, want %v", filepath.Base(p), err == nil, want)
+		}
 	}
 }
 
@@ -202,7 +286,7 @@ func TestRunCommandConcurrencyLimit(t *testing.T) {
 	for i := 0; i < tl.cfg.MaxConcurrent; i++ {
 		tl.slot <- struct{}{}
 	}
-	if _, err := tl.RunCommand(context.Background(), "true", "", 0); !isUserErr(err) {
+	if _, err := tl.RunCommand(context.Background(), "true", "", 0, "ses_test"); !isUserErr(err) {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -210,7 +294,7 @@ func TestRunCommandConcurrencyLimit(t *testing.T) {
 func TestRunCommandSignal(t *testing.T) {
 	skipOnWindows(t)
 	tl, _ := newTools(t)
-	res, err := tl.RunCommand(context.Background(), `kill -TERM $$`, "", 0)
+	res, err := tl.RunCommand(context.Background(), `kill -TERM $$`, "", 0, "ses_test")
 	if err != nil || res.ExitCode != -1 || res.Signal == "" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -218,7 +302,7 @@ func TestRunCommandSignal(t *testing.T) {
 
 func TestRunCommandEmpty(t *testing.T) {
 	tl, _ := newTools(t)
-	if _, err := tl.RunCommand(context.Background(), "  ", "", 0); !isUserErr(err) {
+	if _, err := tl.RunCommand(context.Background(), "  ", "", 0, "ses_test"); !isUserErr(err) {
 		t.Fatal(err)
 	}
 }

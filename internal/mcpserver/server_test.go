@@ -66,6 +66,7 @@ func newEnv(t *testing.T, mutate func(*Options)) *env {
 	tcfg := tools.DefaultConfig()
 	tcfg.HomeDir = home
 	tcfg.Shell = []string{"/bin/sh", "-c"}
+	tcfg.OutputDir = filepath.Join(dir, "outputs")
 	ft := &fakeTOTP{enrolled: true, good: "123456", used: map[string]bool{}}
 	opts := Options{
 		Gate:   gate.New(gate.DefaultConfig(), nil, nil, nil),
@@ -616,5 +617,31 @@ func TestErrorMessagesArePunctuated(t *testing.T) {
 	out, _ := call(t, cs, "run_command", map[string]any{"session_token": "sgs_x", "command": "id"})
 	if !strings.Contains(out, "new session. Do not retry") {
 		t.Fatalf("%q", out)
+	}
+}
+
+func TestLargeOutputIsSavedAndReadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip()
+	}
+	e := newEnv(t, nil)
+	cs := e.authed()
+	tok := e.startApproved(cs)
+	out, isErr := call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "seq 1 30000"})
+	m := regexp.MustCompile(`stdout: (\S+\.stdout\.txt)`).FindStringSubmatch(out)
+	if isErr || m == nil || !strings.Contains(out, "only the start and end are shown") || !strings.Contains(out, "\n30000\n") {
+		t.Fatalf("%.600s", out)
+	}
+	if len(out) > 45_000 {
+		t.Fatalf("inline output too large: %d bytes", len(out))
+	}
+	// Claude can page through the saved file and grep it.
+	out, isErr = call(t, cs, "read_file", map[string]any{"session_token": tok, "path": m[1], "offset": 0, "max_bytes": 20})
+	if isErr || !strings.Contains(out, ":\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n") || !strings.Contains(out, "offset=20") {
+		t.Fatalf("read_file on saved output: %q", out)
+	}
+	out, _ = call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "grep -c . " + m[1]})
+	if !strings.Contains(out, "30000\n") {
+		t.Fatalf("grep on saved output: %q", out)
 	}
 }

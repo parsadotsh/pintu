@@ -75,9 +75,9 @@ func (s *Server) addTools() {
 
 - Runs with the user's permissions in their login shell, with no stdin.
 - Default timeout is %d s, maximum %d s. On timeout the command and all its child processes are killed.
-- Output above about %d KB is cut in the middle (the start and end are kept).
+- No output is lost. For each stream, the first and last %s are returned inline. If there is more, the whole stream is saved to a file whose path is in the result; read it with read_file (using offset) or search it with run_command (grep, sed -n, tail). Saved files are deleted when the session ends.
 - Use it for short, self-contained commands. For anything long-running, start it in the background and redirect its output to a file.`,
-			int(tc.DefaultTimeout/time.Second), int(tc.MaxTimeout/time.Second), tc.MaxOutputBytes/1000),
+			int(tc.DefaultTimeout/time.Second), int(tc.MaxTimeout/time.Second), humanBytes(tc.InlineHead)),
 		Annotations: &mcp.ToolAnnotations{Title: "Run a command", DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
 	}, s.runCommand)
 
@@ -329,7 +329,7 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 		return deny, nil, nil
 	}
 	start := time.Now()
-	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, time.Duration(in.TimeoutSeconds)*time.Second)
+	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, time.Duration(in.TimeoutSeconds)*time.Second, sess.ID)
 	entry := audit.Entry{
 		Event: audit.EventToolCall, Tool: "run_command", SessionID: sess.ID, Source: source(req),
 		Summary:    truncate(in.Command, 300),
@@ -344,16 +344,22 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 	entry.Outcome = audit.OutcomeOK
 	entry.Detail["cwd"] = res.Cwd
 	entry.Detail["exit_code"] = res.ExitCode
-	entry.Detail["stdout_bytes"] = res.StdoutBytes
-	entry.Detail["stderr_bytes"] = res.StderrBytes
+	entry.Detail["stdout_bytes"] = res.Stdout.Total
+	entry.Detail["stderr_bytes"] = res.Stderr.Total
+	if res.Stdout.SavedPath != "" {
+		entry.Detail["stdout_saved"] = res.Stdout.SavedPath
+	}
+	if res.Stderr.SavedPath != "" {
+		entry.Detail["stderr_saved"] = res.Stderr.SavedPath
+	}
 	if res.TimedOut {
 		entry.Detail["timed_out"] = true
 	}
 	s.opts.Audit.Record(entry)
-	return text("%s", formatCommand(res)), nil, nil
+	return text("%s", formatCommand(res, s.opts.Tools.Config().OutputRetention)), nil, nil
 }
 
-func formatCommand(r tools.CommandResult) string {
+func formatCommand(r tools.CommandResult, retention time.Duration) string {
 	var b strings.Builder
 	switch {
 	case r.TimedOut:
@@ -364,22 +370,47 @@ func formatCommand(r tools.CommandResult) string {
 		fmt.Fprintf(&b, "Exit code %d after %.1f s.\n", r.ExitCode, r.Duration.Seconds())
 	}
 	fmt.Fprintf(&b, "cwd: %s\n", r.Cwd)
-	stream := func(name, content string, total int64) {
-		if total == 0 {
+	var saved, notes []string
+	stream := func(name string, st tools.Stream) {
+		switch {
+		case st.Total == 0:
 			fmt.Fprintf(&b, "\n%s: (empty)\n", name)
 			return
+		case st.Truncated:
+			fmt.Fprintf(&b, "\n%s (%d bytes; only the start and end are shown):\n%s", name, st.Total, st.Text)
+		default:
+			fmt.Fprintf(&b, "\n%s (%d bytes):\n%s", name, st.Total, st.Text)
 		}
-		fmt.Fprintf(&b, "\n%s (%d bytes):\n%s", name, total, content)
-		if !strings.HasSuffix(content, "\n") {
+		if !strings.HasSuffix(st.Text, "\n") {
 			b.WriteString("\n")
 		}
+		if st.SavedPath != "" {
+			saved = append(saved, fmt.Sprintf("  %s: %s", name, st.SavedPath))
+		}
+		if st.SaveNote != "" {
+			notes = append(notes, fmt.Sprintf("%s: %s.", name, st.SaveNote))
+		}
 	}
-	stream("stdout", r.Stdout, r.StdoutBytes)
-	stream("stderr", r.Stderr, r.StderrBytes)
-	if r.Truncated {
-		b.WriteString("\n(Output was truncated in the middle. Redirect to a file and use read_file to see all of it.)\n")
+	stream("stdout", r.Stdout)
+	stream("stderr", r.Stderr)
+	if len(saved) > 0 {
+		fmt.Fprintf(&b, "\nFull output saved to:\n%s\nRead it with read_file (use offset to page) or search it with run_command (grep -n, sed -n, tail). These files are deleted when this session ends, or after %s.\n",
+			strings.Join(saved, "\n"), humanDuration(retention))
+	}
+	for _, n := range notes {
+		fmt.Fprintf(&b, "\nNote: %s\n", n)
 	}
 	return b.String()
+}
+
+func humanBytes(n int) string {
+	switch {
+	case n >= 1<<20 && n%(1<<20) == 0:
+		return fmt.Sprintf("%d MB", n>>20)
+	case n >= 1<<10 && n%(1<<10) == 0:
+		return fmt.Sprintf("%d KB", n>>10)
+	}
+	return fmt.Sprintf("%d bytes", n)
 }
 
 func (s *Server) readFile(ctx context.Context, req *mcp.CallToolRequest, in readFileIn) (*mcp.CallToolResult, any, error) {

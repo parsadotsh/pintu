@@ -34,7 +34,9 @@ func TestLoadRejectsTyposAndBadValues(t *testing.T) {
 		"bad mode":      `{"mode": "public"}`,
 		"bad cidr":      `{"ip_allowlist": {"enabled": true, "cidrs": ["nope"]}}`,
 		"empty enabled": `{"ip_allowlist": {"enabled": true, "cidrs": []}}`,
-		"timeout > 240": `{"commands": {"default_timeout": "60s", "max_timeout": "5m", "max_output_bytes": 60000}}`,
+		"timeout > 240": `{"commands": {"default_timeout": "60s", "max_timeout": "5m"}}`,
+		"inline > 100k": `{"commands": {"inline_head_bytes": 60000, "inline_tail_bytes": 60000}}`,
+		"retention 0":   `{"commands": {"output_retention": "0s"}}`,
 		"idle > max":    `{"idle_timeout": "13h"}`,
 	} {
 		p := filepath.Join(t.TempDir(), "config.json")

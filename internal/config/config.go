@@ -63,7 +63,16 @@ type Commands struct {
 	Shell          []string `json:"shell,omitempty"`
 	DefaultTimeout Duration `json:"default_timeout"`
 	MaxTimeout     Duration `json:"max_timeout"`
-	MaxOutputBytes int      `json:"max_output_bytes"`
+	// The first and last bytes of each output stream returned inline. Longer
+	// output is saved to a file (path in the result), never dropped.
+	InlineHeadBytes int `json:"inline_head_bytes"`
+	InlineTailBytes int `json:"inline_tail_bytes"`
+	// Saved output is deleted when its session ends, and at the latest
+	// after OutputRetention (it may contain secrets).
+	OutputRetention Duration `json:"output_retention"`
+	// MaxSavedOutputBytes caps each saved stream, to protect the disk from
+	// runaway output.
+	MaxSavedOutputBytes int64 `json:"max_saved_output_bytes"`
 }
 
 // Files configures read_file and write_file.
@@ -82,9 +91,12 @@ func Default() Config {
 		MaxSessionLifetime: Duration(12 * time.Hour),
 		IPAllowlist:        IPAllowlist{Enabled: false, CIDRs: slices.Clone(AnthropicOutboundCIDRs)},
 		Commands: Commands{
-			DefaultTimeout: Duration(60 * time.Second),
-			MaxTimeout:     Duration(220 * time.Second),
-			MaxOutputBytes: 60_000,
+			DefaultTimeout:      Duration(60 * time.Second),
+			MaxTimeout:          Duration(220 * time.Second),
+			InlineHeadBytes:     20 << 10,
+			InlineTailBytes:     20 << 10,
+			OutputRetention:     Duration(24 * time.Hour),
+			MaxSavedOutputBytes: 1 << 30,
 		},
 		Files: Files{MaxReadBytes: 100_000, MaxWriteBytes: 2 << 20},
 	}
@@ -151,8 +163,17 @@ func (c Config) Validate() error {
 	if c.Commands.MaxTimeout.D() > 235*time.Second {
 		return errors.New("commands.max_timeout must be under 235s (Claude.ai gives up on a tool call after 240s)")
 	}
-	if c.Commands.MaxOutputBytes < 1000 || c.Files.MaxReadBytes < 1000 || c.Files.MaxWriteBytes < 1000 {
-		return errors.New("output/read/write limits must be at least 1000 bytes")
+	if c.Commands.InlineHeadBytes < 1000 || c.Commands.InlineTailBytes < 1000 || c.Files.MaxReadBytes < 1000 || c.Files.MaxWriteBytes < 1000 {
+		return errors.New("inline output and read/write limits must be at least 1000 bytes")
+	}
+	if c.Commands.InlineHeadBytes+c.Commands.InlineTailBytes > 100_000 {
+		return errors.New("commands: inline_head_bytes + inline_tail_bytes must stay under 100000 (Claude.ai limits tool results to about 150k characters)")
+	}
+	if c.Commands.OutputRetention.D() < time.Minute {
+		return errors.New("commands.output_retention must be at least 1m")
+	}
+	if c.Commands.MaxSavedOutputBytes < int64(c.Commands.InlineHeadBytes+c.Commands.InlineTailBytes) {
+		return errors.New("commands.max_saved_output_bytes must be at least the inline size")
 	}
 	return nil
 }

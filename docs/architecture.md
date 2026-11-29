@@ -311,12 +311,35 @@ It then shows requests and sessions, and the activity log.
 |------|-------|
 | `start_session(reason?, totp_code?, request_id?)` | see §5 and §6 |
 | `end_session(session_token)` | ends the session |
-| `run_command(session_token, command, cwd?, timeout_seconds?)` | Runs in the login shell (`$SHELL -l -c`) with stdin from /dev/null. Has its own process group, killed on timeout (grandchildren too, tested). Sets `PAGER=cat` and `GIT_TERMINAL_PROMPT=0`. Default timeout 60 s, max 220 s: Claude.ai allows 240 s per call. Output above about 60 KB keeps the head and tail. |
+| `run_command(session_token, command, cwd?, timeout_seconds?)` | Runs in the login shell (`$SHELL -l -c`) with stdin from /dev/null. Has its own process group, killed on timeout (grandchildren too, tested). Sets `PAGER=cat` and `GIT_TERMINAL_PROMPT=0`. Default timeout 60 s, max 220 s: Claude.ai allows 240 s per call. **No output is lost**; see §9.1. |
 | `read_file(session_token, path, offset?, max_bytes?)` | Returns UTF-8, or base64 for binary. Never splits a UTF-8 sequence. Returns at most 100 KB per call, with an offset to continue from. |
 | `write_file(session_token, path, content, encoding?, mode?, create_dirs?)` | `overwrite` is atomic (temporary file, then rename) and keeps permissions and symlinks. Also `append` and `create`. Up to 2 MB. |
 
 Results are plain text (no duplicated structured JSON), to stay under
 Claude.ai's limit of about 150k characters.
+
+### 9.1 Command output
+
+* **Inline.** Each stream (stdout, stderr) returns its first and last 20 KB
+  inline, never splitting a UTF-8 sequence. The bytes in between are replaced
+  by a marker saying how many were left out.
+* **Saved to a file.** Once a stream no longer fits inline, the *whole* stream
+  is written to `<data>/command-output/<session>-<time>-<random>.<stream>.txt`.
+  - The file is mode 0600 in a 0700 folder.
+  - The result gives its path, so Claude can page through it with `read_file`
+    or search it with `run_command` (`grep -n`, `sed -n`, `tail`).
+  - Small outputs never touch the disk.
+* **Expiry.** Saved output may contain secrets. It is deleted when its session
+  ends (any reason), and at the latest after `output_retention` (24 h). At
+  startup and every 5 minutes, files of sessions that no longer exist are
+  removed. Only files matching the naming pattern are ever deleted.
+* **Not encrypted at rest**, so the normal tools can read and grep it. It is
+  protected only by file permissions and the short lifetime.
+* **Disk protection.** Each saved stream stops at `max_saved_output_bytes`
+  (1 GiB). The result then says so, and the inline tail still shows the real
+  end of the output.
+* If a file can't be written (disk full, permissions), the command still
+  succeeds and the result explains what is missing.
 
 Every call is written to the activity log, including rejected calls and
 authentication failures. An entry has:
@@ -341,6 +364,7 @@ Output content is not logged. The newest 50,000 entries are kept.
 | Phishing the passkey | WebAuthn origin binding |
 | Replaying or redirecting an assertion | challenge bound to the action and request; single-use ceremonies |
 | Disk or backup theft | database rows sealed with a key held in the keychain |
+| Secrets in saved command output | owner-only files, deleted with the session (24 h at most); not encrypted, so the normal tools can read them |
 | Database tampering | AEAD detects modified, moved or renumbered rows; whoever can read the keychain can forge rows (below) |
 | Same-user local malware | **out of scope** (see below) |
 | Database rollback (resurrecting a removed passkey) | not mitigated in v1 |

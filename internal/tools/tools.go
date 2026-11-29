@@ -29,11 +29,18 @@ type Config struct {
 	Shell          []string
 	DefaultTimeout time.Duration
 	MaxTimeout     time.Duration
-	MaxOutputBytes int // combined stdout+stderr returned to Claude
-	MaxReadBytes   int
-	MaxWriteBytes  int
-	MaxConcurrent  int
-	HomeDir        string
+	// InlineHead and InlineTail bound how much of each output stream is
+	// returned inline: its first and last bytes.
+	InlineHead, InlineTail int
+	// OutputDir receives the full output of streams that don't fit inline
+	// ("" disables saving). Files there are deleted after OutputRetention.
+	OutputDir       string
+	OutputRetention time.Duration
+	MaxSavedBytes   int64 // per stream; protects the disk from runaway output
+	MaxReadBytes    int
+	MaxWriteBytes   int
+	MaxConcurrent   int
+	HomeDir         string
 }
 
 // DefaultConfig returns sensible defaults. Claude.ai allows 240 s per tool
@@ -41,14 +48,17 @@ type Config struct {
 func DefaultConfig() Config {
 	home, _ := os.UserHomeDir()
 	return Config{
-		Shell:          DefaultShell(),
-		DefaultTimeout: 60 * time.Second,
-		MaxTimeout:     220 * time.Second,
-		MaxOutputBytes: 60_000,
-		MaxReadBytes:   100_000,
-		MaxWriteBytes:  2 << 20,
-		MaxConcurrent:  4,
-		HomeDir:        home,
+		Shell:           DefaultShell(),
+		DefaultTimeout:  60 * time.Second,
+		MaxTimeout:      220 * time.Second,
+		InlineHead:      20 << 10,
+		InlineTail:      20 << 10,
+		OutputRetention: 24 * time.Hour,
+		MaxSavedBytes:   1 << 30,
+		MaxReadBytes:    100_000,
+		MaxWriteBytes:   2 << 20,
+		MaxConcurrent:   4,
+		HomeDir:         home,
 	}
 }
 
@@ -111,20 +121,18 @@ func (t *Tools) ResolvePath(p string) (string, error) {
 
 // CommandResult is the outcome of RunCommand.
 type CommandResult struct {
-	Cwd         string
-	ExitCode    int    // -1 if the process did not exit normally
-	Signal      string // set if killed by a signal
-	TimedOut    bool
-	Duration    time.Duration
-	Stdout      string
-	Stderr      string
-	StdoutBytes int64 // total produced, before truncation
-	StderrBytes int64
-	Truncated   bool
+	Cwd      string
+	ExitCode int    // -1 if the process did not exit normally
+	Signal   string // set if killed by a signal
+	TimedOut bool
+	Duration time.Duration
+	Stdout   Stream
+	Stderr   Stream
 }
 
-// RunCommand runs command through the configured shell.
-func (t *Tools) RunCommand(ctx context.Context, command, cwd string, timeout time.Duration) (CommandResult, error) {
+// RunCommand runs command through the configured shell. tag (the session
+// id) names any saved output files, so they can be deleted with the session.
+func (t *Tools) RunCommand(ctx context.Context, command, cwd string, timeout time.Duration, tag string) (CommandResult, error) {
 	if strings.TrimSpace(command) == "" {
 		return CommandResult{}, userErr("command is empty")
 	}
@@ -165,15 +173,16 @@ func (t *Tools) RunCommand(ctx context.Context, command, cwd string, timeout tim
 		"GIT_TERMINAL_PROMPT=0", // never wait on a credential prompt
 	)
 	cmd.Stdin = nil // /dev/null
-	half := t.cfg.MaxOutputBytes / 2
-	stdout, stderr := newHeadTail(half, half), newHeadTail(half, half)
+	start := time.Now()
+	stamp := outputStamp(start)
+	stdout := newCapture(t.cfg.InlineHead, t.cfg.InlineTail, t.cfg.MaxSavedBytes, t.outputFileFunc(tag, stamp, "stdout"))
+	stderr := newCapture(t.cfg.InlineHead, t.cfg.InlineTail, t.cfg.MaxSavedBytes, t.outputFileFunc(tag, stamp, "stderr"))
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	setProcessGroup(cmd)
 	cmd.WaitDelay = 2 * time.Second // don't hang on grandchildren holding the pipes
 
-	start := time.Now()
 	err = cmd.Run()
-	res := CommandResult{Cwd: cwd, Duration: time.Since(start), StdoutBytes: stdout.total, StderrBytes: stderr.total}
+	res := CommandResult{Cwd: cwd, Duration: time.Since(start), Stdout: stdout.result(), Stderr: stderr.result()}
 	res.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 
 	var exitErr *exec.ExitError
@@ -188,108 +197,8 @@ func (t *Tools) RunCommand(ctx context.Context, command, cwd string, timeout tim
 	default:
 		return CommandResult{}, fmt.Errorf("starting %s: %w", t.cfg.Shell[0], err)
 	}
-
-	ob, eb := splitBudget(t.cfg.MaxOutputBytes, stdout.total, stderr.total)
-	var tr1, tr2 bool
-	res.Stdout, tr1 = stdout.render(ob)
-	res.Stderr, tr2 = stderr.render(eb)
-	res.Truncated = tr1 || tr2
 	return res, nil
 }
-
-// splitBudget divides max bytes between two streams: each gets what it
-// needs if both fit, otherwise each is guaranteed half and unused budget
-// goes to the other.
-func splitBudget(max int, a, b int64) (int, int) {
-	if a+b <= int64(max) {
-		return int(a), int(b)
-	}
-	half := int64(max / 2)
-	bb := min(b, maxi(half, int64(max)-a))
-	ab := min(a, int64(max)-bb)
-	return int(ab), int(bb)
-}
-
-func maxi(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-// headTail keeps the first headCap and the last tailCap bytes written.
-type headTail struct {
-	head    []byte
-	headCap int
-	tail    []byte // ring buffer once full
-	tailCap int
-	tailPos int // next write position when the ring is full
-	total   int64
-}
-
-func newHeadTail(headCap, tailCap int) *headTail {
-	return &headTail{headCap: headCap, tailCap: tailCap}
-}
-
-func (h *headTail) Write(p []byte) (int, error) {
-	n := len(p)
-	h.total += int64(n)
-	if room := h.headCap - len(h.head); room > 0 {
-		k := min(room, len(p))
-		h.head = append(h.head, p[:k]...)
-		p = p[k:]
-	}
-	if h.tailCap == 0 {
-		return n, nil
-	}
-	if len(p) >= h.tailCap {
-		h.tail = append(h.tail[:0], p[len(p)-h.tailCap:]...)
-		h.tailPos = 0
-		return n, nil
-	}
-	for len(p) > 0 {
-		if len(h.tail) < h.tailCap {
-			k := min(h.tailCap-len(h.tail), len(p))
-			h.tail = append(h.tail, p[:k]...)
-			p = p[k:]
-			continue
-		}
-		k := copy(h.tail[h.tailPos:], p)
-		h.tailPos = (h.tailPos + k) % h.tailCap
-		p = p[k:]
-	}
-	return n, nil
-}
-
-func (h *headTail) tailBytes() []byte {
-	if len(h.tail) < h.tailCap || h.tailPos == 0 {
-		return h.tail
-	}
-	return append(append([]byte{}, h.tail[h.tailPos:]...), h.tail[:h.tailPos]...)
-}
-
-// render returns at most budget bytes (plus a marker) of the output: the
-// beginning and the end, with the middle elided. Output is made valid UTF-8.
-func (h *headTail) render(budget int) (string, bool) {
-	tail := h.tailBytes()
-	gap := h.total > int64(len(h.head)+len(tail))
-	if !gap && int64(budget) >= h.total {
-		return toValidUTF8(append(append([]byte{}, h.head...), tail...)), false
-	}
-	var first, last []byte
-	if gap {
-		first = h.head[:min(len(h.head), budget/2)]
-		last = tail[len(tail)-min(len(tail), budget-len(first)):]
-	} else {
-		all := append(append([]byte{}, h.head...), tail...)
-		first = all[:budget/2]
-		last = all[len(all)-(budget-len(first)):]
-	}
-	omitted := h.total - int64(len(first)+len(last))
-	return toValidUTF8(first) + fmt.Sprintf("\n… [%d bytes omitted] …\n", omitted) + toValidUTF8(last), true
-}
-
-func toValidUTF8(b []byte) string { return strings.ToValidUTF8(string(b), "�") }
 
 // ---- read_file ----
 

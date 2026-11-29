@@ -101,6 +101,24 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(out)
 	}
 
+	// Large output is saved to a file, which disappears with the session.
+	out = callTool(t, cs, "run_command", map[string]any{"session_token": tok[1], "command": "seq 1 30000"})
+	saved := regexp.MustCompile(`stdout: (\S+\.stdout\.txt)`).FindStringSubmatch(out)
+	if saved == nil || !strings.HasPrefix(saved[1], filepath.Join(dir, "command-output")) {
+		t.Fatalf("no saved output path: %.400s", out)
+	}
+	if _, err := os.Stat(saved[1]); err != nil {
+		t.Fatal(err)
+	}
+	callTool(t, cs, "end_session", map[string]any{"session_token": tok[1]})
+	if _, err := os.Stat(saved[1]); !os.IsNotExist(err) {
+		t.Fatalf("saved output survived the end of its session: %v", err)
+	}
+	out = callTool(t, cs, "start_session", map[string]any{"totp_code": totp.CodeAt(secret, now)})
+	if !strings.Contains(out, "already-used") {
+		t.Fatalf("reused code: %s", out)
+	}
+
 	// ---- Claude: pending request approved with (stubbed) Touch ID ----
 	out = callTool(t, cs, "start_session", map[string]any{"reason": "second"})
 	reqID := regexp.MustCompile(`request_id: (req_\w+)`).FindStringSubmatch(out)
@@ -124,7 +142,7 @@ func TestEndToEnd(t *testing.T) {
 	// ---- restart: sessions survive, nothing else needed ----
 	a.stop()
 	a = start(t, opts)
-	if _, err := a.gate.Authorize(tok[1]); err != nil {
+	if _, err := a.gate.Authorize(tok2[1]); err != nil {
 		t.Fatalf("session lost across restart: %v", err)
 	}
 	if !a.totp.Enrolled() {
@@ -137,8 +155,8 @@ func TestEndToEnd(t *testing.T) {
 			calls++
 		}
 	}
-	if calls != 2 {
-		t.Fatalf("audit has %d tool calls, want 2", calls)
+	if calls != 3 {
+		t.Fatalf("audit has %d tool calls, want 3", calls)
 	}
 }
 

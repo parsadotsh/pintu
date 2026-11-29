@@ -83,6 +83,7 @@ type App struct {
 	web     *webapp.App
 	mcp     *mcpserver.Server
 	conn    *connector
+	tools   *tools.Tools
 	totp    *totp.Authenticator
 	setup   *localui.Server
 	network interface {
@@ -243,13 +244,19 @@ func build(opts Options) (*App, error) {
 	}
 	tcfg.DefaultTimeout = cfg.Commands.DefaultTimeout.D()
 	tcfg.MaxTimeout = cfg.Commands.MaxTimeout.D()
-	tcfg.MaxOutputBytes = cfg.Commands.MaxOutputBytes
+	tcfg.InlineHead = cfg.Commands.InlineHeadBytes
+	tcfg.InlineTail = cfg.Commands.InlineTailBytes
+	tcfg.OutputRetention = cfg.Commands.OutputRetention.D()
+	tcfg.MaxSavedBytes = cfg.Commands.MaxSavedOutputBytes
+	tcfg.OutputDir = filepath.Join(opts.DataDir, "command-output")
 	tcfg.MaxReadBytes = cfg.Files.MaxReadBytes
 	tcfg.MaxWriteBytes = cfg.Files.MaxWriteBytes
 
 	allow, _ := cfg.AllowedPrefixes()
+	a.tools = tools.New(tcfg)
+	a.pruneOutputs() // remove leftovers from sessions that ended while we were not running
 	a.mcp = mcpserver.New(mcpserver.Options{
-		Gate: a.gate, Tools: tools.New(tcfg), Audit: a.audit, TOTP: a.totp, Logger: logger,
+		Gate: a.gate, Tools: a.tools, Audit: a.audit, TOTP: a.totp, Logger: logger,
 		Credentials: a.conn.Credentials, Allowlist: allow, Approvers: a.approvers, Version: opts.Version,
 	})
 
@@ -343,6 +350,13 @@ func (a *App) onGateEvent(ev gate.Event) {
 				Summary: fmt.Sprintf("Request %s expired without being used", ev.Request.Code)})
 		}
 	case gate.EventSessionEnded:
+		if a.tools != nil {
+			if n, err := a.tools.DeleteOutputs(ev.Session.ID); err != nil {
+				a.logger.Warn("deleting saved command output", "session", ev.Session.ID, "err", err)
+			} else if n > 0 {
+				a.logger.Info("deleted saved command output", "session", ev.Session.ID, "files", n)
+			}
+		}
 		switch ev.EndReason {
 		case gate.EndedIdle, gate.EndedLifetime, gate.EndedOnRestore:
 			a.audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: ev.Session.ID,
@@ -355,13 +369,32 @@ func (a *App) onGateEvent(ev gate.Event) {
 func (a *App) sweep(ctx context.Context) {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
-	for {
+	for i := 1; ; i++ {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			a.gate.Sweep()
+			if i%20 == 0 { // every 5 minutes
+				a.pruneOutputs()
+			}
 		}
+	}
+}
+
+// pruneOutputs deletes saved command output that is past its retention
+// period or belongs to a session that no longer exists.
+func (a *App) pruneOutputs() {
+	active := map[string]bool{}
+	for _, s := range a.gate.Sessions() {
+		active[s.ID] = true
+	}
+	n, err := a.tools.PruneOutputs(func(tag string) bool { return active[tag] }, time.Now())
+	if err != nil {
+		a.logger.Warn("pruning saved command output", "err", err)
+	}
+	if n > 0 {
+		a.logger.Info("pruned saved command output", "files", n)
 	}
 }
 
