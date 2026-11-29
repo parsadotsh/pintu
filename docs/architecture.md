@@ -93,12 +93,27 @@ Network, and switched live (`netx.Switch`):
   <one-time nonce>`, which only it can answer. Failures are told apart
   (DNS, nothing listening, certificate, a proxy error, something else
   answering such as a warning page) and explained. It checks again every 5
-  minutes (30 s while failing).
+  minutes (30 s while failing). A new address, or a tunnel that just
+  connected, gets 30 s to settle before a failed check counts (checks are
+  retried every 2 s meanwhile): Cloudflare's edge answers 530 for a few
+  seconds after a new tunnel connects. One failed check while online is
+  retried quietly too, so a blip doesn't show as offline.
+* **cloudflared** gets its token in the environment (`TUNNEL_TOKEN`), not on
+  the command line, so other users' `ps` can't see it, and the token is
+  redacted from the tunnel log. When Cloudflare refuses the token
+  (`Unauthorized: …`, a wrong secret or a deleted tunnel), cloudflared would
+  retry forever; Sesame stops it and says so.
+* **Host check.** On a loopback listener (both of these routes), a request
+  must be addressed to `localhost` or to Sesame's own public host: a tunnel
+  on this computer forwards the public name, a web page that rebinds some
+  other name to 127.0.0.1 can't use it. (The MCP SDK's own check refuses
+  every forwarded request, so Sesame does it instead.)
 * **The address must be HTTPS, a host name, and the root** (no path; Sesame
   serves OAuth discovery at the root, and WebAuthn needs a host name).
 * **Cloudflare's 100 s limit** (seen from the `cf-ray` header, or the route):
   `start_session` then waits 90 s instead of 2 min, and commands are capped
-  at 90 s.
+  at 90 s; a command cut by the cap tells Claude why and to run long work in
+  the background.
 * **Client address.** Behind a proxy on this computer, the client address
   comes from `CF-Connecting-IP` or the last `X-Forwarded-For` hop, trusted
   only from loopback.

@@ -59,6 +59,8 @@ type Options struct {
 
 	// Router offers the owner's own MCP servers' tools; nil for none.
 	Router Router
+	// Origin is Sesame's public origin (for the loopback Host check).
+	Origin func() string
 	// RequestLimit is how long one request may take on the current route
 	// (0: no limit). Behind Cloudflare it is 100 s, so Sesame waits for
 	// approvals and runs commands for less.
@@ -168,7 +170,10 @@ func New(opts Options) *Server {
 		// protocol is sessionless; nothing here depends on Mcp-Session-Id.
 		Stateless:    true,
 		JSONResponse: true,
-		Logger:       sdkLog,
+		// Sesame checks the Host itself (hostOK): the SDK's check refuses
+		// every request a tunnel on this computer forwards.
+		DisableLocalhostProtection: true,
+		Logger:                     sdkLog,
 	})
 	return s
 }

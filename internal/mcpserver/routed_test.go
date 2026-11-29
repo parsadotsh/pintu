@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -135,5 +136,42 @@ func TestRequestLimit(t *testing.T) {
 	}
 	if c := e.srv.capTimeout(30 * time.Second); c != 30*time.Second {
 		t.Fatalf("short command: %v", c)
+	}
+
+	// A command cut by the cap (not by its own timeout) says why, and what
+	// to do instead.
+	limit = 11 * time.Second // cap: 1 s
+	cs := e.authed()
+	tok := e.startApproved(cs)
+	out, _ := call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "sleep 5", "timeout_seconds": 10})
+	if !strings.Contains(out, "Timed out after 1.") || !strings.Contains(out, "Cloudflare, which ends any request at 11 s") || !strings.Contains(out, "in the background") {
+		t.Fatalf("capped command: %q", out)
+	}
+	out, _ = call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "sleep 5", "timeout_seconds": 1})
+	if strings.Contains(out, "Cloudflare") {
+		t.Fatalf("own timeout mentions Cloudflare: %q", out)
+	}
+}
+
+func TestHostCheck(t *testing.T) {
+	origin := "https://sesame.example.com"
+	e := newEnv(t, func(o *Options) { o.Origin = func() string { return origin } })
+	// httptest listens on 127.0.0.1: a loopback listener, like a tunnel's target.
+	for host, want := range map[string]int{
+		"sesame.example.com": 404, // past the Host check (wrong path → 404)
+		"localhost":          404,
+		"127.0.0.1":          404,
+		"evil.example.net":   403,
+	} {
+		req, _ := http.NewRequest("POST", e.http.URL+"/mcp/wrong", strings.NewReader("{}"))
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("Host %s: %d, want %d", host, resp.StatusCode, want)
+		}
 	}
 }

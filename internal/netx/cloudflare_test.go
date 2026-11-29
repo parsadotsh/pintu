@@ -78,10 +78,13 @@ func (l lazyRewrite) RoundTrip(r *http.Request) (*http.Response, error) {
 	return rewrite{to: &url.URL{Scheme: "http", Host: l.p.Status().Listen}}.RoundTrip(r)
 }
 
-func TestCloudflareRestarts(t *testing.T) {
+// Cloudflare refusing the token stops cloudflared (it would retry forever)
+// and says so; any other exit is restarted.
+func TestCloudflareRefusedToken(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "cloudflared")
-	os.WriteFile(bin, []byte("#!/bin/sh\necho 'ERR Unauthorized: Invalid tunnel secret' >&2\nexit 1\n"), 0o755)
+	// What cloudflared really prints, then it would keep retrying.
+	os.WriteFile(bin, []byte("#!/bin/sh\necho 'INF Starting tunnel tunnelID=x' >&2\necho '2026-11-29T22:58:44Z ERR Register tunnel error from server side error=\"Unauthorized: Invalid tunnel secret\" connIndex=0' >&2\nsleep 30\n"), 0o755)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := &Cloudflare{Proxy: &Proxy{Addr: "127.0.0.1:0", URL: "https://sesame.example.com", Logger: slog.New(slog.DiscardHandler)}, Bin: bin, Token: testToken()}
@@ -91,14 +94,47 @@ func TestCloudflareRestarts(t *testing.T) {
 	for {
 		select {
 		case s := <-seen:
-			if s.Phase == PhaseTunnelStopped {
-				if !strings.Contains(s.Detail, "Invalid tunnel secret") {
-					t.Fatalf("detail: %q", s.Detail)
-				}
-				return
+			if s.Phase != PhaseTunnelStopped {
+				continue
 			}
+			if s.Probe != ProbeBadToken || s.Detail != "Invalid tunnel secret" {
+				t.Fatalf("status: %+v", s)
+			}
+			time.Sleep(2500 * time.Millisecond) // past the first restart's backoff
+			if n := strings.Count(strings.Join(c.Log(), "\n"), "Starting cloudflared"); n != 1 {
+				t.Fatalf("started %d times:\n%s", n, strings.Join(c.Log(), "\n"))
+			}
+			return
 		case <-time.After(10 * time.Second):
 			t.Fatalf("never stopped: %+v", c.Status())
+		}
+	}
+}
+
+func TestCloudflareRestarts(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "cloudflared")
+	os.WriteFile(bin, []byte("#!/bin/sh\necho 'ERR failed to dial to edge' >&2\nexit 1\n"), 0o755)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := &Cloudflare{Proxy: &Proxy{Addr: "127.0.0.1:0", URL: "https://sesame.example.com", Logger: slog.New(slog.DiscardHandler)}, Bin: bin, Token: testToken()}
+	seen := make(chan Status, 50)
+	c.Watch(func(s Status) { seen <- s })
+	go c.Run(ctx, http.NotFoundHandler())
+	stopped := 0
+	for {
+		select {
+		case s := <-seen:
+			if s.Phase == PhaseTunnelStopped {
+				if !strings.Contains(s.Detail, "failed to dial to edge") || s.Probe == ProbeBadToken {
+					t.Fatalf("status: %+v", s)
+				}
+				if stopped++; stopped == 2 {
+					return // it was started again
+				}
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("not restarted: %+v", c.Status())
 		}
 	}
 }

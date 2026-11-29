@@ -347,9 +347,11 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 	}
 	start := time.Now()
 	timeout := time.Duration(in.TimeoutSeconds) * time.Second
-	if capped := s.capTimeout(timeout); capped != timeout {
-		timeout = capped
+	asked := timeout
+	if asked == 0 {
+		asked = s.opts.Tools.Config().DefaultTimeout
 	}
+	timeout = s.capTimeout(timeout)
 	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, timeout, sess.ID)
 	entry := audit.Entry{
 		Event: audit.EventToolCall, Tool: "run_command", SessionID: sess.ID, Source: source(req),
@@ -377,7 +379,12 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 		entry.Detail["timed_out"] = true
 	}
 	s.opts.Audit.Record(entry)
-	return text("%s", formatCommand(res, s.opts.Tools.Config().OutputRetention)), nil, nil
+	out := formatCommand(res, s.opts.Tools.Config().OutputRetention)
+	if res.TimedOut && timeout < asked {
+		out += fmt.Sprintf("\nNote: Sesame is reached through Cloudflare, which ends any request at %d s, so commands here stop after %d s. Start longer work in the background with its output redirected to a file (nohup … > out.log 2>&1 &), then check the file.\n",
+			int(s.opts.RequestLimit()/time.Second), int(timeout/time.Second))
+	}
+	return text("%s", out), nil, nil
 }
 
 func formatCommand(r tools.CommandResult, retention time.Duration) string {

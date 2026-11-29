@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,6 +39,18 @@ type Cloudflare struct {
 }
 
 var tokenRe = regexp.MustCompile(`eyJ[A-Za-z0-9_\-+/=]{40,}`)
+
+// ProbeBadToken (in a stopped tunnel's status) means Cloudflare refused the
+// token: the secret is wrong, or the tunnel was deleted.
+const ProbeBadToken = "bad_token"
+
+// cloudflared retries forever when Cloudflare refuses its token
+// (`error="Unauthorized: Invalid tunnel secret"`); Sesame stops it instead.
+var refusedRe = regexp.MustCompile(`Unauthorized: ([^"]+)`)
+
+type refusedError struct{ reason string }
+
+func (e *refusedError) Error() string { return "Cloudflare refused the tunnel token: " + e.reason }
 
 // ParseTunnelToken finds a tunnel token in what the owner pasted: the token
 // itself, or a command that contains it ("cloudflared service install
@@ -103,6 +116,17 @@ func (c *Cloudflare) supervise(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		var refused *refusedError
+		if errors.As(err, &refused) {
+			// Trying again can't help: the owner changes the token (or
+			// restarts the tunnel).
+			c.note("Cloudflare refused the tunnel token (" + refused.reason + "); cloudflared stopped")
+			c.Proxy.Logger.Warn("cloudflare refused the tunnel token", "reason", refused.reason)
+			st := c.Proxy.base()
+			st.Phase, st.Probe, st.Detail, st.Cloudflare = PhaseTunnelStopped, ProbeBadToken, refused.reason, true
+			c.Proxy.t.set(st)
+			return
+		}
 		detail := "it exited"
 		if err != nil {
 			detail = err.Error()
@@ -128,6 +152,8 @@ func (c *Cloudflare) supervise(ctx context.Context) {
 }
 
 func (c *Cloudflare) runOnce(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	cmd := exec.CommandContext(ctx, c.Bin, "tunnel", "--no-autoupdate", "run")
 	cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+c.Token)
 	cmd.WaitDelay = 5 * time.Second
@@ -141,7 +167,10 @@ func (c *Cloudflare) runOnce(ctx context.Context) error {
 		return err
 	}
 	connected := make(chan struct{}, 1)
+	var refusal atomic.Pointer[string]
+	read := make(chan struct{})
 	go func() {
+		defer close(read)
 		sc := bufio.NewScanner(stderr)
 		sc.Buffer(make([]byte, 64<<10), 64<<10)
 		for sc.Scan() {
@@ -152,17 +181,29 @@ func (c *Cloudflare) runOnce(ctx context.Context) error {
 				case connected <- struct{}{}:
 				default:
 				}
+			} else if m := refusedRe.FindStringSubmatch(line); m != nil && refusal.Load() == nil {
+				reason := strings.TrimSpace(m[1])
+				refusal.Store(&reason)
+				stop()
 			}
 		}
 	}()
 	go func() {
 		select {
 		case <-connected:
-			c.Proxy.SetURL(c.Proxy.base().Origin) // check the public URL now
+			st := c.Proxy.base()
+			st.Phase, st.Cloudflare = PhaseVerifying, true
+			c.Proxy.t.set(st)
+			c.Proxy.SetURL(st.Origin) // check the public URL now
 		case <-ctx.Done():
 		}
 	}()
-	return cmd.Wait()
+	err := cmd.Wait()
+	<-read
+	if r := refusal.Load(); r != nil {
+		return &refusedError{*r}
+	}
+	return err
 }
 
 const tunnelLogLines = 200

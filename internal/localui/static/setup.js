@@ -196,7 +196,9 @@ function renderSetup() {
     : h("span", { class: "meta" }, icon("circleCheck"), `${list.length} of ${list.length} done`);
   // Back and Continue: only where they go somewhere.
   const back = view > 0 && step ? h("button", { class: "btn", type: "button", onclick: () => goStep(list[view - 1].id) }, "Back") : null;
-  const next = revisit ? h("button", { class: "btn primary", type: "button", onclick: () => goStep(view + 1 < cur ? list[view + 1].id : null) }, "Continue", icon("arrowRight")) : null;
+  // (Not while changing how Sesame goes online: that form's button is the
+  // action, and Continue would quietly keep the old route.)
+  const next = revisit && !v.pending ? h("button", { class: "btn primary", type: "button", onclick: () => goStep(view + 1 < cur ? list[view + 1].id : null) }, "Continue", icon("arrowRight")) : null;
   // Revisiting a finished step, Continue is the one primary action.
   if (next) for (const b of v.bbar || []) if (b && b.classList) b.classList.remove("primary");
   let bbar = [back, ...(v.bbar || []), next].filter(Boolean);
@@ -388,6 +390,7 @@ async function chooseRoute(s, mode) {
 function viewChooser(s) {
   const cur = s.network.route || "funnel";
   return {
+    pending: true,
     key: ["chooser", cur],
     title: "Choose how Sesame goes online",
     pane: [
@@ -556,11 +559,13 @@ function viewCloudflare(s, { app = false } = {}) {
         status = h("div", { class: "group" }, row(okSt(), label(`Reachable at ${host}.`,
           "Cloudflare stops requests after 100 seconds, so Sesame caps approval waits and commands at 90 seconds."))); break;
       case "tunnel_stopped":
-        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, `cloudflared stopped (${n.detail || "no details"}). Check the tunnel log or make sure the token is valid.`)); break;
+        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, n.probe === "bad_token"
+          ? `Cloudflare didn't accept this tunnel token (${n.detail}). Copy it again from your tunnel's install screen, then use Change token or hostname.`
+          : `cloudflared stopped (${n.detail || "no details"}). Check the tunnel log or make sure the token is valid.`)); break;
       case "error":
         status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, n.probe === "port_in_use" ? probeMessage({ code: "port_in_use" }, "", listen) : n.detail || "Something went wrong.")); break;
       default:
-        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, `cloudflared is running, but ${host} didn't reach Sesame yet. Check that the Public Hostname points to ${target}.`));
+        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, cfProblem(n, host, target), h("span", { class: "muted" }, " Sesame checks again every 30 seconds.")));
     }
     const log = ui.cfLog;
     return {
@@ -582,7 +587,7 @@ function viewCloudflare(s, { app = false } = {}) {
             await refresh();
           }) }, icon("rotate"), "Restart tunnel"),
           h("button", { class: "btn small", type: "button", onclick: () => { ui.cfEdit = true; ui.cfFound = undefined; render(); } }, icon("pencil"), "Change token or hostname")),
-        log ? h("pre", { class: "log-box selectable mt-12" }, log.length ? log.join("\n") : "No log output yet.") : null,
+        log ? logBox(log) : null,
       ],
       bbar: [back, h("span", { class: "msg" })],
     };
@@ -640,25 +645,47 @@ function viewCloudflare(s, { app = false } = {}) {
   }, "Connecting…");
   return {
     ...base,
+    pending: true,
     key: ["cf-form", live, listen],
     pane: [
       intro("cloud", "Run a Cloudflare Tunnel on your own domain. Sesame starts and supervises cloudflared for you."),
       h("div", { class: "callout mb-16" }, icon("info"), h("span", {}, "Cloudflare decrypts traffic at its edge and stops requests after 100 seconds, so Sesame caps approval waits and commands at 90 seconds.")),
       h("div", { class: "group numbered" },
         h("div", { class: "row top" }, h("span", { class: "n" }, "1"), h("span", { class: "label" },
-          "In Cloudflare Zero Trust, open ", h("strong", {}, "Networks → Tunnels → Create a tunnel"), " (Cloudflared) and name it ", h("strong", {}, "Sesame"), ".",
+          "In Cloudflare Zero Trust, open ", h("strong", {}, "Networks → Connectors"), " (or ", h("strong", {}, "Tunnels"), "), click ", h("strong", {}, "Create a tunnel"), " (Cloudflared), and name it ", h("strong", {}, "Sesame"), ".",
           h("span", { class: "row-links" }, ext("https://one.dash.cloudflare.com/", "Open Cloudflare Zero Trust", "btn small")))),
         h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" },
-          "Under ", h("strong", {}, "Public Hostname"), ", pick your domain (e.g. ", h("code", {}, "sesame.yourdomain.com"), ") and point it to ", h("strong", {}, "HTTP"), ":",
-          urlbox(target))),
+          "On the install screen, copy the command (or just the tunnel token) and paste it below:",
+          h("div", { class: "field mt-8" }, token, tokenNote, h("span", { class: "fh" }, `Stored encrypted on ${W.computer}.`)))),
         h("div", { class: "row top" }, h("span", { class: "n" }, "3"), h("span", { class: "label" },
-          "Copy the tunnel token — or the whole ", h("code", {}, "cloudflared service install …"), " command — and paste it below:",
-          h("div", { class: "field mt-8" }, token, tokenNote, h("span", { class: "fh" }, `Stored encrypted on ${W.computer}.`)),
+          "Click ", h("strong", {}, "Next"), " to ", h("strong", {}, "Published application routes"), " (or ", h("strong", {}, "Public Hostname"), "), pick your domain (e.g. ", h("code", {}, "sesame.yourdomain.com"), "), and point it to ", h("strong", {}, "HTTP"), ":",
+          urlbox(target),
           h("label", { class: "field mt-12" }, h("span", { class: "fl" }, "Public hostname"), hostIn)))),
       result,
     ],
     bbar: [ui.cfEdit ? h("button", { class: "btn", type: "button", onclick: () => { ui.cfEdit = false; render(); } }, "Cancel") : back, h("span", { class: "msg" }), connect],
   };
+}
+
+// Why a running Cloudflare Tunnel doesn't reach Sesame, from the check.
+function cfProblem(n, host, target) {
+  const code = +((n.detail || "").match(/HTTP (\d+)/) || [])[1];
+  switch (n.probe) {
+    case "dns": return `${host} doesn't resolve yet. Add it under your tunnel's Published application routes (DNS can take a moment).`;
+    case "elsewhere": return `${host} isn't routed to this tunnel. Check the hostname and make sure it's listed under Published application routes.`;
+    case "upstream": if (code === 502) return `Cloudflare reached your tunnel, but the tunnel couldn't reach Sesame. Check that the route for ${host} points to ${target}.`;
+  }
+  return `cloudflared is running, but ${host} didn't reach Sesame yet. Check that the published application route points to ${target}.`;
+}
+
+// The tunnel log, newest lines in view (unless the owner scrolled up).
+function logBox(lines) {
+  const prev = document.querySelector(".log-box");
+  const pinned = !prev || prev.scrollTop + prev.clientHeight >= prev.scrollHeight - 8;
+  const top = prev ? prev.scrollTop : 0;
+  const el = h("pre", { class: "log-box selectable mt-12" }, lines.length ? lines.join("\n") : "No log output yet.");
+  requestAnimationFrame(() => { el.scrollTop = pinned ? el.scrollHeight : top; });
+  return el;
 }
 
 // The certificate wait: count up while Sesame is asking Tailscale; between
@@ -1890,6 +1917,10 @@ async function refresh() {
     if (list[v] && list[v].id === "passkey") startEnroll("phone", "setup");
   }
   if (mode === "app") await loadTools();
+  // The tunnel log, while it's open.
+  if (ui.cfLog && state.network.route === "cloudflare") {
+    try { ui.cfLog = (await api("network/log", {})).lines; } catch { /* keep the last */ }
+  }
   // History and activity, when something happened.
   const seq = state.activity_seq || 0;
   const sess = JSON.stringify((state.sessions || []).map((x) => x.id));

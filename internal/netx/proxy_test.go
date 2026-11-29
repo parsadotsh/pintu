@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -139,7 +141,7 @@ func TestForwardedFor(t *testing.T) {
 func TestProxyRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	p := &Proxy{Addr: "127.0.0.1:0", Logger: slog.New(slog.DiscardHandler), Recheck: time.Hour}
+	p := &Proxy{Addr: "127.0.0.1:0", Logger: slog.New(slog.DiscardHandler), Recheck: time.Hour, Settle: 300 * time.Millisecond, Retry: 50 * time.Millisecond}
 	statuses := make(chan Status, 20)
 	p.Watch(func(s Status) { statuses <- s })
 	go p.Run(ctx, http.NotFoundHandler())
@@ -172,6 +174,82 @@ func TestProxyRun(t *testing.T) {
 		t.Fatalf("port in use: %v %+v", err, q.Status())
 	}
 }
+
+// A new address gets time to settle (a new Cloudflare tunnel fails its
+// first checks for a few seconds), and one failed check while online
+// doesn't flip the status.
+func TestProxySettles(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p := &Proxy{Addr: "127.0.0.1:0", Logger: slog.New(slog.DiscardHandler), Recheck: 100 * time.Millisecond, Settle: 2 * time.Second, Retry: 50 * time.Millisecond}
+	var mu sync.Mutex
+	fail := 5 // the next checks that fail
+	p.Client = &http.Client{Timeout: 2 * time.Second, Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		f := fail > 0
+		if f {
+			fail--
+		}
+		mu.Unlock()
+		if f {
+			return &http.Response{StatusCode: 530, Header: http.Header{"Cf-Ray": {"x"}}, Body: io.NopCloser(strings.NewReader("error 1033")), Request: r}, nil
+		}
+		r2 := r.Clone(r.Context())
+		r2.URL.Scheme, r2.URL.Host = "http", p.Status().Listen
+		return http.DefaultTransport.RoundTrip(r2)
+	})}
+	var seenMu sync.Mutex
+	var seen []Phase
+	unreachable := func() bool { seenMu.Lock(); defer seenMu.Unlock(); return slices.Contains(seen, PhaseUnreachable) }
+	statuses := make(chan Status, 100)
+	p.Watch(func(s Status) {
+		seenMu.Lock()
+		if len(seen) == 0 || seen[len(seen)-1] != s.Phase {
+			seen = append(seen, s.Phase)
+		}
+		seenMu.Unlock()
+		statuses <- s
+	})
+	p.URL = "https://sesame.example.com"
+	go p.Run(ctx, http.NotFoundHandler())
+	waitFor := func(ph Phase) {
+		t.Helper()
+		for {
+			select {
+			case s := <-statuses:
+				if s.Phase == ph {
+					return
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("never reached %s", ph)
+			}
+		}
+	}
+	waitFor(PhaseReady)
+	if unreachable() {
+		t.Fatal("settling showed unreachable")
+	}
+	// A blip: one failed recheck, then fine again.
+	mu.Lock()
+	fail = 1
+	mu.Unlock()
+	time.Sleep(500 * time.Millisecond)
+	if unreachable() {
+		t.Fatal("a blip showed unreachable")
+	}
+	// A real outage does show, after the quiet retries.
+	mu.Lock()
+	fail = 1000
+	mu.Unlock()
+	waitFor(PhaseUnreachable)
+	if s := p.Status(); s.Probe != ProbeUpstream || !s.Cloudflare {
+		t.Fatalf("outage: %+v", s)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestSwitch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

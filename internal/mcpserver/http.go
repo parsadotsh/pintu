@@ -4,8 +4,10 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -24,6 +26,10 @@ const PathPrefix = "/mcp/"
 // ServeHTTP applies, in order: IP allowlist, secret path, rate limits,
 // connector key; then hands the request to the MCP handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !s.hostOK(r) {
+		http.Error(w, "Forbidden: unexpected Host header", http.StatusForbidden)
+		return
+	}
 	src := clientip.FromRequest(r)
 	if s.opts.Allowlist != nil && !allowed(s.opts.Allowlist, src) {
 		s.opts.Logger.Debug("mcp: source not in allowlist", "source", clientip.String(src))
@@ -143,4 +149,42 @@ func allowed(list []netip.Prefix, a netip.Addr) bool {
 func tooMany(w http.ResponseWriter, retry time.Duration) {
 	w.Header().Set("Retry-After", fmt.Sprint(int(math.Ceil(retry.Seconds()))))
 	http.Error(w, "Sesame: too many requests, slow down.", http.StatusTooManyRequests)
+}
+
+// hostOK guards against DNS rebinding on a loopback listener (the "own URL"
+// and Cloudflare routes, local mode): such a request must be addressed to
+// localhost or to Sesame's own public host. A tunnel on this computer
+// forwards requests for the public name; a web page that rebinds some other
+// name to 127.0.0.1 can't use it. (The MCP SDK's own check would refuse the
+// tunnel's requests too, so it is off.)
+func (s *Server) hostOK(r *http.Request) bool {
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || local == nil || !isLoopback(hostOnly(local.String())) {
+		return true
+	}
+	host := strings.ToLower(hostOnly(r.Host))
+	if isLoopback(host) || host == "localhost" {
+		return true
+	}
+	if s.opts.Origin != nil {
+		if u, err := url.Parse(s.opts.Origin()); err == nil && u.Host != "" && strings.EqualFold(u.Hostname(), host) {
+			return true
+		}
+	}
+	return false
+}
+
+func hostOnly(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
+	}
+	return strings.Trim(hostport, "[]")
+}
+
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

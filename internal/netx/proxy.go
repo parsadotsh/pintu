@@ -110,6 +110,11 @@ type Proxy struct {
 	// Hold delays the first check until SetURL (a tunnel that isn't
 	// connected yet would only fail it).
 	Hold bool
+	// Settle is how long a new address (or a just-connected tunnel) is
+	// given before a failed check counts (default 30 s): Cloudflare's edge
+	// takes a few seconds to learn about a new tunnel connection. Until
+	// then, checks are retried every Retry (default 2 s).
+	Settle, Retry time.Duration
 
 	t      tracker
 	mu     sync.Mutex
@@ -189,6 +194,13 @@ func (p *Proxy) watch(ctx context.Context) {
 	if every == 0 {
 		every = 5 * time.Minute
 	}
+	settle, retry := p.Settle, p.Retry
+	if settle == 0 {
+		settle = 30 * time.Second
+	}
+	if retry == 0 {
+		retry = 2 * time.Second
+	}
 	if p.Hold {
 		select {
 		case <-ctx.Done():
@@ -196,39 +208,66 @@ func (p *Proxy) watch(ctx context.Context) {
 		case <-p.kick:
 		}
 	}
+	// Until quiet, failed checks are retried without changing the status:
+	// right after a start or a change (settle), or after one failed check
+	// while online (a blip).
+	quiet := time.Now().Add(settle)
 	for {
 		st := p.base()
-		if st.Origin == "" {
+		wait := every
+		cur := p.t.get()
+		switch {
+		case cur.Phase == PhaseTunnelStarting || cur.Phase == PhaseTunnelStopped:
+			// cloudflared isn't connected: its status says more than a
+			// failed check would. It kicks when it connects.
+		case st.Origin == "":
 			st.Phase = PhaseNeedsURL
 			p.t.set(st)
-		} else {
-			if cur := p.t.get(); cur.Phase != PhaseReady || cur.Origin != st.Origin {
+		default:
+			if cur.Origin != st.Origin || (cur.Phase != PhaseReady && cur.Phase != PhaseVerifying && cur.Phase != PhaseUnreachable) {
 				st.Phase = PhaseVerifying
 				p.t.set(st)
+				cur = st
 			}
 			res := p.Probe(ctx, st.Origin)
-			st = p.base()
-			st.Probe, st.Cloudflare = res.Code, res.Cloudflare
-			st.CheckedAt = time.Now().Unix()
-			if res.OK() {
-				st.Phase = PhaseReady
-			} else {
-				st.Phase, st.Detail = PhaseUnreachable, res.Detail
-				p.Logger.Info("public address doesn't reach Sesame", "url", st.Origin, "probe", res.Code, "detail", res.Detail)
+			if ctx.Err() != nil {
+				return
 			}
-			p.t.set(st)
-		}
-		wait := every
-		if st.Phase == PhaseUnreachable {
-			wait = 30 * time.Second
+			switch {
+			case res.OK():
+				quiet = time.Time{}
+				p.done(res)
+			case time.Now().Before(quiet):
+				wait = retry
+			case cur.Phase == PhaseReady && quiet.IsZero():
+				quiet, wait = time.Now().Add(3*retry), retry
+			default:
+				p.Logger.Info("public address doesn't reach Sesame", "url", st.Origin, "probe", res.Code, "detail", res.Detail)
+				p.done(res)
+				wait = 30 * time.Second
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-p.kick:
+			quiet = time.Now().Add(settle)
 		case <-time.After(wait):
 		}
 	}
+}
+
+// done records a check's result as the status.
+func (p *Proxy) done(res ProbeResult) {
+	st := p.base()
+	st.Probe, st.Cloudflare = res.Code, res.Cloudflare
+	st.CheckedAt = time.Now().Unix()
+	if res.OK() {
+		st.Phase = PhaseReady
+	} else {
+		st.Phase, st.Detail = PhaseUnreachable, res.Detail
+	}
+	p.t.set(st)
 }
 
 // Handler answers the reachability check and, for requests forwarded by a
