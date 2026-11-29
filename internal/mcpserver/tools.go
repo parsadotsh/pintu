@@ -230,7 +230,7 @@ func (s *Server) approvalWays(ap Approvers) []string {
 		ways = append(ways, "by opening the link (on their phone or computer) and confirming with their passkey")
 	}
 	if ap.TouchID {
-		ways = append(ways, "with Touch ID from the Sesame icon in their computer's menu bar")
+		ways = append(ways, "with Touch ID on their computer, where Sesame shows the request")
 	}
 	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
 		ways = append(ways, "by telling you the 6-digit code from their authenticator app")

@@ -637,14 +637,14 @@ func TestApprovalWaysInMessage(t *testing.T) {
 
 	ap = Approvers{TouchID: true}
 	out, _ = call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "with Touch ID from the Sesame icon") || strings.Contains(out, "link") {
+	if !strings.Contains(out, "with Touch ID on their computer") || strings.Contains(out, "link") {
 		t.Fatalf("Touch ID only: %q", out)
 	}
 
 	ap = Approvers{Passkeys: 1, TouchID: true}
 	e.totp.enrolled = true
 	out, _ = call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "by opening the link (on their phone or computer) and confirming with their passkey, with Touch ID from the Sesame icon in their computer's menu bar, or by telling you the 6-digit code") {
+	if !strings.Contains(out, "by opening the link (on their phone or computer) and confirming with their passkey, with Touch ID on their computer, where Sesame shows the request, or by telling you the 6-digit code") {
 		t.Fatalf("all methods: %q", out)
 	}
 	if !strings.Contains(out, "Approval link: https://example.test/r/req_") {
