@@ -37,6 +37,8 @@ type Options struct {
 	// Credentials returns the current connector credentials. It is called
 	// per request so that credentials can be rotated without a restart.
 	Credentials func() Credentials
+	// OAuth is required for ModeOAuth.
+	OAuth OAuth
 	// Allowlist restricts source addresses; nil allows all.
 	Allowlist []netip.Prefix
 
@@ -58,9 +60,25 @@ type Approvers struct {
 
 // Credentials authenticate Claude.ai (the connector) to Session Gate.
 type Credentials struct {
-	PathSecret  string // random path segment after /mcp/
-	Key         string // connector key, sent as a request header
-	KeyRequired bool   // false when the owner's Claude account can't send headers
+	PathSecret string // random path segment after /mcp/ (always required)
+	Mode       string // ModeOAuth, ModeKey or ModeURL
+	Key        string // connector key for ModeKey, sent as a request header
+}
+
+// Connector authentication modes. The secret path is required in all of
+// them; every session still needs the owner's approval.
+const (
+	ModeOAuth = "oauth" // OAuth access token (default)
+	ModeKey   = "key"   // static key header, for quick testing
+	ModeURL   = "url"   // the secret path alone
+)
+
+// OAuth verifies access tokens for ModeOAuth (implemented by package oauth).
+type OAuth interface {
+	// Verify returns the name of the connected client.
+	Verify(token string) (client string, err error)
+	// Challenge is the WWW-Authenticate value that starts discovery.
+	Challenge(invalid bool) string
 }
 
 // Server is the MCP endpoint. It implements http.Handler.

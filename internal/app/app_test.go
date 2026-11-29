@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -18,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/parsadotsh/session-gate/internal/netx"
+	"github.com/parsadotsh/session-gate/internal/oauth"
 	"github.com/parsadotsh/session-gate/internal/totp"
 )
 
@@ -32,7 +36,12 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"mode": "local", "local_addr": "localhost:0"}`), 0o600)
+	// A fixed port: OAuth tokens are bound to the MCP URL, which must stay
+	// the same across the restart below (as the Funnel host name does).
+	l, _ := net.Listen("tcp", "localhost:0")
+	addr := l.Addr().String()
+	l.Close()
+	os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"mode": "local", "local_addr": "`+addr+`"}`), 0o600)
 	opts := Options{DataDir: dir, Secrets: "file", Headless: true, Version: "test"}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -50,8 +59,8 @@ func TestEndToEnd(t *testing.T) {
 	var state struct {
 		Network   netx.Status `json:"network"`
 		Connector struct {
-			URL         string `json:"url"`
-			KeyRequired bool   `json:"key_required"`
+			URL  string `json:"url"`
+			Mode string `json:"mode"`
 		} `json:"connector"`
 		TOTP struct {
 			Enrolled bool `json:"enrolled"`
@@ -61,7 +70,7 @@ func TestEndToEnd(t *testing.T) {
 		} `json:"pending"`
 	}
 	getJSON(t, setup, base+"/api/state", &state)
-	if state.Network.Phase != netx.PhaseReady || !strings.HasPrefix(state.Connector.URL, "http://localhost:") || !state.Connector.KeyRequired {
+	if state.Network.Phase != netx.PhaseReady || !strings.HasPrefix(state.Connector.URL, "http://localhost:") || state.Connector.Mode != "oauth" {
 		t.Fatalf("state: %+v", state)
 	}
 
@@ -84,9 +93,11 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal("TOTP not enrolled")
 	}
 
+	// ---- Claude connects with OAuth (consent approved with stubbed Touch ID) ----
+	access, refresh, clientID := oauthConnect(t, setup, base, state.Connector.URL)
+	cs := connect(t, state.Connector.URL, access)
+
 	// ---- Claude: pre-emptive code ----
-	key := readSecretsFile(t, dir)["connector-key"]
-	cs := connect(t, state.Connector.URL, key)
 	out := callTool(t, cs, "start_session", map[string]any{"reason": "e2e", "totp_code": totp.CodeAt(secret, now)})
 	tok := regexp.MustCompile(`session_token: (sgs_\w+)`).FindStringSubmatch(out)
 	if tok == nil {
@@ -158,6 +169,154 @@ func TestEndToEnd(t *testing.T) {
 	if calls != 3 {
 		t.Fatalf("audit has %d tool calls, want 3", calls)
 	}
+
+	// The OAuth connection survives the restart: refresh, then use the API.
+	setup, base = setupClient(t, a.App)
+	getJSON(t, setup, base+"/api/state", &state)
+	tok3 := tokenRequest(t, oauthIssuer(state.Connector.URL)+"/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID}})
+	cs = connect(t, state.Connector.URL, tok3["access_token"].(string))
+	if out := callTool(t, cs, "start_session", map[string]any{"reason": "after restart"}); !strings.Contains(out, "Approval requested") {
+		t.Fatalf("after restart: %s", out)
+	}
+
+	// Switching to the static key: the key works, OAuth tokens no longer do.
+	postJSON(t, setup, base+"/api/connector/mode", map[string]string{"mode": "key"}, nil)
+	key := readSecretsFile(t, dir)["connector-key"]
+	if code := mcpStatus(t, state.Connector.URL, key); code != 200 {
+		t.Fatalf("key mode with key: %d", code)
+	}
+	if code := mcpStatus(t, state.Connector.URL, tok3["access_token"].(string)); code != 403 {
+		t.Fatalf("key mode with OAuth token: %d", code)
+	}
+	if r, _ := http.Get(oauthIssuer(state.Connector.URL) + "/.well-known/oauth-authorization-server"); r.StatusCode != 404 {
+		t.Fatalf("OAuth metadata served in key mode: %d", r.StatusCode)
+	}
+}
+
+// oauthConnect plays Claude.ai's part of the OAuth flow, discovering
+// everything from the 401, and approves the consent on the setup page.
+func oauthConnect(t *testing.T, setup *http.Client, setupBase, mcpURL string) (access, refresh, clientID string) {
+	t.Helper()
+	resp, err := http.Post(mcpURL, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	m := regexp.MustCompile(`resource_metadata="([^"]+)"`).FindStringSubmatch(resp.Header.Get("WWW-Authenticate"))
+	if resp.StatusCode != 401 || m == nil {
+		t.Fatalf("discovery: %d %q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+	var prm struct {
+		Resource             string   `json:"resource"`
+		AuthorizationServers []string `json:"authorization_servers"`
+	}
+	getJSON(t, http.DefaultClient, m[1], &prm)
+	if prm.Resource != mcpURL {
+		t.Fatalf("PRM resource %q", prm.Resource)
+	}
+	var md struct {
+		Authorization string `json:"authorization_endpoint"`
+		Token         string `json:"token_endpoint"`
+		Registration  string `json:"registration_endpoint"`
+	}
+	getJSON(t, http.DefaultClient, prm.AuthorizationServers[0]+"/.well-known/oauth-authorization-server", &md)
+	var reg struct {
+		ClientID string `json:"client_id"`
+	}
+	b, _ := json.Marshal(map[string]any{"client_name": "Claude", "redirect_uris": []string{oauth.ClaudeRedirectURI}, "token_endpoint_auth_method": "none"})
+	rr, err := http.Post(md.Registration, "application/json", strings.NewReader(string(b)))
+	if err != nil || rr.StatusCode != 201 {
+		t.Fatalf("register: %v %v", rr, err)
+	}
+	json.NewDecoder(rr.Body).Decode(&reg)
+	rr.Body.Close()
+
+	verifier := strings.Repeat("v", 50)
+	sum := sha256.Sum256([]byte(verifier))
+	q := url.Values{"response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {oauth.ClaudeRedirectURI},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
+		"state": {"xyz"}, "resource": {mcpURL}}
+	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ar, err := noFollow.Get(md.Authorization + "?" + q.Encode())
+	if err != nil || ar.StatusCode != http.StatusSeeOther {
+		t.Fatalf("authorize: %v %v", ar, err)
+	}
+	ar.Body.Close()
+	id := strings.TrimPrefix(ar.Header.Get("Location"), "/oauth/consent/")
+
+	// The owner sees the request on the setup page and approves with Touch ID.
+	var st struct {
+		ConnectRequests []struct {
+			ID   string `json:"id"`
+			Code string `json:"code"`
+		} `json:"connect_requests"`
+	}
+	getJSON(t, setup, setupBase+"/api/state", &st)
+	if len(st.ConnectRequests) != 1 || st.ConnectRequests[0].ID != id {
+		t.Fatalf("connect requests on the setup page: %+v", st.ConnectRequests)
+	}
+	postJSON(t, setup, setupBase+"/api/requests/"+id+"/approve", nil, nil)
+
+	// The consent page (polling) now has the redirect back to Claude.
+	var info struct {
+		Code     string `json:"code"`
+		Redirect string `json:"redirect"`
+	}
+	getJSON(t, http.DefaultClient, oauthIssuer(mcpURL)+"/oauth/consent/"+id+"/info", &info)
+	if info.Code != st.ConnectRequests[0].Code {
+		t.Fatalf("consent page code %q, setup page %q", info.Code, st.ConnectRequests[0].Code)
+	}
+	ru, _ := url.Parse(info.Redirect)
+	if !strings.HasPrefix(info.Redirect, oauth.ClaudeRedirectURI) || ru.Query().Get("state") != "xyz" {
+		t.Fatalf("redirect %q", info.Redirect)
+	}
+	tok := tokenRequest(t, md.Token, url.Values{"grant_type": {"authorization_code"}, "code": {ru.Query().Get("code")},
+		"redirect_uri": {oauth.ClaudeRedirectURI}, "client_id": {reg.ClientID}, "code_verifier": {verifier}, "resource": {mcpURL}})
+	return tok["access_token"].(string), tok["refresh_token"].(string), reg.ClientID
+}
+
+func tokenRequest(t *testing.T, endpoint string, v url.Values) map[string]any {
+	t.Helper()
+	resp, err := http.PostForm(endpoint, v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out := map[string]any{}
+	json.NewDecoder(resp.Body).Decode(&out)
+	if resp.StatusCode != 200 {
+		t.Fatalf("token endpoint: %d %v", resp.StatusCode, out)
+	}
+	return out
+}
+
+func oauthIssuer(mcpURL string) string { return mcpURL[:strings.Index(mcpURL, "/mcp/")] }
+
+func mcpStatus(t *testing.T, mcpURL, bearer string) int {
+	t.Helper()
+	req, _ := http.NewRequest("POST", mcpURL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2025-11-25")
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func setupClient(t *testing.T, a *App) (*http.Client, string) {
+	t.Helper()
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar}
+	launch := a.setup.LaunchURL()
+	if resp, err := c.Get(launch); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("launch: %v %v", resp, err)
+	}
+	return c, launch[:strings.Index(launch, "/launch/")]
 }
 
 // ---- helpers ----

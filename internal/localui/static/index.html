@@ -62,20 +62,34 @@
     <div class="step-body">
       <p id="claude-wait" class="muted" hidden>The connector URL appears once Session Gate is online (step 1).</p>
       <div id="claude-ready">
+        <fieldset class="modes">
+          <legend>How Claude signs in</legend>
+          <label><input type="radio" name="mode" value="oauth"> <span><strong>Sign in with your passkey</strong> <span class="badge ok">Recommended</span></span>
+            <span class="muted small">Claude opens a Session Gate page once; you approve with a passkey or Touch ID.</span></label>
+          <label><input type="radio" name="mode" value="key"> <span><strong>Static key header</strong></span>
+            <span class="muted small">For quick testing, if your Claude account has the <em>Request headers</em> section.</span></label>
+          <label><input type="radio" name="mode" value="url"> <span><strong>URL only</strong></span>
+            <span class="muted small">No sign-in: the secret URL is the only credential. Keep it private.</span></label>
+        </fieldset>
         <ol class="howto">
           <li>In Claude, open <strong>Settings → Connectors → Add custom connector</strong>.</li>
           <li>Name it <strong>Session Gate</strong> and paste this URL:
             <div class="copy-row"><code id="mcp-url"></code><button class="ghost small" data-copy="mcp-url">Copy</button></div>
           </li>
-          <li id="key-step">Under <strong>Request headers</strong>, add the header <code>Authorization</code> with this value:
+          <li class="mode-oauth">Leave the OAuth client on <strong>Use Claude's published identity</strong> and add the connector. Claude opens a Session Gate page: check that its code matches the one shown in the menu bar or below, then allow it with your passkey or Touch&nbsp;ID.</li>
+          <li class="mode-key">Under <strong>Request headers</strong>, add the header <code>Authorization</code> with this value:
             <div class="copy-row"><code id="key-value">Bearer ••••••••••••••••</code><button class="ghost small" id="key-reveal">Show</button><button class="ghost small" data-copy="key-value" id="key-copy" hidden>Copy</button></div>
           </li>
+          <li class="mode-url">Add the connector. Nothing else to enter.</li>
         </ol>
-        <label class="toggle"><input type="checkbox" id="no-headers"> My Claude account doesn't show a <em>Request headers</em> section</label>
-        <p class="muted small" id="no-headers-note" hidden>Claude connects with the URL alone, so the URL is the secret: keep it private. Approval on your phone is still required for every session.</p>
+        <p class="muted small">Whichever you choose, every session still needs your approval.</p>
+        <div id="connections-block" class="mode-oauth">
+          <h4>Connected apps</h4>
+          <div id="connections" class="list compact"></div>
+        </div>
         <details class="danger-zone">
           <summary>Replace URL and key</summary>
-          <p class="muted small">Use this if the URL or key may have leaked. Every active session ends, and you'll need to add the connector to Claude again.</p>
+          <p class="muted small">Use this if the URL or key may have leaked. Every active session ends, connected apps are signed out, and you'll need to add the connector to Claude again.</p>
           <button id="rotate" class="danger-ghost small">Replace URL and key…</button>
         </details>
       </div>

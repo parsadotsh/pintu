@@ -58,6 +58,16 @@ type Config struct {
 
 	Commands Commands `json:"commands"`
 	Files    Files    `json:"files"`
+	OAuth    OAuth    `json:"oauth"`
+}
+
+// OAuth configures sign-in for the Claude connector (connector mode "oauth").
+type OAuth struct {
+	AccessTokenTTL Duration `json:"access_token_ttl"`
+	// A connection unused this long expires; Claude must then reconnect.
+	RefreshIdleTimeout Duration `json:"refresh_idle_timeout"`
+	// A connection expires this long after it was approved, regardless.
+	RefreshMaxLifetime Duration `json:"refresh_max_lifetime"`
 }
 
 // IPAllowlist restricts the MCP endpoint (not the approval page) to
@@ -111,6 +121,11 @@ func Default() Config {
 			MaxSavedOutputBytes: 1 << 30,
 		},
 		Files: Files{MaxReadBytes: 100_000, MaxWriteBytes: 2 << 20},
+		OAuth: OAuth{
+			AccessTokenTTL:     Duration(time.Hour),
+			RefreshIdleTimeout: Duration(30 * 24 * time.Hour),
+			RefreshMaxLifetime: Duration(90 * 24 * time.Hour),
+		},
 	}
 }
 
@@ -185,6 +200,12 @@ func (c Config) Validate() error {
 	}
 	if c.Commands.InlineHeadBytes+c.Commands.InlineTailBytes > 100_000 {
 		return errors.New("commands: inline_head_bytes + inline_tail_bytes must stay under 100000 (Claude.ai limits tool results to about 150k characters)")
+	}
+	if t := c.OAuth.AccessTokenTTL.D(); t < time.Minute || t > 24*time.Hour {
+		return errors.New("oauth.access_token_ttl must be between 1m and 24h")
+	}
+	if c.OAuth.RefreshIdleTimeout.D() < time.Hour || c.OAuth.RefreshMaxLifetime.D() < c.OAuth.RefreshIdleTimeout.D() {
+		return errors.New("oauth: need 1h <= refresh_idle_timeout <= refresh_max_lifetime")
 	}
 	if c.Commands.OutputRetention.D() < time.Minute {
 		return errors.New("commands.output_retention must be at least 1m")

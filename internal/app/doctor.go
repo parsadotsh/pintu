@@ -71,7 +71,16 @@ func Doctor(opts Options) int {
 			n, _ := store.List[map[string]any](db, store.KindPasskey)
 			p, _ := store.List[map[string]any](db, store.KindPushSub)
 			s, _ := store.List[map[string]any](db, store.KindSession)
+			g, _ := store.List[map[string]any](db, store.KindGrant)
 			ok("database", fmt.Sprintf("opens and decrypts; %d passkey(s), %d notification device(s), %d session(s)", len(n), len(p), len(s)))
+			var conn connectorSetting
+			if err := db.Get(store.KindSetting, settingConnector, &conn); err == nil {
+				mode := conn.Mode
+				if !validMode(mode) {
+					mode = "oauth"
+				}
+				ok("connector", fmt.Sprintf("%s mode; %d connected app(s)", mode, len(g)))
+			}
 			db.Close()
 		}
 	}

@@ -83,7 +83,7 @@ func onReady(a Actions, updates <-chan Model) {
 			}
 			r := m.Pending[i]
 			s.id = r.ID
-			s.parent.SetTitle(fmt.Sprintf("Request %s: %s", r.Code, short(r.Reason)))
+			s.parent.SetTitle(r.Title)
 			if m.TouchID {
 				s.approve.SetTitle("Approve with Touch ID…")
 				s.approve.Enable()
@@ -161,15 +161,4 @@ func onReady(a Actions, updates <-chan Model) {
 			}
 		}
 	}()
-}
-
-func short(s string) string {
-	if s == "" {
-		return "no reason given"
-	}
-	r := []rune(s)
-	if len(r) > 40 {
-		return string(r[:39]) + "…"
-	}
-	return s
 }

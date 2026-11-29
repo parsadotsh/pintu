@@ -38,3 +38,9 @@ button.linkish { padding: 0; border: 0; color: var(--accent); font-weight: 500; 
 .danger-zone summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
 footer { margin-top: 36px; border-top: 1px solid var(--line); padding-top: 14px; overflow-wrap: anywhere; }
 @media (max-width: 560px) { .step-body { padding-left: 18px; } }
+.modes { border: 0; padding: 0; margin: 4px 0 14px; display: flex; flex-direction: column; gap: 8px; }
+.modes legend { font-weight: 600; margin-bottom: 6px; }
+.modes label { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: baseline; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.modes label .muted { grid-column: 2; }
+.modes label:has(input:checked) { border-color: var(--accent); }

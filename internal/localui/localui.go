@@ -38,6 +38,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/icon"
 	"github.com/parsadotsh/session-gate/internal/localauth"
 	"github.com/parsadotsh/session-gate/internal/netx"
+	"github.com/parsadotsh/session-gate/internal/oauth"
 	"github.com/parsadotsh/session-gate/internal/push"
 	"github.com/parsadotsh/session-gate/internal/totp"
 	"github.com/parsadotsh/session-gate/internal/webapp"
@@ -50,10 +51,20 @@ var staticFS embed.FS
 type Connector interface {
 	URL() string // full MCP URL, "" until the network is up
 	Key() string
-	KeyRequired() bool
-	SetKeyRequired(bool) error
+	Mode() string // "oauth", "key" or "url"
+	SetMode(string) error
 	Rotate() error
 }
+
+// Result describes a request after an approve or deny attempt.
+type Result struct {
+	Code    string `json:"code"`
+	Outcome string `json:"outcome"` // e.g. "already approved with a passkey"
+}
+
+// ErrDecided means the request was already approved, denied or expired
+// (another method may have won).
+var ErrDecided = errors.New("the request was already decided")
 
 // Deps are the parts of Session Gate the setup page operates on.
 type Deps struct {
@@ -67,9 +78,13 @@ type Deps struct {
 	// Owner asks the OS to confirm the owner is present (Touch ID). It
 	// returns localauth.ErrUnavailable where that's not possible.
 	Owner func(ctx context.Context, reason string) error
-	// ApproveLocal asks for Touch ID and approves the request; the prompt is
-	// dismissed if another method approves first.
-	ApproveLocal func(ctx context.Context, id string) (gate.Request, error)
+	// ApproveLocal asks for Touch ID and approves the request (a session
+	// request or a connection request); the prompt is dismissed if another
+	// method decides first. Deny refuses either kind.
+	ApproveLocal func(ctx context.Context, id string) (Result, error)
+	Deny         func(id string) (Result, error)
+	// OAuth lists connection requests and connected apps.
+	OAuth *oauth.Server
 	// ConnectorLastSeen is when Claude last reached the MCP endpoint.
 	ConnectorLastSeen func() time.Time
 	Logger            *slog.Logger
@@ -326,20 +341,35 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]string{"key": s.d.Connector.Key()})
 
-	case route == "connector/key-required" && post:
+	case route == "connector/mode" && post:
 		var body struct {
-			Required bool `json:"required"`
+			Mode string `json:"mode"`
 		}
 		json.NewDecoder(r.Body).Decode(&body)
-		if !body.Required && !s.owner(w, r, "let Claude connect with the URL alone (no key header)", false) {
+		label := map[string]string{"oauth": "sign in with OAuth", "key": "use a static key header", "url": "connect with the URL alone"}[body.Mode]
+		if label == "" {
+			writeError(w, http.StatusBadRequest, "Unknown connector mode.")
 			return
 		}
-		if err := s.d.Connector.SetKeyRequired(body.Required); err != nil {
+		if body.Mode != s.d.Connector.Mode() && !s.owner(w, r, "let Claude "+label, false) {
+			return
+		}
+		if err := s.d.Connector.SetMode(body.Mode); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page",
-			Summary: fmt.Sprintf("Connector key header required: %v", body.Required)})
+			Summary: "Connector authentication: " + label})
+		writeJSON(w, map[string]bool{"ok": true})
+
+	case strings.HasPrefix(route, "connections/") && strings.HasSuffix(route, "/revoke") && post:
+		id := strings.TrimSuffix(strings.TrimPrefix(route, "connections/"), "/revoke")
+		if err := s.d.OAuth.RevokeGrant(id); err != nil {
+			writeError(w, http.StatusNotFound, "That connection has already ended.")
+			return
+		}
+		s.d.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: "setup page",
+			Summary: "Claude disconnected from the setup page"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "connector/rotate" && post:
@@ -351,8 +381,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n := s.d.Gate.RevokeAll()
+		c := s.d.OAuth.RevokeAll()
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page",
-			Summary: fmt.Sprintf("Connector URL and key replaced; %d session(s) ended", n)})
+			Summary: fmt.Sprintf("Connector URL and key replaced; %d session(s) ended, %d connection(s) revoked", n, c)})
 		s.changed()
 		writeJSON(w, map[string]bool{"ok": true})
 
@@ -383,39 +414,32 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// apiRequest approves (Touch ID) or denies a session request or a
+// connection request.
 func (s *Server) apiRequest(w http.ResponseWriter, r *http.Request, id, action string) {
-	if _, ok := s.d.Gate.Request(id); !ok {
-		writeError(w, http.StatusNotFound, "This request no longer exists.")
-		return
-	}
+	var got Result
+	var err error
 	switch action {
 	case "approve":
-		got, err := s.d.ApproveLocal(r.Context(), id)
-		switch {
-		case err == nil:
-			s.changed()
-			writeJSON(w, got)
-		case errors.Is(err, localauth.ErrUnavailable):
-			writeError(w, http.StatusForbidden, "Touch ID isn't available on this computer, so requests can't be approved here. Approve on your phone or with an authenticator code instead.")
-		case errors.Is(err, gate.ErrNotPending), errors.Is(err, gate.ErrRequestExpired):
-			writeError(w, http.StatusConflict, "Request "+got.Code+" was "+got.Outcome()+".")
-		case errors.Is(err, localauth.ErrCancelled), errors.Is(err, context.Canceled):
-			writeError(w, http.StatusForbidden, "Cancelled.")
-		default:
-			writeError(w, http.StatusForbidden, capitalize(err.Error())+".")
-		}
+		got, err = s.d.ApproveLocal(r.Context(), id)
 	case "deny":
-		got, err := s.d.Gate.Deny(id)
-		if err != nil {
-			writeError(w, http.StatusConflict, "Request "+got.Code+" was "+got.Outcome()+".")
-			return
-		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionDenied, Outcome: audit.OutcomeOK, RequestID: id, Source: "setup page",
-			Summary: fmt.Sprintf("Request %s denied from the setup page", got.Code)})
-		s.changed()
-		writeJSON(w, got)
+		got, err = s.d.Deny(id)
 	default:
 		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case err == nil:
+		s.changed()
+		writeJSON(w, got)
+	case errors.Is(err, ErrDecided):
+		writeError(w, http.StatusConflict, "Request "+got.Code+" was "+got.Outcome+".")
+	case errors.Is(err, localauth.ErrUnavailable):
+		writeError(w, http.StatusForbidden, "Touch ID isn't available on this computer, so requests can't be approved here. Approve on your phone or with an authenticator code instead.")
+	case errors.Is(err, localauth.ErrCancelled), errors.Is(err, context.Canceled):
+		writeError(w, http.StatusForbidden, "Cancelled.")
+	default:
+		writeError(w, http.StatusNotFound, capitalize(err.Error())+".")
 	}
 }
 
@@ -443,16 +467,18 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"approval_url":  s.d.App.URL(),
 		"approval_page": s.d.ApprovalPage,
 		"connector": map[string]any{
-			"url":          s.d.Connector.URL(),
-			"key_required": s.d.Connector.KeyRequired(),
-			"last_seen":    nonZero(s.d.ConnectorLastSeen()),
+			"url":       s.d.Connector.URL(),
+			"mode":      s.d.Connector.Mode(),
+			"last_seen": nonZero(s.d.ConnectorLastSeen()),
 		},
-		"passkeys":     passkeys,
-		"push_devices": devices,
-		"totp":         map[string]any{"enrolled": s.d.TOTP.Enrolled(), "enrolled_at": s.d.TOTP.EnrolledAt()},
-		"touch_id":     map[string]any{"available": touch, "detail": detail},
-		"pending":      s.d.Gate.Pending(),
-		"sessions":     s.d.Gate.Sessions(),
+		"connections":      s.d.OAuth.Grants(),
+		"connect_requests": s.d.OAuth.Pending(),
+		"passkeys":         passkeys,
+		"push_devices":     devices,
+		"totp":             map[string]any{"enrolled": s.d.TOTP.Enrolled(), "enrolled_at": s.d.TOTP.EnrolledAt()},
+		"touch_id":         map[string]any{"available": touch, "detail": detail},
+		"pending":          s.d.Gate.Pending(),
+		"sessions":         s.d.Gate.Sessions(),
 		"limits": map[string]string{
 			"idle": s.d.Sessions.Idle.String(), "max": s.d.Sessions.Max.String(),
 		},

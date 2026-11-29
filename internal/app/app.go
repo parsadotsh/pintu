@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/localui"
 	"github.com/parsadotsh/session-gate/internal/mcpserver"
 	"github.com/parsadotsh/session-gate/internal/netx"
+	"github.com/parsadotsh/session-gate/internal/oauth"
 	"github.com/parsadotsh/session-gate/internal/push"
 	"github.com/parsadotsh/session-gate/internal/secrets"
 	"github.com/parsadotsh/session-gate/internal/store"
@@ -81,6 +83,7 @@ type App struct {
 	audit   *audit.Log
 	push    *push.Sender
 	web     *webapp.App
+	oauth   *oauth.Server
 	mcp     *mcpserver.Server
 	conn    *connector
 	tools   *tools.Tools
@@ -253,18 +256,32 @@ func build(opts Options) (*App, error) {
 	tcfg.MaxReadBytes = cfg.Files.MaxReadBytes
 	tcfg.MaxWriteBytes = cfg.Files.MaxWriteBytes
 
+	a.oauth, err = oauth.New(oauth.Options{
+		DB: db, Audit: a.audit, Logger: logger,
+		Origin: func() string { return a.network.Status().Origin }, Resource: a.conn.URL,
+		Enabled:  func() bool { return a.conn.Mode() == mcpserver.ModeOAuth },
+		Passkeys: a.web, TouchID: touchIDAvailable, OnChange: a.updateTray,
+		AccessTTL: cfg.OAuth.AccessTokenTTL.D(), RefreshIdle: cfg.OAuth.RefreshIdleTimeout.D(), RefreshMax: cfg.OAuth.RefreshMaxLifetime.D(),
+	})
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	allow, _ := cfg.AllowedPrefixes()
 	a.tools = tools.New(tcfg)
 	a.pruneOutputs() // remove leftovers from sessions that ended while we were not running
 	a.mcp = mcpserver.New(mcpserver.Options{
 		Gate: a.gate, Tools: a.tools, Audit: a.audit, TOTP: a.totp, Logger: logger,
-		Credentials: a.conn.Credentials, Allowlist: allow, Approvers: a.approvers, Version: opts.Version,
+		Credentials: a.conn.Credentials, OAuth: oauthVerifier{a.oauth}, Allowlist: allow, Approvers: a.approvers,
+		Version: opts.Version,
 	})
 
 	a.setup, err = localui.Start(localui.Deps{
 		Gate: a.gate, Audit: a.audit, App: a.web, Push: a.push, TOTP: a.totp, Connector: a.conn,
 		Network: a.network.Status, Owner: func(ctx context.Context, reason string) error { return ownerCheck(ctx, reason) },
-		ApproveLocal:      a.approveLocal,
+		ApproveLocal: a.approveLocal, Deny: func(id string) (localui.Result, error) { return a.deny(id, "setup page") },
+		OAuth:             a.oauth,
 		ConnectorLastSeen: a.mcp.LastSeen, Logger: logger, Version: opts.Version, Mode: cfg.Mode,
 		DataDir: opts.DataDir, ApprovalPage: cfg.ApprovalPage,
 		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
@@ -314,6 +331,9 @@ func (a *App) router() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(mcpserver.PathPrefix, a.mcp)
 	mux.Handle(webapp.PathPrefix, a.web)
+	for _, p := range oauth.Paths {
+		mux.Handle(p, a.oauth)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) })
 	return mux
 }
@@ -377,6 +397,7 @@ func (a *App) sweep(ctx context.Context) {
 			return
 		case <-t.C:
 			a.gate.Sweep()
+			a.oauth.Sweep()
 			if i%20 == 0 { // every 5 minutes
 				a.pruneOutputs()
 			}
@@ -422,16 +443,52 @@ func (a *App) approvers() mcpserver.Approvers {
 	return mcpserver.Approvers{Phones: len(keys), PushDevices: len(subs), TouchID: touchIDAvailable()}
 }
 
-// approveLocal asks for Touch ID and approves request id. If another method
-// (phone, authenticator code) approves while the prompt is open, the prompt
-// is dismissed.
-func (a *App) approveLocal(ctx context.Context, id string) (gate.Request, error) {
-	req, ok := a.gate.Request(id)
-	if !ok {
-		return gate.Request{}, gate.ErrUnknownRequest
+// approveLocal asks for Touch ID and approves a session request (req_…) or
+// a connection request (auth_…). If another method (phone, passkey,
+// authenticator code) decides while the prompt is open, the prompt is
+// dismissed and the result says who won.
+func (a *App) approveLocal(ctx context.Context, id string) (localui.Result, error) {
+	var current func() (localui.Result, bool) // reports the request and whether it is still pending
+	var reason string
+	var approve func() (localui.Result, error)
+	if strings.HasPrefix(id, "auth_") {
+		current = func() (localui.Result, bool) {
+			r, ok := a.oauth.Authorization(id)
+			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, ok && r.Status == oauth.StatusPending
+		}
+		r, _ := a.oauth.Authorization(id)
+		reason = fmt.Sprintf("connect Claude to Session Gate (request %s)", r.Code)
+		approve = func() (localui.Result, error) {
+			r, err := a.oauth.Approve(id, oauth.ViaLocal)
+			if err != nil {
+				return localui.Result{Code: r.Code, Outcome: r.Outcome()}, localui.ErrDecided
+			}
+			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, nil
+		}
+	} else {
+		current = func() (localui.Result, bool) {
+			r, ok := a.gate.Request(id)
+			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, ok && r.State == gate.StatePending
+		}
+		r, _ := a.gate.Request(id)
+		reason = "approve Claude session " + r.Code
+		approve = func() (localui.Result, error) {
+			r, err := a.gate.Approve(id, gate.MethodLocal)
+			if err != nil {
+				return localui.Result{Code: r.Code, Outcome: r.Outcome()}, localui.ErrDecided
+			}
+			a.audit.Record(audit.Entry{Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: id, Source: "this computer",
+				Summary: fmt.Sprintf("Request %s approved with Touch ID", r.Code)})
+			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, nil
+		}
 	}
-	if req.State != gate.StatePending {
-		return req, gate.ErrNotPending
+
+	res, pending := current()
+	if res.Code == "" {
+		return res, errors.New("this request no longer exists")
+	}
+	if !pending {
+		return res, localui.ErrDecided
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -443,26 +500,20 @@ func (a *App) approveLocal(ctx context.Context, id string) (gate.Request, error)
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if r, ok := a.gate.Request(id); !ok || r.State != gate.StatePending {
+				if _, pending := current(); !pending {
 					cancel()
 					return
 				}
 			}
 		}
 	}()
-	if err := ownerCheck(ctx, "approve Claude session "+req.Code); err != nil {
-		if r, _ := a.gate.Request(id); r.State != gate.StatePending {
-			return r, gate.ErrNotPending // someone else won; not a failure
+	if err := ownerCheck(ctx, reason); err != nil {
+		if res, pending := current(); !pending {
+			return res, localui.ErrDecided // another method won; not a failure
 		}
-		return req, err
+		return res, err
 	}
-	got, err := a.gate.Approve(id, gate.MethodLocal)
-	if err != nil {
-		return got, err
-	}
-	a.audit.Record(audit.Entry{Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: id, Source: "this computer",
-		Summary: fmt.Sprintf("Request %s approved with Touch ID", got.Code)})
-	return got, nil
+	return approve()
 }
 
 func (a *App) approveFromTray(id string) {
@@ -472,14 +523,37 @@ func (a *App) approveFromTray(id string) {
 	a.updateTray()
 }
 
-func (a *App) deny(id, where string) {
-	r, err := a.gate.Deny(id)
-	if err == nil {
-		a.audit.Record(audit.Entry{Event: audit.EventSessionDenied, Outcome: audit.OutcomeOK, RequestID: id, Source: where,
-			Summary: fmt.Sprintf("Request %s denied from the %s", r.Code, where)})
+// deny refuses a session request or a connection request.
+func (a *App) deny(id, where string) (localui.Result, error) {
+	defer a.updateTray()
+	if strings.HasPrefix(id, "auth_") {
+		r, err := a.oauth.Deny(id)
+		if errors.Is(err, oauth.ErrNotPending) {
+			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, localui.ErrDecided
+		}
+		return localui.Result{Code: r.Code, Outcome: r.Outcome()}, err
 	}
-	a.updateTray()
+	r, err := a.gate.Deny(id)
+	switch {
+	case errors.Is(err, gate.ErrNotPending), errors.Is(err, gate.ErrRequestExpired):
+		return localui.Result{Code: r.Code, Outcome: r.Outcome()}, localui.ErrDecided
+	case err != nil:
+		return localui.Result{}, err
+	}
+	a.audit.Record(audit.Entry{Event: audit.EventSessionDenied, Outcome: audit.OutcomeOK, RequestID: id, Source: where,
+		Summary: fmt.Sprintf("Request %s denied from the %s", r.Code, where)})
+	return localui.Result{Code: r.Code, Outcome: r.Outcome()}, nil
 }
+
+// oauthVerifier adapts the OAuth server to the MCP endpoint.
+type oauthVerifier struct{ s *oauth.Server }
+
+func (v oauthVerifier) Verify(token string) (string, error) {
+	g, err := v.s.VerifyAccessToken(token)
+	return g.Client, err
+}
+
+func (v oauthVerifier) Challenge(invalid bool) string { return v.s.Challenge(invalid) }
 
 // ---- tray / setup page ----
 
@@ -498,7 +572,20 @@ func (a *App) updateTray() {
 	a.trayMu.Lock()
 	defer a.trayMu.Unlock()
 	st := a.network.Status()
-	m := tray.Model{Pending: a.gate.Pending(), Sessions: len(a.gate.Sessions()), TouchID: touchIDAvailable(), Setup: a.needsSetup()}
+	m := tray.Model{Sessions: len(a.gate.Sessions()), TouchID: touchIDAvailable(), Setup: a.needsSetup()}
+	for _, r := range a.oauth.Pending() {
+		m.Pending = append(m.Pending, tray.Item{ID: r.ID, Title: fmt.Sprintf("Connect Claude (%s)", r.Code)})
+	}
+	for _, r := range a.gate.Pending() {
+		reason := []rune(r.Reason)
+		if len(reason) == 0 {
+			reason = []rune("no reason given")
+		}
+		if len(reason) > 40 {
+			reason = append(reason[:39], '…')
+		}
+		m.Pending = append(m.Pending, tray.Item{ID: r.ID, Title: fmt.Sprintf("Session %s: %s", r.Code, string(reason))})
+	}
 	switch st.Phase {
 	case netx.PhaseReady:
 		m.Headline = "Ready"

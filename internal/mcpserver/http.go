@@ -43,30 +43,35 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if creds.KeyRequired {
-		if ok, retry := s.keyLockout.Check("ip:" + ipKey); !ok {
-			tooMany(w, retry)
+	switch creds.Mode {
+	case ModeURL:
+		// The secret path is the only connector credential.
+	case ModeOAuth:
+		if !s.checkLockout(w, ipKey) {
 			return
 		}
-		if ok, retry := s.keyLockout.Check("global"); !ok {
-			tooMany(w, retry)
+		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || strings.TrimSpace(tok) == "" {
+			// Not a failure: this is how Claude discovers that it must sign in.
+			w.Header().Set("WWW-Authenticate", s.opts.OAuth.Challenge(false))
+			http.Error(w, "Session Gate: sign-in required.", http.StatusUnauthorized)
+			return
+		}
+		if _, err := s.opts.OAuth.Verify(strings.TrimSpace(tok)); err != nil {
+			s.authFailed(ipKey, "MCP request with an invalid or expired OAuth access token")
+			w.Header().Set("WWW-Authenticate", s.opts.OAuth.Challenge(true))
+			http.Error(w, "Session Gate: the access token is invalid or expired.", http.StatusUnauthorized)
+			return
+		}
+		s.keyLockout.Succeed("ip:" + ipKey)
+	default: // ModeKey
+		if !s.checkLockout(w, ipKey) {
 			return
 		}
 		if !keyMatches(r, creds.Key) {
-			locked := s.keyLockout.Fail("ip:" + ipKey)
-			locked = s.keyLockout.Fail("global") || locked
-			s.opts.Audit.Record(audit.Entry{
-				Event: audit.EventAuthFailed, Outcome: audit.OutcomeDenied, Source: ipKey,
-				Summary: "MCP request with a missing or wrong connector key",
-			})
-			if locked {
-				s.opts.Audit.Record(audit.Entry{
-					Event: audit.EventLockout, Outcome: audit.OutcomeDenied, Source: ipKey,
-					Summary: "Too many wrong connector keys; MCP access temporarily locked",
-				})
-			}
-			// 403 rather than 401: a 401 makes Claude.ai start an OAuth
-			// discovery flow, which would only confuse the user.
+			s.authFailed(ipKey, "MCP request with a missing or wrong connector key")
+			// 403 rather than 401: in key mode a 401 would make Claude.ai
+			// start an OAuth sign-in that can't succeed.
 			http.Error(w, "Session Gate: missing or wrong connector key. Check the connector's request header against the key shown in Session Gate's setup page.", http.StatusForbidden)
 			return
 		}
@@ -77,6 +82,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Header.Del(sourceHeader)
 	r.Header.Set(sourceHeader, ipKey)
 	s.mcpHandler.ServeHTTP(w, r)
+}
+
+// checkLockout rejects requests from a source (or everyone) locked out after
+// too many authentication failures.
+func (s *Server) checkLockout(w http.ResponseWriter, ipKey string) bool {
+	for _, k := range []string{"ip:" + ipKey, "global"} {
+		if ok, retry := s.keyLockout.Check(k); !ok {
+			tooMany(w, retry)
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) authFailed(ipKey, summary string) {
+	locked := s.keyLockout.Fail("ip:" + ipKey)
+	locked = s.keyLockout.Fail("global") || locked
+	s.opts.Audit.Record(audit.Entry{Event: audit.EventAuthFailed, Outcome: audit.OutcomeDenied, Source: ipKey, Summary: summary})
+	if locked {
+		s.opts.Audit.Record(audit.Entry{Event: audit.EventLockout, Outcome: audit.OutcomeDenied, Source: ipKey,
+			Summary: "Too many failed connector authentications; MCP access temporarily locked"})
+	}
 }
 
 func pathOK(p, secret string) bool {

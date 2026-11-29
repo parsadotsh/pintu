@@ -38,6 +38,7 @@ func TestLoadRejectsTyposAndBadValues(t *testing.T) {
 		"timeout > 240": `{"commands": {"default_timeout": "60s", "max_timeout": "5m"}}`,
 		"inline > 100k": `{"commands": {"inline_head_bytes": 60000, "inline_tail_bytes": 60000}}`,
 		"retention 0":   `{"commands": {"output_retention": "0s"}}`,
+		"access ttl 0":  `{"oauth": {"access_token_ttl": "0s"}}`,
 		"idle > max":    `{"idle_timeout": "13h"}`,
 	} {
 		p := filepath.Join(t.TempDir(), "config.json")

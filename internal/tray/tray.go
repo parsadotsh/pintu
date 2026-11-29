@@ -1,16 +1,20 @@
 // Package tray shows Session Gate in the menu bar (macOS) / system tray.
 package tray
 
-import "github.com/parsadotsh/session-gate/internal/gate"
-
 // Model is what the tray displays.
 type Model struct {
 	Headline string // e.g. "Ready", "Sign in to Tailscale"
 	LoginURL string // set when Tailscale needs a sign-in
 	Setup    bool   // setup is incomplete
-	Pending  []gate.Request
+	Pending  []Item // session and connection requests waiting for approval
 	Sessions int
 	TouchID  bool // local approval possible
+}
+
+// Item is a request waiting for approval.
+type Item struct {
+	ID    string // session request (req_…) or connection request (auth_…)
+	Title string // e.g. "Session K7Q-4MZ: deploy the site"
 }
 
 // Actions are invoked from the tray. They are called on the tray's own
@@ -24,6 +28,5 @@ type Actions struct {
 	Quit      func()
 }
 
-// maxPendingSlots is how many pending requests the menu shows (the gate
-// allows 3).
-const maxPendingSlots = 3
+// maxPendingSlots is how many pending requests the menu shows.
+const maxPendingSlots = 5

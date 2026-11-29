@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -75,7 +76,7 @@ func newEnv(t *testing.T, mutate func(*Options)) *env {
 		TOTP:   ft,
 		Logger: logger,
 		Credentials: func() Credentials {
-			return Credentials{PathSecret: testSecret, Key: testKey, KeyRequired: true}
+			return Credentials{PathSecret: testSecret, Key: testKey, Mode: ModeKey}
 		},
 		Version: "test",
 	}
@@ -215,7 +216,7 @@ func TestConnectorKey(t *testing.T) {
 
 func TestConnectorKeyOptional(t *testing.T) {
 	e := newEnv(t, func(o *Options) {
-		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Key: testKey} }
+		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Key: testKey, Mode: ModeURL} }
 	})
 	cs := e.client(nil)
 	if out, isErr := call(t, cs, "start_session", nil); isErr {
@@ -643,5 +644,75 @@ func TestLargeOutputIsSavedAndReadable(t *testing.T) {
 	out, _ = call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "grep -c . " + m[1]})
 	if !strings.Contains(out, "30000\n") {
 		t.Fatalf("grep on saved output: %q", out)
+	}
+}
+
+type fakeOAuth struct{ good string }
+
+func (f fakeOAuth) Verify(tok string) (string, error) {
+	if tok == f.good {
+		return "Claude", nil
+	}
+	return "", errors.New("invalid")
+}
+
+func (f fakeOAuth) Challenge(invalid bool) string {
+	if invalid {
+		return `Bearer resource_metadata="https://x/.well-known/oauth-protected-resource/mcp/s", error="invalid_token"`
+	}
+	return `Bearer resource_metadata="https://x/.well-known/oauth-protected-resource/mcp/s"`
+}
+
+func TestOAuthMode(t *testing.T) {
+	e := newEnv(t, func(o *Options) {
+		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Key: testKey, Mode: ModeOAuth} }
+		o.OAuth = fakeOAuth{good: "sga_good"}
+	})
+	url := e.http.URL + PathPrefix + testSecret
+	check := func(name string, h map[string]string, wantCode int, wantHeader string) {
+		t.Helper()
+		req, _ := http.NewRequest("POST", url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != wantCode || !strings.Contains(resp.Header.Get("WWW-Authenticate"), wantHeader) {
+			t.Errorf("%s: %d %q", name, resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+		}
+	}
+	check("no token", nil, 401, `resource_metadata="https://x/.well-known/oauth-protected-resource/mcp/s"`)
+	check("static key is not enough", map[string]string{"Authorization": "Bearer " + testKey}, 401, `error="invalid_token"`)
+	check("good token", map[string]string{"Authorization": "Bearer sga_good"}, 200, "")
+	// Wrong path stays 404, not a sign-in prompt.
+	if code := get(t, e.http.URL+PathPrefix+"wrong", nil); code != 404 {
+		t.Fatalf("wrong path: %d", code)
+	}
+
+	// Discovery (no token) doesn't count as a failure; bad tokens do.
+	for i := 0; i < 15; i++ {
+		check("discovery", nil, 401, "resource_metadata")
+	}
+	check("still fine", map[string]string{"Authorization": "Bearer sga_good"}, 200, "")
+	// 9 more failures (the static key above was the first) reach the limit of 10.
+	for i := 0; i < 9; i++ {
+		check("bad", map[string]string{"Authorization": "Bearer sga_bad"}, 401, "invalid_token")
+	}
+	check("locked out", map[string]string{"Authorization": "Bearer sga_good"}, 429, "")
+
+	// A session still needs approval.
+	e2 := newEnv(t, func(o *Options) {
+		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Mode: ModeOAuth} }
+		o.OAuth = fakeOAuth{good: "sga_good"}
+	})
+	cs := e2.client(map[string]string{"Authorization": "Bearer sga_good"})
+	out, _ := call(t, cs, "start_session", nil)
+	if !strings.Contains(out, "Approval requested") || len(e2.gate.Pending()) != 1 {
+		t.Fatalf("OAuth must not skip session approval: %q", out)
 	}
 }

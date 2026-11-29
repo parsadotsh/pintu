@@ -114,11 +114,25 @@ function render() {
   $("claude-wait").hidden = !!c.url;
   $("claude-ready").hidden = !c.url;
   $("mcp-url").textContent = c.url || "";
-  $("key-step").hidden = !c.key_required;
-  $("no-headers").checked = !c.key_required;
-  $("no-headers-note").hidden = c.key_required;
-  $("claude-msg").className = "msg ok";
-  if (c.last_seen && !$("claude-msg").dataset.sticky) $("claude-msg").textContent = "Claude last connected " + ago(c.last_seen) + ".";
+  for (const r of document.querySelectorAll('input[name="mode"]')) r.checked = r.value === c.mode;
+  for (const m of ["oauth", "key", "url"]) {
+    for (const el of document.querySelectorAll(".mode-" + m)) el.hidden = c.mode !== m;
+  }
+  const conns = s.connections || [];
+  $("connections").replaceChildren(...(conns.length ? conns.map((g) => h("div", { class: "item" },
+    h("div", { class: "top" },
+      h("span", { class: "title" }, g.client),
+      h("button", { class: "danger-ghost small", onclick: async () => {
+        if (!confirm(`Disconnect ${g.client}? Claude will have to sign in again.`)) return;
+        try { await api("connections/" + encodeURIComponent(g.id) + "/revoke", {}); } catch (e) { say("claude-msg", e.message, "err"); }
+        refresh();
+      } }, "Disconnect")),
+    h("div", { class: "meta" }, `Approved with ${via[g.approved_via] || g.approved_via} ${ago(g.created_at)} · last used ${ago(g.last_used_at)} · expires ${until(g.expires_at)} if unused`))) :
+    [h("div", { class: "empty" }, "Nothing connected yet.")]));
+  if (c.last_seen && !$("claude-msg").dataset.sticky) {
+    $("claude-msg").className = "msg ok";
+    $("claude-msg").textContent = "Claude last connected " + ago(c.last_seen) + ".";
+  }
   markStep("step-claude", !!c.url && !!c.last_seen);
 
   // 4. More methods
@@ -155,7 +169,11 @@ function fmtDur(go) {
 
 function renderSessions() {
   const s = state;
-  const pend = s.pending || [];
+  const pend = [
+    ...(s.connect_requests || []).map((r) => ({ id: r.id, code: r.code, created_at: r.created_at, expires_at: r.expires_at, origin: r.origin,
+      title: "Connect Claude: " + r.code, reason: (r.client_name || "Claude") + " wants to connect. Each session will still need your approval." })),
+    ...(s.pending || []).map((r) => ({ ...r, title: "Session: " + r.code })),
+  ];
   $("pending-list").replaceChildren(...pend.map((r) => {
     const msg = h("p", { class: "msg" });
     const approve = h("button", { class: "secondary small", disabled: !(s.touch_id || {}).available, onclick: async () => {
@@ -163,7 +181,8 @@ function renderSessions() {
       msg.textContent = "Confirm with Touch ID…"; msg.className = "msg";
       try {
         await api("requests/" + r.id + "/approve", {});
-        msg.textContent = `Approved. Tell Claude you approved ${r.code}.`; msg.className = "msg ok";
+        msg.textContent = r.id.startsWith("auth_") ? "Approved. Claude is now connected." : `Approved. Tell Claude you approved ${r.code}.`;
+        msg.className = "msg ok";
       } catch (e) { msg.textContent = e.message; msg.className = "msg err"; approve.disabled = deny.disabled = false; }
       setTimeout(refresh, 1200);
     } }, "Approve with Touch ID");
@@ -172,7 +191,7 @@ function renderSessions() {
       refresh();
     } }, "Deny");
     return h("div", { class: "item" },
-      h("div", { class: "top" }, h("span", { class: "title mono" }, "Waiting: " + r.code), h("span", { class: "meta" }, ago(r.created_at))),
+      h("div", { class: "top" }, h("span", { class: "title mono" }, r.title), h("span", { class: "meta" }, ago(r.created_at))),
       h("div", { class: "body" }, r.reason || "No reason given"),
       h("div", { class: "meta" }, "From " + (r.origin || "unknown") + " · expires " + until(r.expires_at)),
       h("div", { class: "actions" }, approve, deny), msg);
@@ -250,14 +269,19 @@ $("key-reveal").onclick = async () => {
   } catch (e) { say("claude-msg", e.message, "err"); }
 };
 
-$("no-headers").onchange = async (ev) => {
-  const required = !ev.target.checked;
-  try {
-    await api("connector/key-required", { required });
-    say("claude-msg", required ? "Claude must send the key header again." : "Claude can now connect with the URL alone.", "ok");
-  } catch (e) { say("claude-msg", e.message, "err"); }
-  refresh();
-};
+for (const radio of document.querySelectorAll('input[name="mode"]')) {
+  radio.addEventListener("change", async (ev) => {
+    const mode = ev.target.value;
+    const msg = {
+      oauth: "Claude now signs in with your approval. If the connector was already added, remove it in Claude and add it again.",
+      key: "Claude must now send the key header.",
+      url: "Claude can now connect with the URL alone.",
+    }[mode];
+    try { await api("connector/mode", { mode }); say("claude-msg", msg, "ok"); }
+    catch (e) { say("claude-msg", e.message, "err"); }
+    refresh();
+  });
+}
 
 $("rotate").onclick = async () => {
   if (!confirm("Replace the connector URL and key? Every active session ends, and you'll need to add the connector to Claude again.")) return;
@@ -311,7 +335,7 @@ $("revoke-all").onclick = async () => {
 const eventLabels = {
   tool_call: "Tool call", session_requested: "Requested", session_approved: "Approved",
   session_denied: "Denied", session_started: "Session started", session_ended: "Session ended",
-  auth_failed: "Auth failure", lockout: "Lockout", setup: "Setup",
+  auth_failed: "Auth failure", lockout: "Lockout", setup: "Setup", connection: "Connection",
 };
 
 async function loadAudit(reset) {
