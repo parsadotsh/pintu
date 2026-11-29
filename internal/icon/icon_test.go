@@ -11,12 +11,17 @@ func TestIcons(t *testing.T) {
 	if err != nil || img.Bounds().Dx() != 180 {
 		t.Fatalf("app icon: %v", err)
 	}
-	// Corner is background, centre of the keyhole circle is foreground.
-	if r, _, _, _ := img.At(2, 2).RGBA(); r>>8 != uint32(Background.R) {
-		t.Fatalf("corner pixel %v", img.At(2, 2))
+	// The top corner is the tile's top colour; the seed's round bottom is
+	// the seed colour.
+	if r, _, _, _ := img.At(2, 1).RGBA(); r>>8 != uint32(TileTop.R) {
+		t.Fatalf("corner pixel %v", img.At(2, 1))
 	}
-	if r, _, _, _ := img.At(90, 77).RGBA(); r>>8 != uint32(Foreground.R) {
-		t.Fatalf("centre pixel %v", img.At(90, 77))
+	if r, g, _, _ := img.At(90, 104).RGBA(); r>>8 != uint32(Foreground.R) || g>>8 != uint32(Foreground.G) {
+		t.Fatalf("seed pixel %v", img.At(90, 104))
+	}
+	// Outside the seed, beside its tip, is still tile.
+	if r, _, _, _ := img.At(60, 45).RGBA(); r>>8 == uint32(Foreground.R) {
+		t.Fatalf("pixel beside the tip is seed-coloured: %v", img.At(60, 45))
 	}
 	tray, err := png.Decode(bytes.NewReader(TrayPNG(44)))
 	if err != nil {

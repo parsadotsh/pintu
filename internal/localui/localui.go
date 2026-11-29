@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -106,9 +107,9 @@ type Deps struct {
 type Desktop struct {
 	OpenURL   func(url string) error // in the default browser
 	Copy      func(text string) error
-	ShowMain  func()           // the main window (from the tray panel)
-	HidePanel func()           // the tray panel
-	PanelSize func(height int) // fit the tray panel to its content
+	ShowMain  func(view string) // the main window (from the tray panel), optionally on a view
+	HidePanel func()            // the tray panel
+	PanelSize func(height int)  // fit the tray panel to its content
 	Quit      func()
 	// Autostart: whether Sesame opens at login.
 	Autostart    func() (bool, error)
@@ -307,6 +308,20 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case route == "state" && r.Method == http.MethodGet:
 		s.apiState(w)
+	case route == "history" && r.Method == http.MethodGet:
+		list, err := s.history(time.Now().Add(-24 * time.Hour))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"sessions": list})
+	case route == "audit" && r.Method == http.MethodGet && r.URL.Query().Get("session") != "":
+		items, err := s.sessionActivity(r.URL.Query().Get("session"))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"items": items})
 	case route == "audit" && r.Method == http.MethodGet:
 		before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 		items, err := s.d.Audit.Page(before, 50)
@@ -339,7 +354,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page", Summary: "Passkey removed"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: "Passkey removed"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "totp/begin" && post:
@@ -359,7 +374,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, capitalize(err.Error())+".")
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page", Summary: "Authenticator app set up"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: "Authenticator app set up"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "totp/remove" && post:
@@ -370,7 +385,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page", Summary: "Authenticator app removed"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: "Authenticator app removed"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "connector/key" && post:
@@ -396,7 +411,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page",
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame",
 			Summary: "Connector authentication: " + label})
 		writeJSON(w, map[string]bool{"ok": true})
 
@@ -406,8 +421,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "That connection has already ended.")
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: "setup page",
-			Summary: "Claude disconnected from the setup page"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: "Sesame",
+			Summary: "Claude disconnected in Sesame"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "connector/rotate" && post:
@@ -420,7 +435,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		n := s.d.Gate.RevokeAll()
 		c := s.d.OAuth.RevokeAll()
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page",
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame",
 			Summary: fmt.Sprintf("Connector URL and key replaced; %d session(s) ended, %d connection(s) revoked", n, c)})
 		s.changed()
 		writeJSON(w, map[string]bool{"ok": true})
@@ -444,8 +459,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 
 	case route == "sessions/revoke-all" && post:
 		n := s.d.Gate.RevokeAll()
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "setup page",
-			Summary: fmt.Sprintf("All sessions revoked from the setup page (%d ended)", n)})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "Sesame",
+			Summary: fmt.Sprintf("All sessions ended in Sesame (%d)", n)})
 		s.changed()
 		writeJSON(w, map[string]int{"revoked": n})
 
@@ -455,8 +470,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "That session has already ended.")
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: "setup page",
-			Summary: "Session revoked from the setup page"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: "Sesame",
+			Summary: "Session ended in Sesame"})
 		s.changed()
 		writeJSON(w, map[string]bool{"ok": true})
 
@@ -495,7 +510,12 @@ func (s *Server) apiDesktop(w http.ResponseWriter, r *http.Request, action strin
 	case "copy":
 		err = d.Copy(body.Text)
 	case "show":
-		d.ShowMain()
+		// A view to open on: "settings", "dashboard", "sess:<id>", "req:<id>".
+		if body.Text != "" && !viewName.MatchString(body.Text) {
+			writeError(w, http.StatusBadRequest, "Unknown view.")
+			return
+		}
+		d.ShowMain(body.Text)
 	case "hide-panel":
 		d.HidePanel()
 	case "panel-size":
@@ -581,6 +601,7 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"totp":             map[string]any{"enrolled": s.d.TOTP.Enrolled(), "enrolled_at": s.d.TOTP.EnrolledAt()},
 		"touch_id":         map[string]any{"available": touch, "detail": detail},
 		"pending":          s.d.Gate.Pending(),
+		"activity_seq":     s.activitySeq(),
 		"sessions":         s.d.Gate.Sessions(),
 		"limits": map[string]int64{
 			"idle_seconds": int64(s.d.Sessions.Idle.Seconds()), "max_seconds": int64(s.d.Sessions.Max.Seconds()),
@@ -589,6 +610,18 @@ func (s *Server) apiState(w http.ResponseWriter) {
 }
 
 // ---- helpers ----
+
+var viewName = regexp.MustCompile(`^(settings|dashboard|(sess|req):[A-Za-z0-9_-]{1,64})$`)
+
+// activitySeq is the newest activity entry's number, so the page knows
+// when to reload activity and history.
+func (s *Server) activitySeq() int64 {
+	items, err := s.d.Audit.Page(0, 1)
+	if err != nil || len(items) == 0 {
+		return 0
+	}
+	return items[0].Seq
+}
 
 func nonZero(t time.Time) any {
 	if t.IsZero() {

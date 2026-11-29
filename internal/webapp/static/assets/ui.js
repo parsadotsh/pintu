@@ -20,23 +20,106 @@ export function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-// Icons: 16×16, stroked with currentColor.
-const paths = {
-  check: "M3.5 8.5l3 3 6-7",
-  copy: "M5.5 5.5V3.75c0-.69.56-1.25 1.25-1.25h5.5c.69 0 1.25.56 1.25 1.25v5.5c0 .69-.56 1.25-1.25 1.25H10.5M3.75 5.5h5.5c.69 0 1.25.56 1.25 1.25v5.5c0 .69-.56 1.25-1.25 1.25h-5.5c-.69 0-1.25-.56-1.25-1.25v-5.5c0-.69.56-1.25 1.25-1.25z",
-  external: "M6.5 3.5h-3v9h9v-3M9 3.5h3.5V7M12.5 3.5L7 9",
-  info: "M8 14.5a6.5 6.5 0 100-13 6.5 6.5 0 000 13zM8 7.25V11M8 4.75v.5",
-  alert: "M8 1.75l6.5 11.5h-13L8 1.75zM8 6.5v3M8 11.5v.5",
-  phone: "M5 1.75h6c.55 0 1 .45 1 1v10.5c0 .55-.45 1-1 1H5c-.55 0-1-.45-1-1V2.75c0-.55.45-1 1-1zM7 12.25h2",
-  key: "M10 9.5a3.5 3.5 0 10-3.3-2.35L2 11.85V14h2.25v-1.25H5.5V11.5h1.25l1-1A3.5 3.5 0 0010 9.5zM10.5 5.5h.01",
-  touch: "M5 13.5c-.8-1.2-1.25-2.6-1.25-4.25a4.25 4.25 0 018.5 0M8 9.25c0 1.9.5 3.4 1.3 4.5M6 9.25a2 2 0 014 0c0 1.2.25 2.2.6 3M3.5 4.5A5.75 5.75 0 0113.75 7",
-  arrow: "M3.5 8h9M9 4.5L12.5 8 9 11.5",
-  x: "M4 4l8 8M12 4l-8 8",
+// Icons: Lucide's 24px stroke shapes (ISC licence, see LICENSE-lucide.txt).
+// Static strings, parsed once and cloned; sized and weighted by CSS.
+const shapes = {
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  fingerprint: '<path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+  fileText: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  filePen: '<path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M13.378 15.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/>',
+  phone: '<rect width="14" height="20" x="5" y="2" rx="2.5"/><path d="M11 18h2"/>',
+  key: '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  chevronRight: '<path d="m9 18 6-6-6-6"/>',
+  chevronDown: '<path d="m6 9 6 6 6-6"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  laptop: '<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>',
+  sliders: '<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>',
+  power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  arrowRight: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  arrowLeft: '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
+  qr: '<rect width="5" height="5" x="3" y="3" rx="1"/><rect width="5" height="5" x="16" y="3" rx="1"/><rect width="5" height="5" x="3" y="16" rx="1"/><path d="M21 16h-3a2 2 0 0 0-2 2v3"/><path d="M21 21v.01"/><path d="M12 7v3a2 2 0 0 1-2 2H7"/><path d="M3 12h.01"/><path d="M12 3h.01"/><path d="M12 16v.01"/><path d="M16 12h1"/><path d="M21 12v.01"/><path d="M12 21v-1"/>',
+  list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
+  bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  circleCheck: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  stop: '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6" rx="1"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  timer: '<path d="M10 2h4"/><path d="m12 14 3-3"/><circle cx="12" cy="14" r="8"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  play: '<circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/>',
+  logOut: '<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>',
 };
+const aliases = { touch: "fingerprint", arrow: "arrowRight" };
+const parsed = {};
 export function icon(name) {
-  return h("svg", { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1.5",
-    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, h("path", { d: paths[name] }));
+  name = aliases[name] || name;
+  if (!parsed[name]) {
+    const doc = new DOMParser().parseFromString(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shapes[name] || ""}</svg>`,
+      "image/svg+xml");
+    parsed[name] = doc.documentElement;
+  }
+  const el = document.importNode(parsed[name], true);
+  el.setAttribute("class", "ic ic-" + name);
+  return el;
 }
+
+// The Sesame mark: a graphite tile with a gold seed.
+let markN = 0;
+export function mark() {
+  const id = "sesame-mark-" + (++markN);
+  const doc = new DOMParser().parseFromString(
+    `<svg xmlns="http://www.w3.org/2000/svg" class="mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B3B41"/><stop offset="1" stop-color="#17171A"/></linearGradient></defs><rect x=".5" y=".5" width="23" height="23" rx="6.2" fill="url(#${id})" stroke="rgba(255,255,255,.08)"/><path d="M12 5.4C14.9 8 16.1 11.5 16.1 13.9a4.1 4.1 0 0 1-8.2 0C7.9 11.5 9.1 8 12 5.4z" fill="#E4B65A"/></svg>`,
+    "image/svg+xml");
+  return document.importNode(doc.documentElement, true);
+}
+
+// A verification code as keycaps: "K7Q-4MZ" → K 7 Q – 4 M Z.
+export function keys(code, size = "") {
+  const caps = (s) => [...s].map((c) => h("span", { class: "key" }, c));
+  const [a, b] = String(code || "").split("-");
+  return h("div", { class: "keys" + (size ? " " + size : ""), role: "img", "aria-label": "Verification code " + code },
+    caps(a || ""), b !== undefined ? [h("span", { class: "gap" }), caps(b)] : null);
+}
+
+// An idle-time ring: how much of the idle window is left (0..1).
+export function ring(fraction, { size = 18, stroke = 2.2, label = "" } = {}) {
+  const c = size / 2, r = (size - stroke) / 2, len = 2 * Math.PI * r;
+  const f = Math.max(0, Math.min(1, fraction));
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+  svg.setAttribute("width", size); svg.setAttribute("height", size);
+  const track = document.createElementNS(svgNS, "circle");
+  const arc = document.createElementNS(svgNS, "circle");
+  for (const el of [track, arc]) {
+    el.setAttribute("cx", c); el.setAttribute("cy", c); el.setAttribute("r", r);
+    el.setAttribute("fill", "none"); el.setAttribute("stroke-width", stroke);
+  }
+  track.setAttribute("stroke", "var(--ring-track)");
+  arc.setAttribute("stroke", "currentColor");
+  arc.setAttribute("stroke-linecap", "round");
+  arc.setAttribute("stroke-dasharray", `${(len * f).toFixed(2)} ${len.toFixed(2)}`);
+  arc.setAttribute("transform", `rotate(-90 ${c} ${c})`);
+  svg.append(track, arc);
+  const el = h("span", { class: "ring" + (f <= 1 / 6 ? " warn" : ""), "aria-hidden": "true" }, svg, label ? h("i", {}, label) : null);
+  el.style.width = el.style.height = size + "px";
+  return el;
+}
+
 export const spinner = () => h("span", { class: "spin", "aria-hidden": "true" });
 
 // Durations, the way people say them: "less than a minute", "14 minutes",
@@ -48,6 +131,15 @@ export function duration(seconds) {
   if (m < 120 && m % 60 !== 0) return plural(m, "minute");
   if (m < 2880) return plural(Math.round(m / 60), "hour");
   return plural(Math.round(m / 1440), "day");
+}
+// Short durations for tight spots: "< 1 min", "14 min", "2 hours", "3 days".
+export function short(seconds) {
+  if (seconds < 59.5) return "< 1 min";
+  const m = Math.round(seconds / 60);
+  if (m < 60) return m + " min";
+  const hrs = Math.round(m / 60);
+  if (m < 2880) return hrs === 1 ? "1 hour" : hrs + " hours";
+  return Math.round(m / 1440) + " days";
 }
 const secondsFrom = (iso) => (Date.now() - new Date(iso).getTime()) / 1000;
 export function ago(iso) {
@@ -110,6 +202,7 @@ export function copyButton(getText, label = "Copy") {
   const show = (copied) => {
     idle.setAttribute("aria-hidden", copied ? "true" : "false");
     done.setAttribute("aria-hidden", copied ? "false" : "true");
+    btn.classList.toggle("copied", copied);
   };
   btn.addEventListener("click", async () => {
     try {
@@ -141,7 +234,7 @@ export async function busy(btn, f, label) {
 export function patch(el, key, build) {
   if (el._key === key) return;
   el._key = key;
-  el.replaceChildren(...[].concat(build()).filter(Boolean));
+  el.replaceChildren(...[].concat(build()).flat(Infinity).filter((c) => c != null && c !== false));
 }
 
 export const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -200,6 +293,9 @@ export function activityRows(items, state = { lastDay: "" }) {
 }
 
 export const via = { passkey: "a passkey", totp: "an authenticator code", local: "Touch ID" };
+// Short method names, as in "Approved with passkey" or "Touch ID · 60 min left".
+export const viaShort = { passkey: "passkey", totp: "authenticator code", local: "Touch ID" };
+export const viaTitle = { passkey: "Passkey", totp: "Authenticator", local: "Touch ID" };
 
 // ask shows a confirmation dialog and resolves to true if confirmed.
 export function ask({ title, body, ok = "OK", cancel = "Cancel", danger = false }) {
@@ -236,11 +332,11 @@ export function toast(text, tone = "") {
 export function words(os) {
   switch (os) {
     case "darwin":
-      return { computer: "this Mac", Computer: "This Mac", tray: "menu bar", local: "Touch ID", keychain: "keychain items" };
+      return { computer: "this Mac", Computer: "This Mac", my: "my Mac", tray: "menu bar", local: "Touch ID", keychain: "keychain items", settingsKey: "⌘," };
     case "windows":
-      return { computer: "this PC", Computer: "This PC", tray: "system tray", local: "Windows Hello", keychain: "saved credentials" };
+      return { computer: "this PC", Computer: "This PC", my: "my PC", tray: "system tray", local: "Windows Hello", keychain: "saved credentials", settingsKey: "Ctrl+," };
     default:
-      return { computer: "this computer", Computer: "This computer", tray: "system tray", local: "", keychain: "saved credentials" };
+      return { computer: "this computer", Computer: "This computer", my: "my computer", tray: "system tray", local: "", keychain: "saved credentials", settingsKey: "Ctrl+," };
   }
 }
 

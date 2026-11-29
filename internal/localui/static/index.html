@@ -10,70 +10,15 @@
 <link rel="stylesheet" href="/setup.css">
 <script type="module" src="/setup.js"></script>
 </head>
-<body>
-<header class="top">
-  <span class="wordmark"><svg class="mark" viewBox="0 0 26 26" aria-hidden="true"><rect class="bg" width="26" height="26" rx="7"/><circle class="fg" cx="13" cy="10.66" r="3.98"/><path class="fg" d="M11.48 11.83h3.04l1.41 7.72h-5.86z"/></svg>Sesame</span>
-  <nav class="tabs" id="tabs" hidden>
-    <button type="button" class="tab" data-view="dashboard" id="tab-dashboard">Dashboard<span class="count" id="tab-count" hidden></span></button>
-    <button type="button" class="tab" data-view="settings" id="tab-settings">Settings</button>
-  </nav>
-  <span class="status" id="status"><span class="dot" id="status-dot"></span><span id="status-text">Starting…</span></span>
-</header>
-
-<div class="page">
-  <div class="callout err" id="offline" hidden></div>
-
-  <!-- ===== first run ===== -->
-  <section id="view-setup" hidden>
-    <div class="intro">
-      <h1>Set up Sesame</h1>
-      <p class="muted lead">Let Claude use this computer, but only in sessions you approve.</p>
-    </div>
-    <ol class="setup" id="setup-steps">
-      <li class="step" id="step-online"><div class="step-head"><span class="marker">1</span><div class="step-title"><h2>Go online</h2><p class="summary" id="online-summary"></p></div></div><div class="step-body" id="online-body"></div></li>
-      <li class="step" id="step-claude"><div class="step-head"><span class="marker">2</span><div class="step-title"><h2>Connect Claude</h2><p class="summary" id="claude-summary"></p></div></div><div class="step-body" id="claude-body"></div></li>
-      <li class="step" id="step-passkey"><div class="step-head"><span class="marker">3</span><div class="step-title"><h2 id="passkey-title">Add a passkey</h2><p class="summary" id="passkey-summary"></p></div></div><div class="step-body" id="passkey-body"></div></li>
-    </ol>
-    <section class="panel ready" id="setup-done" hidden></section>
+<body class="app">
+<div class="win">
+  <aside class="sidebar" id="side"><div class="side-top"></div></aside>
+  <section class="main">
+    <header class="tbar" id="tbar"></header>
+    <div class="pane" id="pane"><div class="waiting"><span class="spin" aria-hidden="true"></span>Starting…</div></div>
+    <footer class="bbar" id="bbar" hidden></footer>
   </section>
-
-  <!-- ===== dashboard ===== -->
-  <section id="view-dashboard" hidden>
-    <div id="try"></div>
-    <div id="dash-pending"></div>
-    <div class="section-title"><h2>Active sessions</h2><button class="btn quiet small danger" id="revoke-all" type="button" hidden>End all</button></div>
-    <div class="panel"><div class="list" id="session-list"></div></div>
-    <div class="section-title"><h2>Activity</h2></div>
-    <div class="panel"><div class="list log" id="audit-list"></div>
-      <div class="actions" id="audit-more-wrap" hidden><button class="btn small" id="audit-more" type="button">Show older</button></div>
-    </div>
-  </section>
-
-  <!-- ===== settings ===== -->
-  <section id="view-settings" hidden>
-    <div id="set-general-wrap" hidden>
-      <div class="section-title"><h2>General</h2></div>
-      <div class="panel" id="set-general"></div>
-    </div>
-    <div class="section-title"><h2>Claude</h2></div>
-    <div class="panel" id="set-claude"></div>
-    <div class="section-title"><h2>Ways to approve</h2></div>
-    <div class="panel" id="set-methods"></div>
-    <div class="section-title"><h2>Network</h2></div>
-    <div class="panel" id="set-network"></div>
-    <div class="section-title"><h2>Erase Sesame</h2></div>
-    <div class="panel" id="set-erase"></div>
-  </section>
-
-  <section class="panel center" id="view-erased" hidden>
-    <div class="seal no" id="erased-seal"></div>
-    <h1 class="mt-16">Sesame was erased</h1>
-    <p class="muted mt-8" id="erased-text"></p>
-    <p class="muted small mt-16">To finish cleaning up in Tailscale, remove the old machine and, if nothing else uses Funnel, the <code>funnel</code> lines in your policy.</p>
-    <div class="actions" id="erased-links"></div>
-  </section>
-
-  <footer class="foot faint small" id="footer"></footer>
 </div>
+<div class="callout err offline" id="offline" role="alert" hidden></div>
 </body>
 </html>

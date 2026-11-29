@@ -195,6 +195,7 @@ func (s *Server) newRequest(reason, src string) *mcp.CallToolResult {
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventSessionRequested, Outcome: audit.OutcomeOK, RequestID: r.ID, Source: src,
 		Summary: fmt.Sprintf("Session requested (%s): %s", r.Code, orDash(r.Reason)),
+		Detail:  map[string]any{"code": r.Code, "reason": r.Reason},
 	})
 	link := ""
 	if ap.Passkeys > 0 && s.opts.RequestURL != nil {
@@ -311,6 +312,7 @@ func (s *Server) sessionStarted(res gate.ClaimResult, src string) *mcp.CallToolR
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventSessionStarted, Outcome: audit.OutcomeOK, RequestID: res.Request.ID, SessionID: sess.ID, Source: src,
 		Summary: fmt.Sprintf("Session %s started (approved %s)", sess.RequestCode, sess.ApprovedVia.Describe()),
+		Detail:  map[string]any{"code": sess.RequestCode, "reason": sess.Reason, "approved_via": string(sess.ApprovedVia)},
 	})
 	return text(`Session started (approved %s).
 

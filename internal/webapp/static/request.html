@@ -5,56 +5,56 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)">
-<title>Approve · Sesame</title>
+<meta name="theme-color" content="#F5F5F4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1E" media="(prefers-color-scheme: dark)">
+<title>Approve session · Sesame</title>
 <link rel="icon" type="image/png" href="/assets/icon-192.png">
 <link rel="apple-touch-icon" href="/assets/icon-180.png">
 <link rel="stylesheet" href="/assets/app.css">
 <script type="module" src="/assets/request.js"></script>
 </head>
-<body class="narrow">
+<body class="web">
 <header class="top">
-  <span class="wordmark"><svg class="mark" viewBox="0 0 26 26" aria-hidden="true"><rect class="bg" width="26" height="26" rx="7"/><circle class="fg" cx="13" cy="10.66" r="3.98"/><path class="fg" d="M11.48 11.83h3.04l1.41 7.72h-5.86z"/></svg>Sesame</span>
+  <span class="wordmark"><svg class="mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><defs><linearGradient id="mk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B3B41"/><stop offset="1" stop-color="#17171A"/></linearGradient></defs><rect x=".5" y=".5" width="23" height="23" rx="6.2" fill="url(#mk)" stroke="rgba(255,255,255,.08)"/><path d="M12 5.4C14.9 8 16.1 11.5 16.1 13.9a4.1 4.1 0 0 1-8.2 0C7.9 11.5 9.1 8 12 5.4z" fill="#E4B65A"/></svg>Sesame</span>
+  <span class="host" id="host" hidden></span>
 </header>
 <main>
-  <section class="panel" id="view-loading" aria-busy="true">
-    <p class="muted center"><span class="spin"></span></p>
-  </section>
+  <section class="loading" id="view-loading" aria-busy="true"><span class="spin"></span>Loading request…</section>
 
-  <section class="panel" id="view-pending" hidden>
-    <p class="eyebrow" id="p-eyebrow">Session request</p>
+  <section id="view-pending" hidden>
+    <p class="eyebrow"><span class="dot gold"></span>Session request</p>
     <h1 class="mt-8">Let Claude use <span id="p-computer">your computer</span>?</h1>
     <p class="quote" id="p-reason"></p>
-    <div class="code-tray mt-20">
-      <div class="label">Verification code</div>
-      <div class="code" id="p-code"></div>
+    <div class="codecard">
+      <p class="lbl">Verification code</p>
+      <div class="well" id="p-code"></div>
+      <p class="code-hint">Make sure Claude shows the same code.</p>
     </div>
-    <p class="faint small center mt-8">Check that Claude shows the same code.</p>
-    <div class="actions stack mt-20" id="p-actions">
-      <button class="btn primary large" id="p-approve" type="button">Approve with passkey</button>
-      <button class="btn quiet" id="p-deny" type="button">Deny</button>
+    <div class="group details">
+      <div class="row"><span class="label">Requested</span><span class="val" id="p-when"></span></div>
+      <div class="row"><span class="label">Expires</span><span class="val" id="p-expires"></span></div>
+    </div>
+    <p class="fine" id="p-fine"></p>
+    <div class="actions stack" id="p-actions">
+      <button class="btn primary large" id="p-approve" type="button"></button>
+      <button class="btn large" id="p-deny" type="button">Deny</button>
     </div>
     <p class="note center" id="p-note" role="status"></p>
-    <p class="center mt-12" id="other-link" hidden><button class="link small" id="show-other" type="button">No passkey on this device?</button></p>
-
-    <div class="ways" id="ways" hidden>
-      <div class="way" id="o-touch">
-        <span class="way-icon" id="o-touch-icon"></span>
-        <div><p><strong>On your Mac</strong></p>
-          <p class="muted small">Click the Sesame icon in the menu bar and choose <strong>Approve with Touch&nbsp;ID</strong>.</p></div>
+    <p class="center mt-12" id="other-link" hidden><button class="link small" id="show-other" type="button">No passkey here? Approve another way</button></p>
+    <div class="group ways" id="ways" hidden>
+      <div class="row way" id="o-touch">
+        <span class="tile" id="o-touch-icon"></span>
+        <span class="label">At your Mac<span class="sub" id="o-touch-text"></span></span>
       </div>
-      <div class="way" id="o-phone">
-        <img id="o-qr" alt="QR code for this request" width="120" height="120">
-        <div><p><strong>On your phone</strong></p>
-          <p class="muted small">Scan with the camera, then approve with Face&nbsp;ID or Touch&nbsp;ID.</p></div>
+      <div class="row way" id="o-phone">
+        <img id="o-qr" alt="QR code for this request" width="104" height="104">
+        <span class="label">On your phone<span class="sub">Scan with the camera, then approve with Face&nbsp;ID or Touch&nbsp;ID.</span></span>
       </div>
-      <div class="waiting center-row"><span class="spin"></span>This page updates by itself.</div>
+      <div class="row"><span class="waiting"><span class="spin"></span>This page updates on its own.</span></div>
     </div>
-    <p class="faint small center mt-16" id="p-expires"></p>
   </section>
 
-  <section class="panel center" id="view-done" hidden>
+  <section class="done" id="view-done" hidden>
     <div class="seal" id="d-seal"></div>
     <h1 id="d-title" class="mt-16"></h1>
     <p class="muted mt-8" id="d-text"></p>

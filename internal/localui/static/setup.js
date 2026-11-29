@@ -1,759 +1,1173 @@
-// Sesame's page on the Mac (loopback only): first-run setup, then the
-// dashboard and settings. Untrusted text is only ever inserted as text.
+// Sesame's window (and, with --headless, its loopback page). First run is a
+// setup assistant with a step rail; after that, a source list (requests,
+// sessions, settings) with the selected item on the right. Untrusted text
+// (reasons, commands, paths, device names) is only ever inserted as text.
 
-import { $, h, icon, spinner, client, say, busy, patch, copyButton, ago, until, clock, duration, activityRows, via, ask, toast, words, setCopier } from "/assets/ui.js";
+import {
+  $, h, icon, spinner, client, say, busy, patch, copyButton, ago, until, clock, duration, short,
+  viaShort, viaTitle, ask, toast, words, setCopier, keys, mark, ring,
+} from "/assets/ui.js";
 
 const api = client("/api/");
 let state = null;
-let W = words("darwin");  // OS-specific nouns, set from the state
-let desktop = null;       // { os, autostart } inside the desktop app
-let view = null;          // "setup" | "dashboard" | "settings"
-let inSetup = null;       // decided on first load; stays until the user leaves setup
-const ui = {              // page-local choices
-  openSteps: new Set(),   // finished steps the user re-opened
-  passkey: "choose",      // choose | mac | qr | skipped
-  enroll: null,           // { link, qr, expires_at }
+let hist = [];            // sessions of the last day, from /api/history
+let W = words("darwin");  // OS-specific nouns
+let desktop = null;       // { os, autostart } in the desktop app
+let mode = null;          // "setup" | "app" | "erased"
+const ui = {
+  step: null,             // setup: a finished step the user went back to
+  sel: "all",             // app: "all" | "req:<id>" | "sess:<id>" | "settings"
+  passkeyHow: "phone",    // setup: "mac" | "phone"
+  enroll: null,           // { link, qr, expires_at, how, where }
   loginClicked: false,
   funnelClicked: false,
-  totp: null,             // { qr, secret } while setting up
+  manual: false,          // "Set it up yourself" open
+  totp: null,             // { qr, secret } while setting up an authenticator
   keyShown: "",
+  advanced: false,
+  filter: "all",
+  query: "",
+  settingsQuery: "",
+  skipped: false,
+  tryDismissed: false,
+  seen: new Set(),        // request ids already shown
+  certSince: 0,
+  retryAt: 0, retryFrom: 0,
 };
-try { if (localStorage.getItem("sesame_skip_passkey") === "1") ui.passkey = "skipped"; } catch { /* ignore */ }
+try {
+  ui.skipped = localStorage.getItem("sesame_skip_passkey") === "1";
+  ui.tryDismissed = localStorage.getItem("sesame_try_dismissed") === "1";
+} catch { /* private mode */ }
+const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 
-// In the desktop app, links open in the default browser.
+// ---------- small pieces ----------
+
 function openLink(url) {
   if (desktop) return api("desktop/open", { url }).catch((e) => toast(e.message, "err"));
   window.open(url, "_blank", "noopener");
 }
+// In the desktop app, links open in the default browser.
 document.addEventListener("click", (e) => {
   const a = e.target.closest && e.target.closest('a[target="_blank"]');
   if (a && desktop) { e.preventDefault(); openLink(a.href); }
 }, true);
-window.sesameShow = (v) => { if (!inSetup) go(v); };
 
 const ext = (href, label, cls = "btn") => h("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, label, icon("external"));
-const waiting = (text) => h("div", { class: "waiting" }, spinner(), text);
-const check = () => icon("check");
+const tile = (name, cls = "") => h("span", { class: "tile" + (cls ? " " + cls : "") }, icon(name));
+const okSt = () => h("span", { class: "st ok" }, icon("check"));
+const needSt = () => h("span", { class: "st need" });
+const waitSt = () => h("span", { class: "st wait" }, spinner());
+const intro = (name, ...text) => h("div", { class: "intro" }, tile(name), h("p", {}, ...text));
+const sec = (title, aside, ...body) => h("section", { class: "sec" }, title ? h("div", { class: "sec-h" }, h("span", {}, title), aside ? h("span", { class: "aside" }, aside) : null) : null, ...body);
+const row = (...kids) => h("div", { class: "row" }, ...kids);
+const label = (t, sub) => h("span", { class: "label" }, t, sub ? h("span", { class: "sub" }, sub) : null);
+const waitingMsg = (text) => h("span", { class: "msg" }, spinner(), h("span", {}, text));
+const msg = (text, ic) => h("span", { class: "msg" }, ic ? icon(ic) : null, h("span", {}, text));
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const host = (s) => (s.network.origin || "").replace(/^https?:\/\//, "");
+const online = (s) => s.network.phase === "ready";
+const connected = (s) => (s.connections || []).length > 0 || !!s.connector.last_seen;
 const policySnippet = `"nodeAttrs": [
   { "target": ["autogroup:member"], "attr": ["funnel"] }
 ]`;
 
-// ---------- status ----------
+// Labels that change with time ("in 10 min", "2 min ago", idle rings) are
+// updated in place every few seconds, so nothing is rebuilt for them.
+const secsUntil = (iso) => (new Date(iso).getTime() - Date.now()) / 1000;
+const LIVE = {
+  ago: (iso) => ago(iso),
+  until: (iso) => until(iso),
+  short: (iso) => short(Math.max(0, secsUntil(iso))),
+  clock: (iso) => clock(iso),
+};
+function live(kind, iso) {
+  return h("span", { "data-live": kind, "data-at": iso }, LIVE[kind](iso));
+}
+function liveRing(iso, total, opts = {}) {
+  const left = Math.max(0, secsUntil(iso));
+  const lab = opts.label ? short(left).replace("< 1 min", "<1m").replace(" min", "m").replace(/ hours?/, "h") : "";
+  const el = ring(left / total, { ...opts, label: lab });
+  el.dataset.ring = iso; el.dataset.total = total; el.dataset.opts = JSON.stringify(opts);
+  return el;
+}
+function tickLive() {
+  for (const el of document.querySelectorAll("[data-live]")) {
+    const t = LIVE[el.dataset.live](el.dataset.at);
+    if (el.textContent !== t) el.textContent = t;
+  }
+  for (const el of document.querySelectorAll("[data-ring]")) {
+    el.replaceWith(liveRing(el.dataset.ring, Number(el.dataset.total), JSON.parse(el.dataset.opts)));
+  }
+}
+setInterval(tickLive, 10000);
 
-function online(s) { return s.network.phase === "ready"; }
-function connected(s) { return (s.connections || []).length > 0 || !!s.connector.last_seen; }
-function host(s) { return (s.network.origin || "").replace(/^https?:\/\//, ""); }
-
-function renderStatus() {
-  const n = state.network;
-  const pending = (state.pending || []).length + (state.connect_requests || []).length;
-  let tone = "warn", text = "Setting up";
-  if (n.phase === "ready") { tone = "ok"; text = n.local ? "Local mode" : "Online"; }
-  else if (n.phase === "error") { tone = "err"; text = "Offline"; }
-  else if (n.phase === "starting" || n.phase === "connecting" || n.phase === "certificate") { text = "Connecting"; }
-  if (!inSetup && pending) { tone = "warn"; text = pending === 1 ? "1 request waiting" : pending + " requests waiting"; }
-  $("status-dot").className = "dot " + tone + (tone === "warn" && pending ? " pulse" : "");
-  $("status-text").textContent = text;
-  $("tab-count").hidden = !pending;
-  $("tab-count").textContent = pending;
-  document.title = pending ? `(${pending}) Sesame` : "Sesame";
+function urlbox(text) {
+  return h("div", { class: "urlbox" }, h("code", {}, text), copyButton(text));
 }
 
-// ---------- first run ----------
-
-function stepState(id, st) {
-  const el = $("step-" + id);
-  el.classList.toggle("active", st === "active");
-  el.classList.toggle("done", st === "done");
-  el.classList.toggle("todo", st === "todo");
-  el.classList.toggle("open", st === "done" && ui.openSteps.has(id));
-  const m = el.querySelector(".marker");
-  if (st === "done") m.replaceChildren(check());
-  else m.textContent = el.dataset.n || "";
+function status(s) {
+  const n = s.network;
+  if (n.phase === "ready") return { tone: "ok", text: n.local ? "Local mode" : "Online" };
+  if (n.phase === "error") return { tone: "err", text: "Offline" };
+  if (mode === "app") return { tone: "gold", text: "Connecting" };
+  return { tone: "gold", text: "Setting up" };
 }
 
-for (const id of ["online", "claude", "passkey"]) {
-  $("step-" + id).querySelector(".step-head").addEventListener("click", () => {
-    if (!$("step-" + id).classList.contains("done")) return;
-    if (ui.openSteps.has(id)) ui.openSteps.delete(id); else ui.openSteps.add(id);
-    renderSetup();
-  });
+function sideFoot(s) {
+  const st = status(s);
+  const name = s.network.machine || "";
+  return h("div", { class: "side-foot" }, h("span", { class: "dot " + st.tone }),
+    h("div", { class: "who" }, h("b", {}, st.text), name ? h("code", {}, name) : h("span", {}, "Sesame " + s.version)));
+}
+
+// ---------- setup: steps ----------
+
+function setupSteps(s) {
+  const touch = s.touch_id.available;
+  const keysList = s.passkeys || [];
+  const conn = (s.connections || [])[0];
+  const list = [
+    { id: "online", title: "Go online", done: online(s), sub: s.network.local ? "Local mode" : "Online · " + (s.network.machine || host(s)) },
+    { id: "claude", title: "Connect Claude", done: connected(s), sub: conn ? "Connected to Claude" : "Connected" },
+    {
+      id: "passkey", title: touch ? "Add a passkey" : "Create a passkey", optional: touch,
+      done: keysList.length > 0 || (touch && ui.skipped),
+      sub: keysList.length ? keysList[keysList.length - 1].device || "Passkey ready" : "Skipped",
+    },
+  ];
+  // Without local approval, the passkey comes first: the connect page
+  // needs a way to approve.
+  if (!touch) [list[1], list[2]] = [list[2], list[1]];
+  return list;
+}
+
+function currentStep(list) {
+  const i = list.findIndex((x) => !x.done);
+  return i < 0 ? list.length : i;
+}
+
+function viewingStep(list) {
+  const cur = currentStep(list);
+  const i = ui.step ? list.findIndex((x) => x.id === ui.step) : -1;
+  return i >= 0 && i < cur ? i : cur;
+}
+
+function goStep(id) { ui.step = id; render(); $("pane").scrollTop = 0; }
+
+function setupSide(s, list) {
+  const cur = currentStep(list), view = viewingStep(list);
+  return [
+    h("div", { class: "side-top" }),
+    h("div", { class: "brand" }, mark(), h("b", {}, "Set up Sesame")),
+    h("p", { class: "brand-lead" }, `Let Claude use ${W.computer} — only in sessions you approve.`),
+    h("nav", { class: "rail", "aria-label": "Setup steps" }, list.map((x, i) => {
+      const st = i < cur ? "done" : i === cur ? "cur" : "next";
+      const can = i <= cur && i !== view;
+      const sub = st === "done" ? x.sub : x.optional ? "Optional" : "";
+      return h("button", {
+        class: `rstep ${st}${i === view ? " on" : ""}`, type: "button", "data-go": can ? "" : null,
+        disabled: !can && i !== view, "aria-current": i === view ? "step" : null,
+        onclick: can ? () => goStep(i === cur ? null : x.id) : null,
+      }, h("span", { class: "num" }, st === "done" ? icon("check") : String(i + 1)),
+      h("span", { class: "t" }, x.title, sub ? h("span", { class: "s" }, sub) : null));
+    })),
+    sideFoot(s),
+  ];
 }
 
 function renderSetup() {
   const s = state;
-  const isOnline = online(s), isConnected = connected(s);
-  const hasPasskey = (s.passkeys || []).length > 0;
-  const touch = s.touch_id.available;
-  const passkeyDone = hasPasskey || (touch && ui.passkey === "skipped");
-  // Without local approval, the passkey comes before Claude: the connect
-  // page needs a way to approve.
-  const order = touch ? ["online", "claude", "passkey"] : ["online", "passkey", "claude"];
-  order.forEach((id, i) => {
-    const el = $("step-" + id);
-    el.dataset.n = String(i + 1);
-    if ($("setup-steps").children[i] !== el) $("setup-steps").append(el);
-  });
+  const list = setupSteps(s);
+  const cur = currentStep(list), view = viewingStep(list);
+  const step = view < list.length ? list[view] : null;
+  const revisit = view < cur;
+  patch($("side"), JSON.stringify(["setup", list, cur, view, status(s), s.network.machine]), () => setupSide(s, list));
 
-  // 1. Online
-  stepState("online", isOnline ? "done" : "active");
-  $("online-summary").textContent = isOnline ? (s.network.local ? "Local mode · " + s.network.origin : host(s)) : "";
-  patch($("online-body"), JSON.stringify([{ ...s.network, detail: s.network.phase === "certificate" ? "" : s.network.detail }, ui.loginClicked, ui.funnelClicked]), () => onlineBody(s));
+  let v;
+  if (!step) v = stepDone(s, list);
+  else if (step.id === "online") v = stepOnline(s);
+  else if (step.id === "claude") v = stepClaude(s);
+  else v = stepPasskey(s, step);
 
-  // Connect Claude (after the passkey when there's no local approval)
-  const claudeReady = isOnline && (touch || passkeyDone);
-  stepState("claude", !claudeReady ? "todo" : isConnected ? "done" : "active");
-  const client = (s.connections || [])[0];
-  $("claude-summary").textContent = isConnected ? "Connected" : "";
-  patch($("claude-body"), JSON.stringify([s.connector, s.connect_requests, claudeReady]), () => claudeReady ? claudeBody(s) : [h("p", { class: "muted" }, "Available once the steps above are done.")]);
-
-  // 3. Passkey (optional with Touch ID)
-  $("passkey-title").textContent = touch ? "Add a passkey" : "Create a passkey";
-  const passkeyReady = touch ? isOnline && isConnected : isOnline;
-  stepState("passkey", !passkeyReady ? "todo" : passkeyDone ? "done" : "active");
-  $("passkey-summary").textContent = hasPasskey ? "Ready · " + s.passkeys[s.passkeys.length - 1].device
-    : ui.passkey === "skipped" ? `Skipped · using ${W.local}` : touch ? "Optional" : "";
-  patch($("passkey-body"), JSON.stringify([ui.passkey, ui.enroll, s.passkeys, touch]), () => passkeyBody(s));
-
-  // Done
-  const allDone = isOnline && isConnected && passkeyDone;
-  $("setup-done").hidden = !allDone;
-  patch($("setup-done"), "done" + hasPasskey + (desktop && desktop.autostart), () => [
-    h("div", { class: "ready-head" }, h("div", { class: "seal small" }, check()), h("h2", {}, "Sesame is ready")),
-    h("p", { class: "muted mt-8" }, "Open a chat in Claude and try your first session:"),
-    tryPrompt(),
-    h("p", { class: "faint small mt-12" }, hasPasskey
-      ? "Claude shows you a link and a code. Approve it, and Claude carries on."
-      : `Claude shows you a code. Approve it from the Sesame icon in the ${W.tray}, and Claude carries on.`),
-    desktop ? autostartRow() : null,
-    h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: () => { inSetup = false; go("dashboard"); } }, "Open dashboard", icon("arrow"))),
-  ]);
+  const meta = step ? h("span", { class: "meta" }, `Step ${view + 1} of ${list.length}`)
+    : h("span", { class: "meta" }, icon("circleCheck"), `${list.length} of ${list.length} done`);
+  // Back and Continue: only where they go somewhere.
+  const back = view > 0 && step ? h("button", { class: "btn", type: "button", onclick: () => goStep(list[view - 1].id) }, "Back") : null;
+  const next = revisit ? h("button", { class: "btn primary", type: "button", onclick: () => goStep(view + 1 < cur ? list[view + 1].id : null) }, "Continue", icon("arrowRight")) : null;
+  const bbar = [back, ...(v.bbar || []), next].filter(Boolean);
+  if (bbar.length && !bbar.some((n) => n.classList && n.classList.contains("msg"))) bbar.splice(back ? 1 : 0, 0, h("span", { class: "msg" }));
+  show({ where: [step ? step.id : "done", v.where === undefined ? state.network.phase : v.where], key: v.key, title: v.title || [step.title, step.optional && !step.done ? h("span", { class: "tag" }, "Optional") : null], tb: [meta], pane: v.pane, paneClass: v.paneClass, bbar });
 }
 
-function tryPrompt() {
-  const text = "Use Sesame to show me what's on my Desktop.";
-  return h("div", { class: "prompt" }, h("q", {}, text), copyButton(text));
-}
+// ---------- setup 1: go online ----------
 
-function checklist(n) {
-  const c = n.checks || {};
-  const item = (ok, label, sub, wait) => h("li", { class: ok ? "ok" : wait ? "wait" : "" },
-    h("span", { class: "mark" }, ok ? check() : wait ? spinner() : null),
-    h("span", { class: "label" }, label, sub ? h("span", { class: "faint" }, " · " + sub) : null));
-  const items = [
-    item(true, "Signed in to Tailscale", n.account),
-    item(c.magic_dns, "MagicDNS", c.magic_dns ? "" : "off"),
-    item(c.https, "HTTPS certificates", c.https ? "" : "off"),
-    item(c.funnel, "Funnel", c.funnel ? "" : "not allowed for this machine"),
+function checkRows(s) {
+  const n = s.network, c = n.checks || {};
+  const item = (on, name, sub, right) => row(on === "wait" ? waitSt() : on ? okSt() : needSt(), label(name, sub),
+    right || h("span", { class: "stxt " + (on ? "ok" : "need") }, on ? "On" : "Needs turning on"));
+  const cert = n.phase === "certificate"
+    ? item("wait", "HTTPS certificate", `Encrypts the link between Claude and ${W.computer}`, h("span", { class: "elapsed", id: "cert-row" }, ""))
+    : item(!!c.https, "HTTPS certificates", `Encrypts the link between Claude and ${W.computer}`);
+  const rows = [
+    item(true, "Signed in to Tailscale", n.account || ""),
+    item(!!c.magic_dns, "MagicDNS", `Gives ${W.computer} a stable name`),
+    item(!!c.funnel, "Tailscale Funnel", `Lets Claude reach ${W.computer}`),
+    cert,
   ];
-  if (n.phase === "certificate") {
-    items.push(h("li", { class: "wait" }, h("span", { class: "mark" }, spinner()),
-      h("span", { class: "label" }, h("span", { id: "cert-what" }, "Requesting certificate from Tailscale…"), h("span", { class: "faint", id: "cert-elapsed" }, ""))));
-  }
-  return h("ul", { class: "checks mt-16" }, items);
+  const done = 2 + (c.funnel ? 1 : 0) + (c.https && n.phase !== "certificate" ? 1 : 0) - (c.magic_dns ? 0 : 1);
+  return { group: h("div", { class: "group checks" }, rows), count: `${done} of 4 on` };
 }
 
-// The certificate usually takes under a minute, sometimes longer: count the
-// seconds so it's clear Sesame is working, and explain a long wait.
-// Between attempts, say so ("trying again in 8 s") rather than counting up
-// as if a request were out.
-function tickCertificate() {
-  const el = document.getElementById("cert-elapsed");
-  if (!state || state.network.phase !== "certificate") { ui.certSince = 0; return; }
-  if (!ui.certSince) ui.certSince = Date.now();
-  if (!el) return;
-  const n = state.network;
-  const s = Math.floor((Date.now() - ui.certSince) / 1000);
-  const retryIn = n.cert_retry_at ? Math.max(0, Math.ceil(n.cert_retry_at - Date.now() / 1000)) : 0;
-  const attempt = n.cert_attempt > 1 ? ` (attempt ${n.cert_attempt})` : "";
-  if (n.cert_retry_at && retryIn > 0) {
-    $("cert-what").textContent = "Certificate not ready yet";
-    el.textContent = ` · checking again in ${retryIn} s`;
-  } else {
-    $("cert-what").textContent = "Requesting certificate from Tailscale…" + attempt;
-    el.textContent = " · " + (s < 60 ? s + " s" : Math.floor(s / 60) + " min " + String(s % 60).padStart(2, "0") + " s");
-  }
-  const slow = document.getElementById("cert-slow");
-  if (slow) slow.hidden = s < 90;
+function machineGroup(s) {
+  const n = s.network;
+  return sec(W.Computer, null, h("div", { class: "group" },
+    n.machine ? row(label("Machine name", "Generic on purpose: HTTPS addresses are recorded in public certificate logs."), h("code", { class: "val" }, n.machine)) : null,
+    n.origin && n.phase === "certificate" || n.phase === "ready" ? row(label("Public address"), h("code", { class: "val" }, host(s))) : null));
 }
-setInterval(tickCertificate, 1000);
 
-function onlineBody(s) {
+function manualFix(s) {
+  const c = s.network.checks || {};
+  const items = [];
+  if (!c.magic_dns || !c.https) {
+    items.push(h("li", {}, h("span", {}, "Turn on ", h("strong", {}, "MagicDNS"), " and ", h("strong", {}, "HTTPS certificates"), " in Tailscale's DNS settings."),
+      h("div", { class: "actions mt-8" }, ext(s.fix.dns_url, "Open DNS settings", "btn small"))));
+  }
+  if (!c.funnel) {
+    items.push(h("li", {}, h("span", {}, "Allow Funnel in your Tailscale access policy, or add this snippet:"),
+      h("div", { class: "urlbox block mt-8" }, h("code", {}, policySnippet), copyButton(policySnippet, "Copy snippet")),
+      h("div", { class: "actions mt-8" }, ext(s.fix.policy_url, "Open Access controls", "btn small"))));
+  }
+  return sec("Set it up yourself", null, h("div", { class: "group howto", id: "manual" }, h("ol", { class: "steps" }, items)));
+}
+
+function certElapsed() { return ui.certSince ? Math.floor((Date.now() - ui.certSince) / 1000) : 0; }
+const certSlow = () => certElapsed() >= 90;
+const fmtElapsed = (s) => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
+
+function stepOnline(s) {
   const n = s.network;
   switch (n.phase) {
     case "starting":
     case "connecting":
-      return [waiting(n.phase === "starting" ? "Starting Tailscale…" : "Connecting to Tailscale…")];
+      return { key: n.phase, pane: [h("div", { class: "waiting" }, spinner(), n.phase === "starting" ? "Starting Tailscale…" : "Connecting to Tailscale…")] };
     case "needs_login":
-      return [
-        h("p", { class: "muted" }, `Sesame uses Tailscale to give ${W.computer} a secure web address that Claude can reach. Sign in, or create a free account.`),
-        h("div", { class: "actions" }, Object.assign(ext(n.login_url, "Sign in to Tailscale", "btn primary"), { onclick: () => { ui.loginClicked = true; setTimeout(render, 0); } })),
-        ui.loginClicked ? waiting("Waiting for you to finish signing in…") : null,
-      ];
+      return {
+        key: [n.phase, n.login_url, ui.loginClicked, n.machine],
+        pane: [
+          intro("globe", `Sign in to Tailscale so Claude can reach ${W.computer} over an encrypted link.`),
+          h("p", { class: "foot" }, "Don't have Tailscale? It's free for personal use."),
+          machineGroup(s),
+        ],
+        bbar: [ui.loginClicked ? waitingMsg("Waiting for you to finish signing in…") : h("span", { class: "msg" }),
+          Object.assign(ext(n.login_url, "Sign in to Tailscale", "btn primary"), { onclick: () => { ui.loginClicked = true; setTimeout(render, 0); } })],
+      };
     case "needs_approval":
-      return [
-        h("p", { class: "muted" }, `Your Tailscale network requires an admin to approve new devices. Approve ${W.computer} in the Tailscale admin console.`),
-        h("div", { class: "actions" }, ext(s.fix.machines_url, "Open Tailscale machines", "btn primary")),
-        waiting("Checking automatically…"),
-      ];
-    case "needs_funnel":
+      return {
+        key: [n.phase, n.machine],
+        pane: [intro("globe", `${W.Computer} needs to be approved in your Tailscale admin console before it can go online.`), machineGroup(s)],
+        bbar: [waitingMsg("Checking automatically…"), ext(s.fix.machines_url, "Open Tailscale Machines", "btn primary")],
+      };
+    case "needs_funnel": {
+      const { group, count } = checkRows(s);
+      const showManual = ui.manual || !n.enable_url;
+      return {
+        key: [n.phase, n.checks, n.enable_url, n.enable_text, n.account, ui.funnelClicked, showManual, n.machine],
+        pane: [
+          intro("globe", "Sesame needs a public HTTPS address from Tailscale so Claude can connect."),
+          sec("Tailscale", count, group,
+            n.enable_url ? h("p", { class: "foot" }, "“Turn on Funnel in Tailscale” opens Tailscale to enable everything in one click. Sesame updates on its own.")
+              : n.enable_text ? h("div", { class: "callout warn mt-12" }, icon("info"), h("span", {}, n.enable_text)) : null),
+          showManual ? manualFix(s) : null,
+          machineGroup(s),
+        ],
+        bbar: [
+          n.enable_url && !ui.manual ? h("button", { class: "btn quiet", type: "button", onclick: () => {
+            ui.manual = true; render(); const m = $("manual"); if (m) m.scrollIntoView({ behavior: "smooth", block: "center" });
+          } }, "Set it up yourself", icon("chevronRight")) : null,
+          ui.funnelClicked ? waitingMsg("Waiting for Tailscale… Sesame updates on its own.") : h("span", { class: "msg" }),
+          n.enable_url ? Object.assign(ext(n.enable_url, "Turn on Funnel in Tailscale", "btn primary"), { onclick: () => { ui.funnelClicked = true; setTimeout(render, 0); } }) : null,
+        ].filter(Boolean),
+      };
+    }
     case "certificate": {
-      const out = [
-        h("p", { class: "muted" }, n.phase === "certificate"
-          ? "Everything's on. Tailscale is setting up your HTTPS certificate. Usually takes about a minute on first setup."
-          : "Claude reaches Sesame through Tailscale Funnel, which needs these turned on for your tailnet:"),
-        checklist(n),
-      ];
-      if (n.phase === "certificate") {
-        out.push(h("div", { class: "callout mt-16", id: "cert-slow", hidden: true }, icon("info"),
-          h("span", {}, "Taking longer than usual. Tailscale is still issuing the certificate and Sesame keeps checking. Nothing you need to do; if it's still waiting after a few minutes, check your connection or quit and reopen Sesame.")));
-      }
-      if (n.phase === "needs_funnel") {
-        if (n.enable_url) {
-          out.push(h("div", { class: "actions" },
-            Object.assign(ext(n.enable_url, "Turn on Funnel in Tailscale", "btn primary"), { onclick: () => { ui.funnelClicked = true; setTimeout(render, 0); } })));
-          out.push(ui.funnelClicked ? waiting(`Waiting for Tailscale… ${desktop ? "Sesame" : "this page"} updates by itself.`)
-            : h("p", { class: "faint small mt-12" }, `Opens Tailscale, where one click turns on everything above. ${desktop ? "Sesame" : "This page"} updates by itself.`));
-        } else if (n.enable_text) {
-          out.push(h("div", { class: "callout warn mt-16" }, icon("info"), h("span", {}, n.enable_text)));
-        }
-        out.push(manualFix(s, !n.enable_url));
-        out.push(h("p", { class: "faint small mt-16" },
-          `Every HTTPS address goes into a public certificate log, so ${W.computer} uses a name that says nothing about it: `,
-          h("span", { class: "mono" }, n.machine || "—"), "."));
-      }
-      return out;
+      const { group, count } = checkRows(s);
+      const slow = certSlow();
+      return {
+        key: [n.phase, slow, n.origin, n.account],
+        pane: [
+          h("div", { class: "status-card" + (slow ? " slow" : "") },
+            h("div", { class: "top" }, slow ? icon("clock") : spinner(), h("b", {}, slow ? "Taking longer than usual" : "Getting the HTTPS certificate"), h("span", { class: "elapsed", id: "cert-elapsed" }, "")),
+            h("p", {}, slow ? ["Tailscale is still issuing the certificate for ", h("code", {}, host(s)), ". Sesame keeps trying on its own. You can leave this window open or close it; setup continues in the background."]
+              : ["Tailscale is issuing a certificate for ", h("code", {}, host(s)), ". This usually takes under a minute."]),
+            h("div", { class: "progress", id: "cert-progress" }, h("i")),
+            slow ? h("div", { class: "actions" }, ext("https://status.tailscale.com", "Open Tailscale status", "btn small")) : null),
+          sec("Tailscale", count, group, slow ? null : h("p", { class: "foot" }, "You don't need to do anything. Setup moves on by itself when the certificate arrives.")),
+          machineGroup(s),
+        ],
+        bbar: [msg(slow ? "Certificates occasionally take a few minutes when Tailscale is busy." : "Funnel is on. Next, you'll connect Claude.", "info")],
+      };
+    }
+    case "ready": {
+      const { group } = checkRows(s);
+      return {
+        key: [n.phase, n.origin, n.account, n.local],
+        pane: n.local ? [intro("globe", "Running in local development mode — reachable from this computer only."), sec(null, null, h("div", { class: "group" }, row(label("Address"), h("code", { class: "val" }, n.origin))))]
+          : [intro("globe", "Sesame is online. Claude reaches it at this address:"), sec("Tailscale", "4 of 4 on", group), machineGroup(s)],
+      };
     }
     case "error":
-      return [h("div", { class: "callout err" }, icon("alert"), h("span", {}, "Sesame couldn't reach Tailscale. Check your internet connection, then quit and reopen Sesame.", n.detail ? h("span", { class: "faint" }, " (" + n.detail + ")") : null))];
+      return {
+        key: [n.phase, n.detail],
+        pane: [h("div", { class: "callout err" }, icon("alert"), h("span", {}, "Couldn't connect to Tailscale. Check your internet connection, or quit and reopen Sesame.",
+          n.detail ? h("span", { class: "faint" }, " (" + n.detail + ")") : null))],
+      };
     default:
-      return [waiting("Starting…")];
+      return { key: n.phase, pane: [h("div", { class: "waiting" }, spinner(), "Starting…")] };
   }
 }
 
-function manualFix(s, open) {
-  const c = s.network.checks || {};
-  const steps = [];
-  if (!c.magic_dns || !c.https) {
-    steps.push(h("li", {}, h("p", {}, "In Tailscale's DNS settings, turn on ", h("strong", {}, "MagicDNS"), " and ", h("strong", {}, "HTTPS certificates"), "."),
-      h("div", { class: "actions mt-8" }, ext(s.fix.dns_url, "Open DNS settings", "btn small"))));
+// The certificate wait: count up while Sesame is asking Tailscale; between
+// attempts, count down to the next one ("checking again in 8 s"), with the
+// bar draining to it.
+function tickCertificate() {
+  if (!state || state.network.phase !== "certificate") { ui.certSince = 0; return; }
+  if (!ui.certSince) ui.certSince = Date.now();
+  const n = state.network;
+  const s = certElapsed();
+  if (mode === "setup" && s === 90) render();
+  const el = $("cert-elapsed"), rowEl = $("cert-row"), bar = $("cert-progress");
+  if (!el) return;
+  const now = Date.now();
+  const retryAt = n.cert_retry_at ? n.cert_retry_at * 1000 : 0;
+  if (retryAt !== ui.retryAt) { ui.retryAt = retryAt; ui.retryFrom = now; }
+  el.textContent = fmtElapsed(s);
+  if (retryAt > now) {
+    const left = Math.ceil((retryAt - now) / 1000);
+    rowEl.textContent = `Not ready yet · checking again in ${left} s`;
+    bar.className = "progress wait";
+    bar.firstChild.style.width = (100 * (retryAt - now) / Math.max(1, retryAt - ui.retryFrom)).toFixed(1) + "%";
+  } else {
+    rowEl.textContent = (s >= 90 ? "Still trying · " : "Getting it · ") + fmtElapsed(s);
+    bar.className = "progress busy";
+    bar.firstChild.style.width = "";
   }
-  if (!c.funnel) {
-    steps.push(h("li", {}, h("p", {}, "In your access policy, allow Funnel by adding this to the top level:"),
-      h("div", { class: "copy block mt-8" }, h("code", {}, policySnippet), copyButton(policySnippet)),
-      h("div", { class: "actions mt-8" }, ext(s.fix.policy_url, "Open access controls", "btn small"))));
-  }
-  const d = h("details", { class: "more" }, h("summary", {}, "Set it up yourself"), h("div", { class: "body" }, h("ol", { class: "steps" }, steps)));
-  if (open) d.open = true;
-  return d;
 }
+setInterval(tickCertificate, 1000);
 
-function claudeBody(s) {
-  if (!online(s)) return [h("p", { class: "muted" }, "Available once Sesame is online.")];
-  const url = s.connector.url;
-  const mode = s.connector.mode;
+// ---------- setup 2: connect Claude ----------
+
+function stepClaude(s) {
   const reqs = s.connect_requests || [];
+  const url = s.connector.url;
   if (reqs.length) {
-    // Claude is asking: that's all that matters now.
-    setTimeout(() => $("step-claude").scrollIntoView({ behavior: "smooth", block: "start" }), 50);
-    return reqs.map((r) => incoming(r, s));
+    const r = reqs[0];
+    return {
+      key: ["req", r.id, r.code, s.touch_id.available],
+      pane: [intro("link", "Claude opened Sesame's sign-in page. Check the code, then approve the connection."), requestCard(r, "connect", s)],
+      bbar: desktop ? [msg(`You can also approve from the Sesame icon in the ${W.tray}.`, "bell")] : [],
+    };
   }
-  const out = [h("ol", { class: "steps" },
-    h("li", {}, "In Claude, open ", h("strong", {}, "Customize → Connectors"), " and choose ", h("strong", {}, "Add custom connector"), ".",
-      h("div", { class: "faint small" }, "On a Team or Enterprise plan, an owner adds it under Settings → Connectors.")),
-    h("li", {}, "Name it ", h("strong", {}, "Sesame"), " and paste this URL:",
-      h("div", { class: "copy mt-8" }, h("code", {}, url), copyButton(url))),
-    mode === "oauth" ? h("li", {}, "Click ", h("strong", {}, "Add"), ". Claude opens a Sesame page to confirm the connection.")
-      : mode === "key" ? h("li", {}, "Under ", h("strong", {}, "Request headers"), ", add the key from Settings → Claude → Advanced, then click Add.")
-        : h("li", {}, "Click ", h("strong", {}, "Add"), ". Nothing else to enter.")),
-  sketch(url)];
-  out.push(waiting(mode === "oauth" ? "Waiting for Claude…" : "Waiting for Claude to connect…"));
-  return out;
+  if (connected(s)) {
+    const g = (s.connections || [])[0];
+    return {
+      key: ["connected", g && g.id],
+      pane: [intro("link", "Claude is connected. Every session still needs your approval."),
+        sec(null, null, h("div", { class: "group" }, row(okSt(), label(g ? g.client : "Claude",
+          g ? `Approved with ${viaShort[g.approved_via] || g.approved_via} ${ago(g.created_at)}` : "Last connected " + ago(s.connector.last_seen)))))],
+    };
+  }
+  const m = s.connector.mode;
+  return {
+    key: ["how", url, m],
+    pane: [
+      intro("link", "Add Sesame as a custom connector in Claude:"),
+      h("div", { class: "group numbered" },
+        h("div", { class: "row top" }, h("span", { class: "n" }, "1"), label(["In Claude, open ", h("strong", {}, "Customize → Connectors → Add custom connector"), "."],
+          "On a Team or Enterprise plan? Go to Settings → Connectors instead.")),
+        h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" }, "Name it ", h("strong", {}, "Sesame"), " and paste this URL:", urlbox(url))),
+        h("div", { class: "row top" }, h("span", { class: "n" }, "3"), h("span", { class: "label" },
+          m === "oauth" ? ["Click ", h("strong", {}, "Add"), ". Claude opens a Sesame page to confirm the connection."]
+            : m === "key" ? ["Under ", h("strong", {}, "Request headers"), ", add the key from Settings → Claude, then click ", h("strong", {}, "Add"), "."]
+              : ["Click ", h("strong", {}, "Add"), ". Nothing else to enter."]))),
+      sketch(url),
+    ],
+    bbar: [msg(m === "oauth" ? "When Claude opens the sign-in page, you'll approve it right here." : ""),
+      h("span", { class: "btn waitbtn" }, spinner(), m === "oauth" ? "Waiting for Claude…" : "Waiting for Claude to connect…")],
+  };
 }
 
-// A picture of Claude's dialog (not something to click): a small framed
-// screenshot with a caption and a pointer at the field to paste into.
+// Claude's dialog, drawn as a picture (nothing in it is clickable).
 function sketch(url) {
-  return h("figure", { class: "sketch", "aria-hidden": "true" },
-    h("figcaption", {}, "What you'll see in Claude", h("span", { class: "tag-preview" }, "Preview")),
-    h("div", { class: "shot" },
-      h("div", { class: "chrome" }, h("i"), h("i"), h("i"), h("span", {}, "Claude")),
-      h("div", { class: "win" },
-        h("div", { class: "t" }, "Add custom connector"),
-        h("div", { class: "fieldset" },
-          h("div", { class: "f name" }, h("span", {}, "Name"), h("div", {}, "Sesame")),
-          h("div", { class: "f hl" }, h("span", {}, "Remote MCP server URL"), h("div", {}, url),
-            h("b", { class: "pin" }, "Paste here")),
-          h("div", { class: "add" }, "Add")))));
+  return h("figure", { class: "shot", "aria-hidden": "true" },
+    h("figcaption", {}, icon("eye"), "In Claude, it looks like this"),
+    h("div", { class: "shot-wrap" },
+      h("div", { class: "shot-frame" },
+        h("div", { class: "shot-chrome" }, h("i"), h("i"), h("i"), h("span", {}, "claude.ai · Customize · Connectors")),
+        h("div", { class: "shot-body" },
+          h("div", { class: "shot-title" }, "Add custom connector"),
+          h("div", { class: "shot-fields" },
+            h("div", { class: "shot-f" }, h("span", { class: "lbl" }, "Name"), h("span", { class: "in" }, "Sesame")),
+            h("div", { class: "shot-f grow" }, h("span", { class: "lbl" }, "Remote MCP server URL"), h("span", { class: "in hl" }, url))),
+          h("div", { class: "shot-foot" }, h("span"), h("span", { class: "shot-btn" }, "Add")))),
+      h("span", { class: "pointer" }, icon("arrowLeft"), "Paste the URL here")));
 }
 
-function incoming(r, s) {
+// A request card: the code as keycaps, Approve and Deny.
+function requestCard(r, kind, s) {
+  const local = s.touch_id.available;
+  const link = kind === "session" && s.request_base ? s.request_base + r.id : "";
   const note = h("p", { class: "note", role: "status" });
-  const approve = h("button", { class: "btn primary", type: "button", hidden: !s.touch_id.available }, icon("touch"), "Approve with " + W.local);
-  const deny = h("button", { class: "btn quiet", type: "button" }, "Deny");
-  approve.onclick = () => decide(r.id, true, approve, deny, note, "Connected. Claude is finishing up.");
-  deny.onclick = () => decide(r.id, false, approve, deny, note);
-  return h("div", { class: "incoming" },
-    h("p", { class: "eyebrow" }, "Connection request"),
-    h("p", { class: "mt-8" }, h("strong", {}, (r.client_name || "Claude") + " wants to connect."), " Check that the page Claude opened in your browser shows the same code, then approve."),
-    h("div", { class: "code-tray" }, h("div", { class: "label" }, "Verification code"), h("div", { class: "code" }, r.code)),
-    s.touch_id.available ? null : h("p", { class: "muted small mt-12" }, "Approve it with your passkey on the page Claude opened."),
-    h("div", { class: "actions" }, approve, deny), note);
+  const approve = local
+    ? h("button", { class: "btn primary grow", type: "button" }, icon("fingerprint"), "Approve with " + W.local)
+    : link ? h("button", { class: "btn primary grow", type: "button" }, "Approve in browser", icon("external")) : null;
+  const deny = h("button", { class: "btn", type: "button" }, "Deny");
+  if (approve) {
+    approve.onclick = () => local
+      ? decide(r, true, approve, deny, note, kind === "connect" ? (mode === "setup" ? "Connected. Returning to Claude…" : "Approved. Claude is now connected.") : "Approved. Claude is continuing now.")
+      : openLink(link);
+  }
+  deny.onclick = () => decide(r, false, approve, deny, note, kind === "connect" && mode === "setup" ? "Connection denied." : "Request denied.");
+  const title = kind === "connect" ? `${r.client_name || "Claude"} wants to connect` : r.reason || `Claude wants to use ${W.computer}`;
+  const body = kind === "connect"
+    ? ["Make sure Claude's sign-in page shows ", h("b", { class: "code-inline" }, r.code), ". Every session will still need your approval."]
+    : ["Check that Claude shows the same code."];
+  return h("div", { class: "req" },
+    h("div", { class: "eyebrow" }, h("span", { class: "dot gold" }), kind === "connect" ? "Connection request" : "Waiting for approval",
+      h("span", { class: "when" }, kind === "connect" ? ["Expires ", live("until", r.expires_at)] : live("ago", r.created_at))),
+    h("div", { class: "cols" },
+      h("div", { class: "left" }, h("h2", { class: "selectable" }, title), h("p", {}, ...body),
+        !approve ? h("p", { class: "faint small mt-8" }, kind === "connect" ? "Approve it with your passkey on the page Claude opened." : "Approve it on your phone, or with an authenticator code.") : null,
+        h("div", { class: "actions" }, deny, approve), note),
+      h("div", { class: "well" }, keys(r.code, "md"))));
 }
 
-async function decide(id, approve, approveBtn, denyBtn, note, okText) {
-  approveBtn.disabled = denyBtn.disabled = true;
+async function decide(r, approve, approveBtn, denyBtn, note, okText) {
+  if (approveBtn) approveBtn.disabled = true;
+  denyBtn.disabled = true;
   say(note, approve ? `Confirm with ${W.local}…` : "");
   try {
-    await api(`requests/${encodeURIComponent(id)}/${approve ? "approve" : "deny"}`, {});
+    await api(`requests/${encodeURIComponent(r.id)}/${approve ? "approve" : "deny"}`, {});
     say(note, "");
-    toast(approve ? okText : "Denied.");
+    toast(okText);
   } catch (e) {
     say(note, e.message, "err");
-    approveBtn.disabled = false;
+    if (approveBtn) approveBtn.disabled = false;
     denyBtn.disabled = false;
   }
-  setTimeout(refresh, 600);
+  setTimeout(refresh, 300);
 }
 
-function passkeyBody(s) {
+// ---------- setup 3: passkey ----------
+
+function stepPasskey(s, step) {
   const touch = s.touch_id.available;
-  if (ui.passkey === "mac" && ui.enroll) {
-    return [
-      h("p", { class: "muted" }, "Finish creating your passkey in the browser tab that just opened, then come back here. Sesame moves on by itself."),
-      waiting("Waiting for your passkey…"),
-      h("div", { class: "actions" },
-        h("a", { class: "btn", href: ui.enroll.link, target: "_blank", rel: "noopener noreferrer" }, "Open the tab again", icon("external")),
-        h("button", { class: "btn quiet", type: "button", onclick: () => startEnroll("qr") }, "Use my phone instead")),
-    ];
+  const keysList = s.passkeys || [];
+  if (keysList.length) {
+    return {
+      key: ["has", keysList.map((k) => k.id)],
+      pane: [intro("key", "Your passkey is ready. Approve sessions from the link Claude shows in the chat, on your phone or in a browser."),
+        sec(null, null, h("div", { class: "group" }, keysList.map((k) => row(okSt(), label(k.device || "Passkey", "Added " + ago(k.created_at))))))],
+    };
   }
-  if (ui.passkey === "qr" && ui.enroll) {
-    return [
-      h("div", { class: "qr" },
-        h("img", { src: ui.enroll.qr, alt: "QR code that adds your phone", width: 168, height: 168 }),
-        h("div", { class: "how" }, h("ol", { class: "steps" },
-          h("li", {}, "Scan this with your phone's camera and open the link."),
-          h("li", {}, "Tap ", h("strong", {}, "Create passkey"), " and confirm with Face ID or Touch ID.")),
-          h("p", { class: "faint small mt-12" }, "The code works once and expires " + until(ui.enroll.expires_at) + "."))),
-      waiting("Waiting for your phone…"),
-      h("div", { class: "actions" },
-        copyButton(ui.enroll.link, "Copy link"),
-        h("button", { class: "btn quiet", type: "button", onclick: () => { ui.passkey = "choose"; renderSetup(); } }, "Back")),
-    ];
+  const e = ui.enroll && ui.enroll.where === "setup" ? ui.enroll : null;
+  const how = ui.passkeyHow;
+  const opt = (id, ic, t, d) => h("button", { class: "opt" + (how === id ? " on" : ""), type: "button", "aria-pressed": how === id ? "true" : "false",
+    onclick: () => pickPasskey(id) }, tile(ic), h("span", {}, h("span", { class: "t" }, t), h("span", { class: "d" }, d)));
+  let detail;
+  if (how === "phone" && e) {
+    detail = h("div", { class: "qr" },
+      h("div", { class: "qrtile" }, h("img", { src: e.qr, alt: "QR code that adds your phone", width: 132, height: 132 })),
+      h("ol", { class: "qsteps" },
+        h("li", {}, h("span", { class: "n" }, "1"), h("span", {}, "Scan this code with your phone's camera and open the link.")),
+        h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, "Tap ", h("b", {}, "Create passkey"), " and confirm with Face ID or Touch ID.")),
+        h("li", { class: "meta" }, spinner(), h("span", {}, "Waiting for your phone · expires ", live("until", e.expires_at))),
+        h("li", {}, copyButton(e.link, "Copy link"))));
+  } else if (how === "mac" && e) {
+    detail = h("div", { class: "mac-wait" },
+      h("p", {}, "Finish creating your passkey in the browser tab that just opened."),
+      h("div", { class: "waiting mt-12" }, spinner(), "Waiting for your passkey…"),
+      h("div", { class: "actions" }, h("a", { class: "btn small", href: e.link, target: "_blank", rel: "noopener noreferrer" }, "Open tab again", icon("external"))));
+  } else if (how === "mac") {
+    detail = h("div", { class: "mac-wait" },
+      h("p", {}, s.os === "darwin" ? "Your browser asks for Touch ID and saves the passkey. With iCloud Keychain or a password manager, it syncs to your phone too." : "Your browser creates the passkey and saves it."),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", type: "button", onclick: (ev) => busy(ev.currentTarget, () => startEnroll("mac", "setup")) }, "Create a passkey", icon("external"))));
+  } else {
+    detail = h("div", { class: "waiting" }, spinner(), "Getting a code…");
   }
-  const note = h("p", { class: "note", role: "status" });
-  const mac = h("button", { class: "option primary", type: "button" },
-    h("span", { class: "title" }, icon("touch"), `Create a passkey on ${W.computer}`),
-    h("span", { class: "muted" }, desktop && desktop.os === "darwin"
-      ? "Uses Touch ID in your browser. With iCloud Keychain or a password manager, it syncs to your phone too."
-      : "Uses your browser. If your passkeys sync, your phone can approve too."));
-  const phone = h("button", { class: "option", type: "button" },
-    h("span", { class: "title" }, icon("phone"), "Use my phone instead"),
-    h("span", { class: "muted" }, "Scan a QR code. Works with any phone."));
-  mac.onclick = () => startEnroll("mac", note);
-  phone.onclick = () => startEnroll("qr", note);
-  return [
-    h("p", { class: "muted" }, touch
-      ? `${W.local} already works when you're at ${W.computer}. Add a passkey to also approve from your phone, or from the link Claude shows in the chat.`
-      : "A passkey lets you approve Claude's sessions with Face ID, Touch ID or your device's lock. You need one before Claude can connect."),
-    h("div", { class: "choice" }, mac, phone),
-    note,
-    touch ? h("div", { class: "actions" }, h("button", { class: "btn quiet", type: "button", onclick: () => {
-      ui.passkey = "skipped";
-      try { localStorage.setItem("sesame_skip_passkey", "1"); } catch { /* ignore */ }
-      renderSetup();
-    } }, "Skip for now")) : null,
-  ];
+  return {
+    key: ["choose", how, e && e.link, e && e.how],
+    pane: [
+      intro("key", touch
+        ? `${W.local} works whenever you're at ${W.computer}. Add a passkey if you also want to approve sessions from your phone or browser.`
+        : "Create a passkey so you can approve Claude sessions with Face ID, Touch ID, or your device lock."),
+      h("div", { class: "group choice" },
+        h("div", { class: "opts" },
+          opt("mac", "laptop", `Create a passkey on ${W.computer}`, s.os === "darwin" ? "Uses Touch ID and syncs to your iPhone via iCloud Keychain or your password manager." : "Uses your browser. If your passkeys sync, your phone can approve too."),
+          opt("phone", "phone", "Use my phone instead", "Scan a QR code — works on any phone, no syncing needed.")),
+        h("div", { class: "detail" }, detail)),
+      s.approval_page === "tailnet" ? h("p", { class: "foot" }, "Approval pages are limited to your Tailscale network. Your phone needs Tailscale connected to approve.") : null,
+    ],
+    bbar: touch ? [msg("You can add a passkey anytime in Settings."), h("button", { class: "btn", type: "button", onclick: () => {
+      ui.skipped = true; remember("sesame_skip_passkey", "1"); render();
+    } }, "Skip for now")] : [],
+  };
 }
 
-async function startEnroll(how, note) {
+function pickPasskey(how) {
+  ui.passkeyHow = how;
+  if (how === "phone" && !(ui.enroll && ui.enroll.where === "setup")) startEnroll("phone", "setup");
+  if (ui.enroll && ui.enroll.where === "setup") ui.enroll.how = how;
+  render();
+}
+
+let enrolling = false;
+async function startEnroll(how, where, note) {
+  if (enrolling) return;
+  enrolling = true;
   try {
     const r = await api("phone/link", {});
-    ui.enroll = r;
-    ui.passkey = how;
+    ui.enroll = { ...r, how, where, count: (state.passkeys || []).length };
     if (how === "mac") openLink(r.link);
     render();
   } catch (e) {
-    if (note) say(note, e.message, "err");
+    if (note && note._set) note._set(e.message, "err"); else toast(e.message, "err");
+  } finally {
+    enrolling = false;
   }
 }
 
-// "Open Sesame at login": a switch, on by default.
+// ---------- setup 4: done ----------
+
+function stepDone(s, list) {
+  const g = (s.connections || [])[0];
+  const k = (s.passkeys || []);
+  const prompt = `Use Sesame to check what's on ${W.my}.`;
+  return {
+    key: ["done", host(s), g && g.id, k.map((x) => x.id), desktop && desktop.autostart, s.totp.enrolled],
+    title: "Setup complete",
+    paneClass: "flush ready-pane",
+    pane: [h("div", { class: "ready-grid" },
+      h("div", { class: "ready-main" },
+        h("div", { class: "appicon" }, mark(), h("span", { class: "st ok" }, icon("check"))),
+        h("h2", {}, "Sesame is ready"),
+        h("p", { class: "muted mt-4" }, "Open a Claude chat and try your first session:"),
+        h("div", { class: "group prompt mt-12" }, h("q", { class: "selectable" }, prompt), copyButton(prompt, "Copy prompt")),
+        h("p", { class: "foot" }, "Claude will ask you to approve a short code. Once you approve, you're live."),
+        desktop ? h("div", { class: "group icons mt-20" }, autostartRow()) : null),
+      h("aside", { class: "ready-side" },
+        h("div", { class: "sec-h" }, h("span", {}, "Summary")),
+        h("div", { class: "group sum" },
+          row(okSt(), label("Online", h("code", {}, host(s)))),
+          row(okSt(), label("Connected to Claude", g ? "Approved with " + (viaShort[g.approved_via] || g.approved_via) : "")),
+          row(okSt(), k.length ? label("Passkey ready", k[k.length - 1].device) : label(`${W.local} on ${W.computer}`, "Add a passkey anytime in Settings"))),
+        s.totp.enrolled ? null : h("p", { class: "tip" }, icon("info"), h("span", {}, "Use voice chats? Add an ", h("b", {}, "authenticator app"), " in Settings to approve by speaking a 6-digit code."))))],
+    bbar: [msg(desktop ? `Sesame stays in the ${W.tray}. Requests open it automatically.` : ""),
+      h("button", { class: "btn primary", type: "button", onclick: () => { mode = "app"; ui.sel = "all"; render(); } }, "Open Dashboard", icon("arrowRight"))],
+  };
+}
+
+// "Open Sesame at login": on by default.
 function autostartRow() {
-  const input = h("input", { type: "checkbox", role: "switch", checked: !!desktop.autostart, id: "autostart" });
+  const input = h("input", { type: "checkbox", role: "switch", checked: !!desktop.autostart, id: "autostart", "aria-label": "Open Sesame at login" });
   input.onchange = async () => {
-    try { await api("desktop/autostart", { on: input.checked }); }
-    catch (e) { toast(e.message, "err"); input.checked = !input.checked; }
+    try { await api("desktop/autostart", { on: input.checked }); } catch (e) { toast(e.message, "err"); input.checked = !input.checked; }
     refresh();
   };
-  return h("label", { class: "switch-row", for: "autostart" },
-    h("span", {}, h("span", { class: "t" }, "Open Sesame at login"),
-      h("span", { class: "d" }, "Claude can only reach " + W.computer + " while Sesame is running.")),
+  return h("label", { class: "row", for: "autostart" }, tile("power"),
+    label("Open Sesame at login", `Claude can only reach ${W.computer} while Sesame is running.`),
     h("span", { class: "switch" }, input, h("span", { class: "knob", "aria-hidden": "true" })));
 }
 
-// ---------- dashboard ----------
+// ---------- app: source list ----------
 
-let auditBefore = 0, auditDay = { lastDay: "" }, auditTop = null, sawSession = false;
+const waitingList = (s) => [
+  ...(s.connect_requests || []).map((r) => ({ ...r, kind: "connect" })),
+  ...(s.pending || []).map((r) => ({ ...r, kind: "session" })),
+];
+const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
-function renderDashboard() {
+function activeList(s) {
+  const byId = new Map(hist.map((x) => [x.id, x]));
+  return (s.sessions || []).map((x) => ({ ...byId.get(x.id), ...x, active: true }));
+}
+function earlierList(s) {
+  const running = new Set((s.sessions || []).map((x) => x.id));
+  return hist.filter((x) => !running.has(x.id) && x.ended && new Date(x.ended).getTime() >= startOfToday())
+    .sort((a, b) => new Date(b.ended) - new Date(a.ended)).slice(0, 8);
+}
+const actions = (x) => (x.commands || 0) + (x.reads || 0) + (x.writes || 0);
+const sessTitle = (x) => x.reason || "Session " + (x.request_code || x.code || "");
+
+function select(sel) {
+  if (sel !== ui.sel) for (const k of Object.keys(notes)) delete notes[k];
+  ui.sel = sel;
+  if (sel.startsWith("sess:")) loadSession(sel.slice(5));
+  render();
+  $("pane").scrollTop = 0;
+}
+
+function appSide(s) {
+  const wait = waitingList(s), act = activeList(s), early = earlierList(s);
+  const idle = state.limits.idle_seconds;
+  const navi = (sel, ind, t, sub, { cls = "", subCls = "" } = {}) => h("button", {
+    class: "navi" + (ui.sel === sel ? " on" : "") + (cls ? " " + cls : ""), type: "button", onclick: () => select(sel), "aria-current": ui.sel === sel ? "page" : null,
+  }, ind, h("span", { class: "two" }, h("span", { class: "t" }, t), sub ? h("span", { class: "s" + (subCls ? " " + subCls : "") }, sub) : null));
+  return [
+    h("div", { class: "side-top" }),
+    h("div", { class: "brand" }, mark(), h("b", {}, "Sesame")),
+    h("button", { class: "navi" + (ui.sel === "all" ? " on" : ""), type: "button", onclick: () => select("all") }, icon("list"), h("span", { class: "t" }, "All activity")),
+    wait.length ? [h("div", { class: "side-h" }, h("span", {}, "Waiting"), h("span", { class: "badge" }, String(wait.length))),
+      wait.map((r) => navi("req:" + r.id, h("span", { class: "pend" }),
+        r.kind === "connect" ? `${r.client_name || "Claude"} wants to connect` : r.reason || `Claude wants to use ${W.computer}`,
+        ["Expires in ", live("short", r.expires_at)], { subCls: "gold" }))] : null,
+    h("div", { class: "side-h" }, h("span", {}, "Active"), act.length ? h("span", { class: "n" }, String(act.length)) : null),
+    act.length ? act.map((x) => navi("sess:" + x.id, liveRing(x.idle_expires_at, idle), sessTitle(x),
+      [`${viaTitle[x.approved_via] || x.approved_via} · `, live("short", x.idle_expires_at), " left"]))
+      : h("p", { class: "side-empty" }, "No active sessions"),
+    early.length ? [h("div", { class: "side-h" }, h("span", {}, "Earlier today")),
+      early.map((x) => navi("sess:" + x.id, h("span", { class: "hollow" }), sessTitle(x),
+        `Ended ${clock(x.ended)} · ${plural(actions(x), "action", "actions")}`, { cls: "ended" }))] : null,
+    h("div", { class: "side-spacer" }),
+    h("button", { class: "navi settings-row" + (ui.sel === "settings" ? " on" : ""), type: "button", onclick: () => select("settings") },
+      icon("sliders"), h("span", { class: "t" }, "Settings"), h("span", { class: "kbd" }, W.settingsKey)),
+    sideFoot(s),
+  ];
+}
+
+function renderApp() {
   const s = state;
-  const reqs = [...(s.connect_requests || []).map((r) => ({ ...r, kind: "connect" })), ...(s.pending || []).map((r) => ({ ...r, kind: "session" }))];
-  patch($("dash-pending"), JSON.stringify(reqs.map((r) => r.id)), () => reqs.length ? [
-    h("div", { class: "section-title" }, h("h2", {}, "Waiting for approval")),
-    ...reqs.map((r) => pendingCard(r, s)),
-  ] : []);
+  // Keep the selection meaningful as things change underneath it.
+  const wait = waitingList(s);
+  for (const r of wait) {
+    if (!ui.seen.has(r.id)) {
+      ui.seen.add(r.id);
+      // A new request: show it, unless the owner is busy elsewhere.
+      if (ui.sel === "all" || ui.sel.startsWith("sess:")) ui.sel = "req:" + r.id;
+    }
+  }
+  if (ui.sel.startsWith("req:") && !wait.some((r) => "req:" + r.id === ui.sel)) {
+    const id = ui.sel.slice(4);
+    const started = hist.find((x) => x.request_id === id) || (s.sessions || []).find((x) => x.request_id === id);
+    ui.sel = started ? "sess:" + started.id : "all";
+    if (started) loadSession(started.id);
+  }
+  patch($("side"), JSON.stringify(["app", ui.sel, wait.map((r) => [r.id, r.reason]), (s.sessions || []).map((x) => [x.id, x.idle_expires_at]),
+    hist.map((x) => [x.id, x.ended, actions(x)]), status(s), s.network.machine, W.settingsKey]), () => appSide(s));
 
-  const sess = s.sessions || [];
-  $("revoke-all").hidden = sess.length < 2;
-  patch($("session-list"), JSON.stringify(sess.map((x) => [x.id, x.last_used_at])), () => sess.length ? sess.map(sessionRow)
-    : [h("p", { class: "empty" }, `No active sessions. When Claude asks to use ${W.computer}, the request shows up here.`)]);
-
-  const showTry = !sawSession && !sess.length && !reqs.length;
-  try { if (localStorage.getItem("sesame_try_dismissed") === "1") sawSession = true; } catch { /* ignore */ }
-  patch($("try"), String(showTry && !sawSession), () => showTry && !sawSession ? [h("div", { class: "panel" },
-    h("div", { class: "head-row" }, h("h2", {}, "Try your first session")),
-    h("p", { class: "muted mt-8" }, "Open a chat in Claude and say:"),
-    tryPrompt(),
-    h("div", { class: "actions" }, h("button", { class: "btn quiet small", type: "button", onclick: () => {
-      try { localStorage.setItem("sesame_try_dismissed", "1"); } catch { /* ignore */ }
-      sawSession = true; renderDashboard();
-    } }, "Dismiss")))] : []);
+  let v;
+  if (ui.sel === "settings") v = viewSettings(s);
+  else if (ui.sel.startsWith("req:")) v = viewRequest(s, wait.find((r) => "req:" + r.id === ui.sel));
+  else if (ui.sel.startsWith("sess:")) v = viewSession(s, ui.sel.slice(5));
+  else v = viewAll(s);
+  show(v);
 }
 
-function pendingCard(r, s) {
-  const note = h("p", { class: "note", role: "status" });
-  const local = s.touch_id.available;
-  const link = r.kind === "session" && s.request_base ? s.request_base + r.id : "";
-  // Without local approval, sessions are approved with a passkey on the
-  // request page; connection requests on the page Claude opened.
-  const approve = local
-    ? h("button", { class: "btn primary", type: "button" }, icon("touch"), "Approve with " + W.local)
-    : h("button", { class: "btn primary", type: "button", hidden: !link }, "Approve in browser", icon("external"));
-  const deny = h("button", { class: "btn quiet", type: "button" }, "Deny");
-  approve.onclick = () => local
-    ? decide(r.id, true, approve, deny, note, r.kind === "connect" ? "Approved. Claude is now connected." : "Approved. Claude carries on by itself.")
-    : openLink(link);
-  deny.onclick = () => decide(r.id, false, approve, deny, note);
-  return h("div", { class: "panel pending-card" },
-    h("div", { class: "head" }, h("p", { class: "eyebrow" }, r.kind === "connect" ? "Connection request" : "Session request"), h("span", { class: "faint small" }, ago(r.created_at))),
-    r.kind === "connect"
-      ? h("p", { class: "quote" }, (r.client_name || "Claude") + " wants to connect")
-      : h("p", { class: "quote" }, r.reason ? "“" + r.reason + "”" : "No reason given"),
-    h("div", { class: "code-tray mt-16" }, h("div", { class: "label" }, "Verification code"), h("div", { class: "code" }, r.code)),
-    h("p", { class: "faint small mt-8" }, "Expires " + until(r.expires_at) + "."),
-    h("div", { class: "actions" }, approve, deny), note);
-}
+// ---------- app: views ----------
 
-function sessionRow(x) {
-  const btn = h("button", { class: "btn small danger", type: "button" }, "End");
-  btn.onclick = () => busy(btn, async () => {
-    try { await api("sessions/" + encodeURIComponent(x.id) + "/revoke", {}); } catch { /* already gone */ }
-    refresh();
-  });
-  return h("div", { class: "row" },
-    h("div", { class: "main" },
-      h("div", { class: "title" }, x.reason || "Session " + x.request_code),
-      h("div", { class: "meta" }, `Since ${clock(x.created_at)} · approved with ${via[x.approved_via] || x.approved_via} · last used ${ago(x.last_used_at)} · ends ${until(x.idle_expires_at)} if idle`)),
-    h("div", { class: "side" }, btn));
-}
-
-$("revoke-all").onclick = async () => {
-  if (!await ask({ title: "End all sessions?", body: `Claude loses access to ${W.computer} right away.`, ok: "End all sessions", danger: true })) return;
-  try { await api("sessions/revoke-all", {}); } finally { refresh(); }
+// Activity rows: the shared table for All activity and a session.
+const ACT = {
+  run_command: ["terminal", "Ran"], read_file: ["fileText", "Read"], write_file: ["filePen", "Wrote"],
+  session_requested: ["message", "Requested"], session_approved: ["shield", "Approved", "gold"], session_denied: ["ban", "Denied", "bad"],
+  session_started: ["play", "Started"], session_ended: ["stop", "Ended"], auth_failed: ["alert", "Auth failed", "bad"],
+  lockout: ["lock", "Locked", "bad"], setup: ["sliders", "Setup"], connection: ["link", "Connected"],
 };
-
-function appendAudit(items) {
-  if (items.length) auditBefore = items[items.length - 1].seq;
-  if (items.some((e) => e.event === "session_started")) sawSession = true;
-  $("audit-more-wrap").hidden = items.length < 50;
-  if (!items.length && !$("audit-list").children.length) {
-    $("audit-list").append(h("p", { class: "empty" }, "Nothing yet."));
-    return;
+function actOf(e) {
+  const k = e.tool || e.event;
+  let [ic, verb, tone] = ACT[k] || ["info", e.event];
+  if (k === "connection") {
+    const t = e.summary || "";
+    if (e.outcome === "denied" || /denied|refused/i.test(t)) { verb = "Refused"; tone = "bad"; }
+    else if (/disconnect|revok/i.test(t)) { ic = "logOut"; verb = "Disconnected"; }
+    else if (/registered/i.test(t)) verb = "Registered";
+    else if (/approved/i.test(t)) { ic = "shield"; verb = "Approved"; tone = "gold"; }
+    else if (/request/i.test(t)) { ic = "message"; verb = "Requested"; }
   }
-  $("audit-list").append(...activityRows(items, auditDay));
+  if ((e.tool) && e.outcome === "error") tone = "bad";
+  return { ic, verb, tone };
+}
+function details(e) {
+  const d = e.detail || {};
+  const extra = [];
+  if (d.exit_code !== undefined) extra.push("exit " + d.exit_code);
+  if (d.timed_out) extra.push("timed out");
+  if (d.error) extra.push(d.error);
+  if (e.duration_ms >= 1000) extra.push((e.duration_ms / 1000).toFixed(e.duration_ms >= 10000 ? 0 : 1) + " s");
+  const x = extra.length ? h("span", { class: "x" }, extra.join(" · ")) : null;
+  if (e.tool === "run_command") return [h("code", {}, d.command || e.summary), x];
+  if (e.tool === "read_file" || e.tool === "write_file") return [h("code", {}, d.path || e.summary), x];
+  if (e.event === "session_approved" || e.event === "session_started") {
+    if (d.code) return [h("code", {}, d.code), d.approved_via ? h("span", { class: "x" }, "with " + (viaShort[d.approved_via] || d.approved_via)) : null];
+  }
+  if (e.event === "session_requested" && d.reason) return ["“" + d.reason + "”", d.code ? h("span", { class: "x" }, d.code) : null];
+  return [e.summary];
+}
+function sessionName(e) {
+  const x = hist.find((y) => (e.session_id && y.id === e.session_id) || (e.request_id && y.request_id === e.request_id));
+  return x ? sessTitle(x) : e.session_id || e.request_id ? "Session" : "—";
+}
+function dayName(d) {
+  const diff = Math.round((startOfToday() - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return new Date(d).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+}
+function table(items, { withSession = true } = {}) {
+  const out = [h("div", { class: "thead" }, h("span", { class: "c-time" }, "Time"), h("span", { class: "c-act" }, "Action"),
+    h("span", { class: "c-det" }, "Details"), withSession ? h("span", { class: "c-ses" }, "Session") : null)];
+  const counts = new Map();
+  for (const e of items) { const d = dayName(e.time); counts.set(d, (counts.get(d) || 0) + 1); }
+  let day = "";
+  for (const e of items) {
+    const d = dayName(e.time);
+    if (d !== day) { day = d; out.push(h("div", { class: "day" }, d, h("span", {}, plural(counts.get(d), "event", "events")))); }
+    const a = actOf(e);
+    out.push(h("div", { class: "tr" },
+      h("span", { class: "c-time" }, clock(e.time)),
+      h("span", { class: "c-act" + (a.tone ? " " + a.tone : "") }, icon(a.ic), a.verb),
+      h("span", { class: "c-det" }, details(e)),
+      withSession ? h("span", { class: "c-ses" }, sessionName(e)) : null));
+  }
+  return out;
 }
 
-async function loadAudit(reset) {
-  if (reset) { auditBefore = 0; auditDay = { lastDay: "" }; }
-  let data;
-  try { data = await api("audit" + (auditBefore && !reset ? "?before=" + auditBefore : "")); } catch { return; }
-  if (reset) $("audit-list").replaceChildren();
-  appendAudit(data.items || []);
+const KINDS = {
+  all: () => true,
+  commands: (e) => e.tool === "run_command",
+  files: (e) => e.tool === "read_file" || e.tool === "write_file",
+  approvals: (e) => ["session_requested", "session_approved", "session_denied", "session_started", "connection"].includes(e.event) && !e.tool,
+};
+const act = { items: [], more: false, top: -1, loading: false };
+
+async function loadActivity(older) {
+  if (act.loading) return;
+  act.loading = true;
+  try {
+    const before = older && act.items.length ? act.items[act.items.length - 1].seq : 0;
+    const r = await api("audit" + (before ? "?before=" + before : ""));
+    const got = r.items || [];
+    if (older) { act.items.push(...got); act.more = got.length >= 50; }
+    else {
+      const seen = new Set(got.map((e) => e.seq));
+      const rest = act.items.filter((e) => !seen.has(e.seq) && e.seq < (got.length ? got[got.length - 1].seq : Infinity));
+      act.items = got.concat(rest);
+      if (!rest.length) act.more = got.length >= 50;
+    }
+  } catch { /* shown as empty; retried on the next change */ }
+  act.loading = false;
+  render();
 }
-$("audit-more").onclick = () => busy($("audit-more"), () => loadAudit(false));
 
-// ---------- settings ----------
+function viewAll(s) {
+  const f = KINDS[ui.filter];
+  const q = ui.query.trim().toLowerCase();
+  const items = act.items.filter((e) => f(e) && (!q || JSON.stringify([e.summary, e.detail, sessionName(e)]).toLowerCase().includes(q)));
+  const seg = h("div", { class: "seg", role: "tablist" }, [["all", "All"], ["commands", "Commands"], ["files", "Files"], ["approvals", "Approvals"]].map(([k, t]) =>
+    h("button", { type: "button", role: "tab", class: ui.filter === k ? "on" : "", "aria-selected": ui.filter === k ? "true" : "false", onclick: () => { ui.filter = k; render(); } }, t)));
+  const showTry = !ui.tryDismissed && !hist.length && !(s.sessions || []).length;
+  const prompt = `Use Sesame to check what's on ${W.my}.`;
+  return {
+    key: ["all", ui.filter, ui.query, act.items.length, act.items[0] && act.items[0].seq, act.more, showTry, hist.map((x) => [x.id, x.reason])],
+    tbKey: ["all", ui.filter],
+    title: "All activity",
+    tb: [seg, searchBox("Filter", ui.query, (v) => { ui.query = v; render(); }, "all-search")],
+    paneClass: "flush",
+    pane: [
+      showTry ? h("div", { class: "try" }, h("div", { class: "group prompt" },
+        h("span", { class: "label" }, h("span", { class: "sub" }, "Try your first session. Open Claude and say:"), h("q", { class: "selectable" }, prompt)),
+        copyButton(prompt), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.tryDismissed = true; remember("sesame_try_dismissed", "1"); render(); } }, "Dismiss"))) : null,
+      items.length ? h("div", { class: "log-tbl" }, table(items)) : h("p", { class: "log-empty" },
+        act.items.length ? "No matching activity." : "No activity yet. Once Claude runs a session, every command and file access appears here."),
+      act.more && !q && ui.filter === "all" ? h("div", { class: "more-row" }, h("button", { class: "btn small", type: "button", onclick: (ev) => busy(ev.currentTarget, () => loadActivity(true)) }, "Show older")) : null,
+    ],
+  };
+}
 
-// Each settings panel keeps one message line across re-renders, so a
-// confirmation isn't wiped by the refresh that follows it.
-function section(id) {
-  const el = $(id);
-  if (!el._body) {
-    el._body = h("div");
-    el._note = h("p", { class: "note", role: "status" });
-    el.replaceChildren(el._body, el._note);
-  }
+function searchBox(placeholder, value, onInput, id) {
+  const input = h("input", { type: "search", placeholder, value, id, "aria-label": placeholder, spellcheck: "false", autocomplete: "off" });
+  input.addEventListener("input", () => onInput(input.value));
+  return h("label", { class: "search" }, icon("search"), input);
+}
+
+function viewRequest(s, r) {
+  if (!r) return viewAll(s);
+  const idle = s.limits.idle_seconds, max = s.limits.max_seconds;
+  const today = hist.filter((x) => new Date(x.started).getTime() >= startOfToday()).slice(0, 5);
+  return {
+    key: ["req", r.id, s.touch_id.available, today.map((x) => [x.id, x.active])],
+    title: r.kind === "connect" ? "Connection request" : "Session request",
+    tb: [h("span", { class: "meta" }, icon("clock"), h("span", {}, "Expires ", live("until", r.expires_at)))],
+    pane: [
+      requestCard(r, r.kind, s),
+      r.kind === "session" ? sec("If you approve", null, h("div", { class: "group icons" },
+        row(tile("terminal"), label("Claude can run commands and read or write files with your permissions.")),
+        row(tile("timer"), label(`Ends after ${duration(idle)} idle, or ${duration(max)} at most.`)),
+        row(tile("stop"), label(desktop ? `You can end it anytime, here or from the ${W.tray}.` : "You can end it anytime, here.")))) : null,
+      r.kind === "session" && today.length ? sec("Earlier requests from Claude today", null, h("div", { class: "group" }, today.map((x) =>
+        row(label(sessTitle(x), `Approved with ${viaShort[x.approved_via] || "—"} · ${clock(x.started)}`), h("span", { class: "val faint" }, x.active ? "Active" : "Ended"))))) : null,
+    ],
+  };
+}
+
+const sessAct = new Map(); // session id → { items, at }
+async function loadSession(id) {
+  try {
+    const r = await api("audit?session=" + encodeURIComponent(id));
+    sessAct.set(id, { items: r.items || [] });
+  } catch { /* keep what we have */ }
+  if (ui.sel === "sess:" + id) render();
+}
+
+function viewSession(s, id) {
+  const now = (s.sessions || []).find((x) => x.id === id);
+  const x = now ? { ...hist.find((y) => y.id === id), ...now, active: true } : hist.find((y) => y.id === id);
+  if (!x) return viewAll(s);
+  const items = (sessAct.get(id) || { items: null }).items;
+  const idle = s.limits.idle_seconds, max = s.limits.max_seconds;
+  const started = x.created_at || x.started;
+  const ends = x.ends_at;
+  const end = x.active ? h("button", { class: "btn small danger", type: "button", onclick: (ev) => busy(ev.currentTarget, async () => {
+    try { await api("sessions/" + encodeURIComponent(id) + "/revoke", {}); toast("Session ended."); } catch { /* already gone */ }
+    await refresh();
+  }) }, icon("stop"), "End session") : null;
+  const counter = (ic, n, one, many) => h("div", { class: "counter" }, tile(ic), h("div", {}, h("b", {}, String(n)), h("span", {}, n === 1 ? one : many)));
+  const lastUsed = x.last_used_at || x.last_used;
+  return {
+    key: ["sess", id, x.active, x.ended, x.idle_expires_at, x.commands, x.reads, x.writes, items && items.length, items && items[0] && items[0].seq],
+    title: [h("span", { class: "selectable" }, sessTitle(x)), h("span", { class: "tag" + (x.active ? " ok" : "") }, x.active ? "Active" : "Ended")],
+    tb: [h("span", { class: "meta" }, x.active ? `Ends ${clock(x.idle_expires_at)} if idle` : x.ended ? "Ended " + clock(x.ended) : ""), end],
+    paneClass: "flush",
+    pane: [
+      h("div", { class: "sess-top" },
+        h("div", { class: "sess-head" },
+          x.active ? liveRing(x.idle_expires_at, idle, { size: 40, stroke: 3, label: true }) : h("span", { class: "ended-mark" }, icon("stop")),
+          h("div", { class: "what" },
+            h("b", {}, `Approved with ${viaShort[x.approved_via] || x.approved_via || "—"} at ${clock(started)}`, x.request_code || x.code ? [" · ", h("code", {}, x.request_code || x.code)] : null),
+            h("span", {}, x.active
+              ? [`Ends after ${duration(idle)} idle, or ${duration(max)} at most${ends ? " (" + clock(ends) + ")" : ""}. Last active `, live("ago", lastUsed), "."]
+              : `Ran from ${clock(started)} to ${clock(x.ended)}.`))),
+        h("div", { class: "group counters" },
+          counter("terminal", x.commands || 0, "command", "commands"),
+          counter("fileText", x.reads || 0, "file read", "files read"),
+          counter("filePen", x.writes || 0, "file written", "files written"))),
+      items === null ? h("div", { class: "log-empty" }, h("span", { class: "waiting center-row" }, spinner(), "Loading…"))
+        : items.length ? h("div", { class: "log-tbl" }, table(items, { withSession: false }))
+          : h("p", { class: "log-empty" }, x.active ? "Session started. Commands and file access appear here live." : "Nothing happened in this session."),
+    ],
+  };
+}
+
+// ---------- app: settings ----------
+
+const notes = {}; // section → { text, tone }, kept across re-renders
+function noteFor(id) {
+  const el = h("p", { class: "note", role: "status" });
+  const n = notes[id];
+  if (n) say(el, n.text, n.tone);
+  el._set = (text, tone = "") => { notes[id] = { text, tone }; say(el, text, tone); };
   return el;
 }
 
-function renderSettings() {
-  const s = state;
-  const c = section("set-claude"), m = section("set-methods"), n = section("set-network"), e = section("set-erase");
-  patch(c._body, JSON.stringify([s.connector, s.connections, ui.keyShown]), () => settingsClaude(s, c._note));
-  patch(m._body, JSON.stringify([s.passkeys, s.totp, s.touch_id, ui.totp, ui.enroll && ui.passkey]), () => settingsMethods(s, m._note));
-  patch(n._body, JSON.stringify([s.network, s.limits]), () => settingsNetwork(s));
-  patch(e._body, "erase" + W.computer, () => settingsErase(e._note));
-  $("set-general-wrap").hidden = !desktop;
-  if (desktop) patch($("set-general"), JSON.stringify(desktop), () => [autostartRow()]);
-  $("footer").textContent = `Sesame ${s.version} · ${s.mode} mode · data in ${s.data_dir}`;
+function viewSettings(s) {
+  const q = ui.settingsQuery.trim().toLowerCase();
+  const sections = [settingsClaude(s), settingsMethods(s), settingsSessions(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsErase()].filter(Boolean);
+  let shown = sections;
+  if (q) {
+    shown = sections.map((el) => {
+      const rows = [...el.querySelectorAll(".row, .modes label")];
+      const head = el.querySelector(".sec-h").textContent.toLowerCase().includes(q);
+      let any = head;
+      if (!head) for (const r of rows) { const hit = r.textContent.toLowerCase().includes(q); r.hidden = !hit; any = any || hit; }
+      return any ? el : null;
+    }).filter(Boolean);
+  }
+  return {
+    key: ["settings", q, s.connector, s.connections, s.passkeys, s.totp, s.touch_id, s.network, s.limits, (s.sessions || []).length,
+      desktop, ui.keyShown, ui.advanced, ui.totp, ui.enroll && ui.enroll.where === "settings" && ui.enroll.link, notes],
+    tbKey: "settings",
+    title: "Settings",
+    tb: [searchBox("Search settings", ui.settingsQuery, (v) => { ui.settingsQuery = v; render(); }, "settings-search")],
+    paneClass: "settings",
+    pane: [...(shown.length ? shown : [h("p", { class: "log-empty" }, `No settings match “${ui.settingsQuery.trim()}”.`)]),
+      h("p", { class: "foot center mt-20 selectable" }, `Sesame ${s.version} · ${s.mode} mode · ${s.data_dir}`)],
+  };
 }
 
-function settingsClaude(s, note) {
+function settingsClaude(s) {
   const c = s.connector;
   const conns = s.connections || [];
+  const note = noteFor("claude");
   const modes = [
-    ["oauth", "Sign in with Sesame", "Claude signs in once and you confirm it. Recommended."],
-    ["key", "Key in a request header", "For Claude accounts with Request headers. Add the key below."],
-    ["url", "URL only", "No sign-in: the secret URL is the only credential. Keep it private."],
+    ["oauth", "Sign in with OAuth", "Claude signs in once; you approve it with your passkey or Touch ID.", "Recommended"],
+    ["key", "Static key header", "For quick testing if your Claude account supports custom request headers."],
+    ["url", "URL only", "No sign-in step — the secret URL is the only credential. Keep it private."],
   ];
-  const keyRow = c.mode === "key" ? h("div", { class: "sub" },
-    h("p", { class: "small muted" }, "Header ", h("code", {}, "Authorization"), " with this value:"),
-    h("div", { class: "copy mt-8" }, h("code", {}, ui.keyShown ? "Bearer " + ui.keyShown : "Bearer ••••••••••••••••••••"),
-      ui.keyShown ? copyButton("Bearer " + ui.keyShown) : null,
-      h("button", { class: "btn small", type: "button", onclick: async () => {
-        if (ui.keyShown) { ui.keyShown = ""; return renderSettings(); }
-        try { ui.keyShown = (await api("connector/key", {})).key; renderSettings(); } catch (e) { say(note, e.message, "err"); }
-      } }, ui.keyShown ? "Hide" : "Show"))) : null;
-  return [
-    h("div", { class: "set-row" }, h("div", { class: "main" },
-      h("div", { class: "title" }, "Connector URL"),
-      c.url ? h("div", { class: "copy mt-8" }, h("code", {}, c.url), copyButton(c.url)) : h("p", { class: "desc" }, "Shown once Sesame is online."),
-      h("p", { class: "desc" }, "In Claude: Customize → Connectors → Add custom connector, named Sesame."))),
-    h("div", { class: "set-row" }, h("div", { class: "main" },
-      h("div", { class: "title" }, "Connected"),
-      conns.length ? h("div", { class: "list sub" }, conns.map((g) => {
-        const btn = h("button", { class: "btn small danger", type: "button" }, "Disconnect");
-        btn.onclick = async () => {
-          if (!await ask({ title: `Disconnect ${g.client}?`, body: "Claude will have to sign in again before it can ask for sessions.", ok: "Disconnect", danger: true })) return;
-          try { await api("connections/" + encodeURIComponent(g.id) + "/revoke", {}); } catch (e) { say(note, e.message, "err"); }
-          refresh();
-        };
-        return h("div", { class: "row" }, h("div", { class: "main" },
-          h("div", { class: "title" }, g.client),
-          h("div", { class: "meta" }, `Approved with ${via[g.approved_via] || g.approved_via} ${ago(g.created_at)} · last used ${ago(g.last_used_at)} · expires ${until(g.expires_at)} if unused`)),
-          h("div", { class: "side" }, btn));
-      })) : h("p", { class: "desc" }, c.mode === "oauth" ? "Nothing connected yet." : c.last_seen ? "Claude last connected " + ago(c.last_seen) + "." : "Claude hasn't connected yet."))),
-    h("details", { class: "more" }, h("summary", {}, "Advanced"), h("div", { class: "body" },
-      h("div", { class: "title" }, "How Claude signs in"),
-      h("div", { class: "modes" }, modes.map(([m, t, d]) => {
-        const input = h("input", { type: "radio", name: "mode", value: m, checked: c.mode === m });
-        input.onchange = async () => {
-          try { await api("connector/mode", { mode: m }); say(note, m === "oauth" ? "Done. If Claude was already connected, remove Sesame in Claude and add it again." : "Done.", "ok"); }
-          catch (e) { say(note, e.message, "err"); }
-          refresh();
-        };
-        return h("label", {}, input, h("span", { class: "t" }, t), h("span", { class: "d" }, d));
-      })),
-      keyRow,
-      h("p", { class: "faint small mt-12" }, "Whichever you choose, every session still needs your approval."),
-      h("hr", { class: "rule" }),
-      h("div", { class: "title" }, "Replace URL and key"),
-      h("p", { class: "desc" }, "If the URL or key may have leaked. Every session ends, Claude is signed out, and you add Sesame to Claude again."),
-      h("div", { class: "actions" }, h("button", { class: "btn danger", type: "button", onclick: async () => {
-        if (!await ask({ title: "Replace URL and key?", body: "Every active session ends and Claude is signed out. You'll add Sesame to Claude again with the new URL.", ok: "Replace", danger: true })) return;
-        try { await api("connector/rotate", {}); ui.keyShown = ""; say(note, "Replaced. Remove the old Sesame connector in Claude and add the new URL.", "ok"); }
-        catch (e) { say(note, e.message, "err"); }
+  const modeName = (modes.find((m) => m[0] === c.mode) || [, c.mode])[1];
+  const advanced = ui.advanced ? h("div", { class: "row adv" }, h("div", { class: "label" },
+    h("div", { class: "modes group-inner" }, modes.map(([m, t, d, tag]) => {
+      const input = h("input", { type: "radio", name: "mode", value: m, checked: c.mode === m });
+      input.onchange = async () => {
+        try {
+          await api("connector/mode", { mode: m });
+          note._set({ oauth: "Switched to OAuth. Remove and re-add the connector in Claude to sign in.", key: "Switched to static key header.", url: "Switched to URL-only mode. Keep the connector URL private." }[m], "ok");
+        } catch (e) { note._set(e.message, "err"); }
         refresh();
-      } }, "Replace URL and key…")))),
-  ];
+      };
+      return h("label", {}, input, h("span", {}, h("span", { class: "t" }, t, tag ? [" ", h("span", { class: "tag" }, tag)] : null), h("span", { class: "d" }, d)));
+    })),
+    c.mode === "key" ? h("div", { class: "mt-12" }, h("p", { class: "small muted" }, "Add an Authorization header with this value:"),
+      h("div", { class: "keyline mt-8" }, h("div", { class: "urlbox" }, h("code", {}, ui.keyShown ? "Bearer " + ui.keyShown : "Bearer ••••••••••••••••••••"),
+        ui.keyShown ? copyButton("Bearer " + ui.keyShown) : null),
+      h("button", { class: "btn small", type: "button", onclick: async () => {
+        if (ui.keyShown) { ui.keyShown = ""; return render(); }
+        try { ui.keyShown = (await api("connector/key", {})).key; render(); } catch (e) { note._set(e.message, "err"); }
+      } }, ui.keyShown ? "Hide" : "Show"))) : null,
+    h("p", { class: "foot" }, "Whichever you choose, every session still needs your approval."),
+    h("div", { class: "rotate mt-12" }, h("span", { class: "label" }, "Replace URL and key", h("span", { class: "sub" }, "Use this if your URL or key may have leaked. Active sessions end immediately, Claude is signed out, and you'll need to re-add Sesame in Claude.")),
+      h("button", { class: "btn small danger", type: "button", onclick: async () => {
+        if (!await ask({ title: "Replace URL and key?", body: "All active sessions will end and you'll need to re-add Sesame in Claude.", ok: "Replace", danger: true })) return;
+        try { await api("connector/rotate", {}); ui.keyShown = ""; note._set("URL and key replaced. Remove the old connector in Claude and add the new URL.", "ok"); } catch (e) { note._set(e.message, "err"); }
+        refresh();
+      } }, "Replace URL and key…")))) : null;
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Claude")),
+    h("div", { class: "group icons" },
+      h("div", { class: "row top" }, tile("link"), h("span", { class: "label" }, "Connector URL",
+        c.url ? urlbox(c.url) : h("span", { class: "sub" }, "Shown once Sesame is online."),
+        h("span", { class: "sub mt-4" }, "In Claude: Customize → Connectors → Add custom connector, named Sesame. (Team/Enterprise: Settings → Connectors.)"))),
+      conns.length ? conns.map((g) => row(tile("message"), label(g.client,
+        `Connected with ${viaShort[g.approved_via] || g.approved_via} ${ago(g.created_at)} · last used ${ago(g.last_used_at)} · expires ${until(g.expires_at)} if unused`),
+      h("button", { class: "btn small danger", type: "button", onclick: async () => {
+        if (!await ask({ title: `Disconnect ${g.client}?`, body: "Claude will need to sign in again before requesting sessions.", ok: "Disconnect", danger: true })) return;
+        try { await api("connections/" + encodeURIComponent(g.id) + "/revoke", {}); } catch (e) { note._set(e.message, "err"); }
+        refresh();
+      } }, "Disconnect")))
+        : row(tile("message"), label("Connected apps", c.mode === "oauth" ? "Nothing connected yet." : c.last_seen ? "Claude last connected " + ago(c.last_seen) + "." : "Claude hasn't connected yet.")),
+      h("button", { class: "row rowbtn", type: "button", "aria-expanded": ui.advanced ? "true" : "false", onclick: () => { ui.advanced = !ui.advanced; render(); } },
+        tile("sliders"), label("Advanced sign-in options"), h("span", { class: "val faint" }, modeName), icon(ui.advanced ? "chevronDown" : "chevronRight")),
+      advanced),
+    note);
 }
 
-function settingsMethods(s, note) {
-  const tid = s.touch_id;
-  const keys = s.passkeys || [];
-  const t = s.totp;
-  const status = (on, onText, offText) => h("span", { class: "tag" }, h("span", { class: "dot " + (on ? "ok" : "") }), on ? onText : offText);
+function settingsMethods(s) {
+  const tid = s.touch_id, ks = s.passkeys || [], t = s.totp;
+  const note = noteFor("methods");
+  const isPhone = (d) => /iphone|ipad|android|pixel|galaxy|phone/i.test(d || "");
+  const on = (yes, a, b) => yes ? h("span", { class: "on-txt" }, h("span", { class: "dot ok" }), a) : h("span", { class: "off-txt" }, b);
+  const addMac = h("button", { class: "btn small", type: "button" }, icon("plus"), "Add on " + W.computer);
+  const addPhone = h("button", { class: "btn small", type: "button" }, icon("qr"), "Connect a phone");
+  addMac.onclick = () => busy(addMac, () => startEnroll("mac", "settings", note));
+  addPhone.onclick = () => busy(addPhone, () => startEnroll("phone", "settings", note));
+  const e = ui.enroll && ui.enroll.where === "settings" ? ui.enroll : null;
+  const enrollPanel = e && e.how === "phone" ? h("div", { class: "row inset" }, h("div", { class: "qr" },
+    h("div", { class: "qrtile" }, h("img", { src: e.qr, alt: "QR code that adds your phone", width: 120, height: 120 })),
+    h("div", { class: "how" }, h("p", {}, "Scan with your phone's camera, then tap ", h("b", {}, "Create passkey"), "."),
+      h("p", { class: "faint small mt-4" }, "Works once. Expires ", live("until", e.expires_at), "."),
+      h("div", { class: "actions" }, copyButton(e.link, "Copy link"), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.enroll = null; render(); } }, "Done"))))) : null;
 
-  const passkeyRows = keys.map((k) => {
-    const btn = h("button", { class: "btn small danger", type: "button" }, "Remove");
-    btn.onclick = async () => {
-      if (!await ask({ title: "Remove this passkey?", body: `“${k.device}” won't be able to approve sessions any more.`, ok: "Remove", danger: true })) return;
-      try { await api("passkeys/" + encodeURIComponent(k.id) + "/delete", {}); say(note, "Passkey removed.", "ok"); }
-      catch (e) { say(note, e.message, "err"); }
-      refresh();
-    };
-    return h("div", { class: "row" }, h("div", { class: "main" },
-      h("div", { class: "title" }, k.device || "Passkey"),
-      h("div", { class: "meta" }, `Added ${ago(k.created_at)} · last used ${ago(k.last_used_at)}`)), h("div", { class: "side" }, btn));
-  });
-  const addMac = h("button", { class: "btn small", type: "button" }, icon("touch"), "Add on " + W.computer);
-  const addPhone = h("button", { class: "btn small", type: "button" }, icon("phone"), "Add a phone");
-  addMac.onclick = () => busy(addMac, () => startEnroll("mac", note));
-  addPhone.onclick = () => busy(addPhone, () => startEnroll("qr", note));
-  const enrollPanel = ui.enroll && ui.passkey === "qr" && !inSetup ? h("div", { class: "inset sub" },
-    h("div", { class: "qr" }, h("img", { src: ui.enroll.qr, alt: "QR code that adds your phone", width: 168, height: 168 }),
-      h("div", { class: "how" }, h("p", {}, "Scan with your phone's camera, then tap ", h("strong", {}, "Create passkey"), "."),
-        h("p", { class: "faint small" }, "Works once, expires " + until(ui.enroll.expires_at) + "."),
-        h("div", { class: "actions" }, copyButton(ui.enroll.link, "Copy link"), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.enroll = null; renderSettings(); } }, "Done"))))) : null;
-
-  let totpBody;
+  let totpPanel = null;
   if (ui.totp) {
-    const input = h("input", { inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, placeholder: "123456", "aria-label": "Current code" });
+    const input = h("input", { inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, placeholder: "123456", "aria-label": "6-digit code" });
     const confirmBtn = h("button", { class: "btn primary", type: "submit" }, "Confirm");
-    const form = h("form", { class: "field mt-12" }, input, confirmBtn,
-      h("button", { class: "btn quiet", type: "button", onclick: () => { ui.totp = null; renderSettings(); } }, "Cancel"));
+    const form = h("form", { class: "inline-form" }, input, confirmBtn, h("button", { class: "btn quiet", type: "button", onclick: () => { ui.totp = null; render(); } }, "Cancel"));
     form.onsubmit = (ev) => {
       ev.preventDefault();
       busy(confirmBtn, async () => {
-        try {
-          await api("totp/confirm", { code: input.value });
-          ui.totp = null;
-          say(note, "Authenticator app is on. You can give Claude a 6-digit code to start a session.", "ok");
-          refresh();
-        } catch (e) { say(note, e.message, "err"); }
+        try { await api("totp/confirm", { code: input.value }); ui.totp = null; note._set("Authenticator app is active. You can now give Claude a 6-digit code to start a session.", "ok"); refresh(); } catch (err) { note._set(err.message, "err"); }
       });
     };
-    totpBody = h("div", { class: "inset sub" }, h("div", { class: "qr" },
-      h("img", { src: ui.totp.qr, alt: "QR code for your authenticator app", width: 168, height: 168 }),
+    totpPanel = h("div", { class: "row inset" }, h("div", { class: "qr" },
+      h("div", { class: "qrtile" }, h("img", { src: ui.totp.qr, alt: "QR code for your authenticator app", width: 120, height: 120 })),
       h("div", { class: "how" },
-        h("p", { class: "small" }, "Scan with your authenticator app (Apple Passwords, 1Password, Google Authenticator…), or enter this key:"),
-        h("div", { class: "copy mt-8" }, h("code", {}, ui.totp.secret), copyButton(ui.totp.secret.replace(/\s/g, ""))),
+        h("p", { class: "small" }, "Scan with 1Password, Apple Passwords, or any authenticator app — or enter this key:"),
+        h("div", { class: "urlbox mt-8" }, h("code", {}, ui.totp.secret), copyButton(ui.totp.secret.replace(/\s/g, ""), "Copy key")),
         h("p", { class: "small mt-12" }, "Then enter the code it shows:"), form)));
-    setTimeout(() => input.focus(), 0);
+    setTimeout(() => { if (document.activeElement === document.body) input.focus(); }, 0);
   }
   const totpBtn = h("button", { class: "btn small", type: "button" }, t.enrolled ? "Replace" : "Set up");
-  totpBtn.onclick = () => busy(totpBtn, async () => {
-    try { ui.totp = await api("totp/begin", {}); renderSettings(); } catch (e) { say(note, e.message, "err"); }
-  });
-  const totpRemove = h("button", { class: "btn small danger", type: "button" }, "Remove");
-  totpRemove.onclick = async () => {
-    if (!await ask({ title: "Remove the authenticator app?", body: "Its codes stop working right away.", ok: "Remove", danger: true })) return;
-    try { await api("totp/remove", {}); say(note, "Authenticator app removed.", "ok"); } catch (e) { say(note, e.message, "err"); }
+  totpBtn.onclick = () => busy(totpBtn, async () => { try { ui.totp = await api("totp/begin", {}); render(); } catch (err) { note._set(err.message, "err"); } });
+  const totpRemove = t.enrolled ? h("button", { class: "btn small danger", type: "button", onclick: async () => {
+    if (!await ask({ title: "Remove the authenticator app?", body: "Its codes will stop working right away.", ok: "Remove", danger: true })) return;
+    try { await api("totp/remove", {}); note._set("Authenticator app removed.", "ok"); } catch (err) { note._set(err.message, "err"); }
     refresh();
-  };
+  } }, "Remove") : null;
 
-  return [
-    h("p", { class: "small muted" }, "Use whichever is handy. The first one you use approves the request."),
-    h("div", { class: "set-row mt-16" }, h("div", { class: "main" },
-      h("div", { class: "title" }, (W.local || "Approval") + " on " + W.computer, status(tid.available, "On", "Unavailable")),
-      h("p", { class: "desc" }, tid.available ? `Approve from the Sesame icon in the ${W.tray}, or from the dashboard. Nothing to set up.` : (tid.detail || "Not available on this computer.")))),
-    h("div", { class: "set-row" }, h("div", { class: "main" },
-      h("div", { class: "title" }, "Passkeys", status(keys.length > 0, keys.length === 1 ? "1 passkey" : keys.length + " passkeys", "None yet")),
-      h("p", { class: "desc" }, "Approve from the link Claude shows in the chat, on your phone or in a browser."),
-      s.approval_page === "tailnet" ? h("p", { class: "desc" }, "Approval pages are limited to your tailnet, so your phone needs Tailscale connected.") : null,
-      keys.length ? h("div", { class: "list sub" }, passkeyRows) : null,
-      h("div", { class: "actions" }, addMac, addPhone), enrollPanel)),
-    h("div", { class: "set-row" }, h("div", { class: "main" },
-      h("div", { class: "title" }, "Authenticator app", status(t.enrolled, "On", "Not set up")),
-      h("p", { class: "desc" }, `Give Claude a 6-digit code and the session starts straight away, as in “connect to ${W.computer.replace("this", "my")}, 603501”. Handy in voice chats.`),
-      totpBody || h("div", { class: "actions" }, totpBtn, t.enrolled ? totpRemove : null))),
-  ];
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Ways to approve"), h("span", { class: "aside" }, "Whichever you use first approves the request.")),
+    h("div", { class: "group icons" },
+      W.local || tid.available ? row(tile("fingerprint"), label(`${W.local || "Approval"} on ${W.computer}`,
+        tid.available ? `Approve from the Sesame icon in the ${W.tray} or this window. Nothing to set up.` : tid.detail || "Not available on this computer."),
+      on(tid.available, "Active", "Unavailable")) : null,
+      ks.map((k) => row(tile(isPhone(k.device) ? "phone" : "laptop"), label(k.device || "Passkey", `Passkey · added ${ago(k.created_at)} · last used ${ago(k.last_used_at)}`),
+        h("button", { class: "btn small", type: "button", onclick: async () => {
+          if (!await ask({ title: `Remove “${k.device || "this passkey"}”?`, body: "That device won't be able to approve sessions anymore.", ok: "Remove", danger: true })) return;
+          try { await api("passkeys/" + encodeURIComponent(k.id) + "/delete", {}); note._set("Passkey removed.", "ok"); } catch (err) { note._set(err.message, "err"); }
+          refresh();
+        } }, "Remove"))),
+      ks.length ? null : row(tile("key"), label("Passkeys", "No passkeys added yet. Approve from the link Claude shows in the chat, on your phone or in a browser.")),
+      h("div", { class: "row btnrow" }, addMac, addPhone),
+      e && e.how === "mac" ? h("div", { class: "row inset" }, h("div", { class: "waiting" }, spinner(), "Finish creating your passkey in the browser tab that just opened."),
+        h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.enroll = null; render(); } }, "Done")) : null,
+      enrollPanel,
+      row(tile("clock"), label("Authenticator app", `Give Claude a 6-digit code to open a session immediately (“connect to ${W.my}, 603501”). Handy in voice chats.`),
+        ui.totp ? null : on(t.enrolled, "Active", "Not set up"), ui.totp ? null : h("span", { class: "side" }, totpBtn, totpRemove)),
+      totpPanel),
+    s.approval_page === "tailnet" ? h("p", { class: "foot" }, "Approval pages are limited to your Tailscale network. Your phone needs Tailscale connected to approve.") : null,
+    note);
+}
+
+function settingsSessions(s) {
+  const n = (s.sessions || []).length;
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Sessions")),
+    h("div", { class: "group icons" },
+      row(tile("timer"), label("Session limits", `Sessions end after ${duration(s.limits.idle_seconds)} idle, or ${duration(s.limits.max_seconds)} at most.`)),
+      row(tile("stop"), label("End all sessions", n ? `${plural(n, "session is", "sessions are")} active right now.` : "No active sessions."),
+        h("button", { class: "btn small danger", type: "button", disabled: !n, onclick: endAll }, "End all sessions"))));
+}
+
+async function endAll() {
+  if (!await ask({ title: "End all sessions?", body: "End all active sessions now? Claude loses access right away.", ok: "End all sessions", danger: true })) return;
+  try { await api("sessions/revoke-all", {}); toast("All sessions ended."); } finally { refresh(); }
 }
 
 function settingsNetwork(s) {
   const n = s.network;
-  const rows = [["Status", n.phase === "ready" ? (n.local ? "Local mode" : "Online") : n.phase.replace(/_/g, " ")]];
-  if (n.origin) rows.push(["Address", n.origin]);
-  if (n.machine) rows.push(["Machine name", n.machine]);
-  if (n.account) rows.push(["Tailscale account", n.account]);
-  rows.push(["Sessions end", `after ${duration(s.limits.idle_seconds)} idle, ${duration(s.limits.max_seconds)} at most`]);
-  return [
-    h("dl", { class: "facts" }, rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-    n.local ? null : h("p", { class: "faint small mt-16" }, `Every HTTPS address goes into a public certificate log, so ${W.computer} uses a name that says nothing about it.`),
-  ];
+  const statusText = n.phase === "ready" ? (n.local ? "Local mode" : "Online") : status(s).text;
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Network")),
+    h("div", { class: "group" },
+      row(label("Status"), h("span", { class: "val" }, h("span", { class: "dot " + status(s).tone }), " ", statusText)),
+      n.origin ? row(label("Address"), h("code", { class: "val selectable" }, n.origin)) : null,
+      n.machine ? row(label("Machine name"), h("code", { class: "val selectable" }, n.machine)) : null,
+      n.account ? row(label("Tailscale account"), h("span", { class: "val selectable" }, n.account)) : null),
+    n.local ? null : h("p", { class: "foot" }, "HTTPS addresses appear in public certificate logs, so Sesame uses a generic machine name by default."));
 }
 
-function settingsErase(note) {
-  const btn = h("button", { class: "btn danger", type: "button" }, "Erase Sesame…");
+function settingsGeneral() {
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "General")), h("div", { class: "group icons" }, autostartRow()));
+}
+
+function settingsErase() {
+  const note = noteFor("erase");
+  const btn = h("button", { class: "btn small danger", type: "button" }, "Erase Sesame…");
   btn.onclick = async () => {
-    if (!await ask({ title: "Erase Sesame and start over?", body: `This signs ${W.computer} out of Tailscale, deletes Sesame's data and ${W.keychain}, ends every session and restarts setup.`, ok: "Erase everything", danger: true })) return;
+    if (!await ask({ title: "Erase Sesame and start over?", body: `This signs ${W.computer} out of Tailscale, deletes Sesame's data and ${W.keychain}, ends every session, and restarts setup.`, ok: "Erase everything", danger: true })) return;
     busy(btn, async () => {
-      try {
-        await api("reset", {});
-        clearInterval(timer);
-        go("erased");
-      } catch (e) { say(note, e.message, "err"); }
+      try { await api("reset", {}); clearInterval(timer); mode = "erased"; render(); } catch (e) { note._set(e.message, "err"); }
     }, "Erasing…");
   };
-  return [
-    h("p", { class: "muted" }, `Sign ${W.computer} out of Tailscale, delete Sesame's data and ${W.keychain}, and go through setup again.`),
-    h("div", { class: "actions" }, btn),
-  ];
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Erase Sesame")),
+    h("div", { class: "group icons" }, row(tile("trash", "danger"), label("Erase Sesame", `Sign ${W.computer} out of Tailscale, delete Sesame's data and ${W.keychain}, and go through setup again.`), btn)), note);
 }
 
-// ---------- navigation ----------
-
-function go(v) {
-  view = v;
-  for (const id of ["setup", "dashboard", "settings", "erased"]) $("view-" + id).hidden = id !== v;
-  $("tabs").hidden = v === "setup" || v === "erased";
-  for (const t of document.querySelectorAll(".tab")) t.setAttribute("aria-current", t.dataset.view === v ? "page" : "false");
-  if (v === "erased") {
-    $("erased-seal").replaceChildren(icon("check"));
-    $("status-dot").className = "dot warn pulse";
-    $("status-text").textContent = "Restarting";
-    $("erased-text").textContent = desktop
-      ? "Sesame is restarting and will open setup in a moment."
-      : "Sesame is restarting, and a new setup page will open in a moment. You can close this tab.";
-    $("erased-links").replaceChildren(ext(state.fix.machines_url, "Tailscale machines", "btn small"), ext(state.fix.policy_url, "Access controls", "btn small"));
-    $("footer").textContent = "";
-    return;
-  }
-  if (v === "dashboard" && auditTop === null) loadAudit(true);
-  render();
-  window.scrollTo(0, 0);
+function renderErased() {
+  const s = state;
+  $("side").replaceChildren(h("div", { class: "side-top" }), h("div", { class: "brand" }, mark(), h("b", {}, "Sesame")),
+    h("div", { class: "side-foot" }, h("span", { class: "dot gold pulse" }), h("div", { class: "who" }, h("b", {}, "Restarting"))));
+  show({
+    key: "erased", title: "Sesame was erased", paneClass: "center-pane",
+    pane: [h("div", { class: "erased" },
+      h("div", { class: "seal" }, icon("check")),
+      h("h2", { class: "mt-16" }, "Sesame was erased"),
+      h("p", { class: "muted mt-8" }, desktop ? "Sesame is restarting and will open setup in a moment." : "Sesame is restarting now, and a new setup page will open in a moment. You can close this tab."),
+      h("p", { class: "foot mt-16" }, "To finish cleaning up in Tailscale, remove the old machine and (if nothing else uses Funnel) the funnel lines in your policy."),
+      h("div", { class: "actions center-row" }, ext(s.fix.machines_url, "Tailscale machines", "btn small"), ext(s.fix.policy_url, "Access controls", "btn small")))],
+  });
 }
-for (const t of document.querySelectorAll(".tab")) t.addEventListener("click", () => go(t.dataset.view));
+
+// ---------- frame ----------
+
+// show puts a view into the title bar, pane and bottom bar, rebuilding only
+// what changed (polling mustn't reset focus, selection or scroll).
+function show(v) {
+  const where = JSON.stringify([mode, mode === "setup" ? v.where : ui.sel]);
+  const key = where + JSON.stringify(v.key);
+  const title = [].concat(v.title || []);
+  patch($("tbar"), where + JSON.stringify(v.tbKey === undefined ? v.key : v.tbKey), () => [h("h1", {}, ...title), ...(v.tb || []).filter(Boolean)]);
+  const pane = $("pane");
+  pane.className = "pane" + (v.paneClass ? " " + v.paneClass : "");
+  // Same view, new data: keep the scroll position.
+  const keep = pane._where === where ? pane.scrollTop : 0;
+  patch(pane, key, () => v.pane.filter(Boolean));
+  if (pane._where !== where || pane.scrollTop !== keep) pane.scrollTop = keep;
+  pane._where = where;
+  const bb = (v.bbar || []).filter(Boolean);
+  $("bbar").hidden = !bb.length;
+  patch($("bbar"), key, () => bb);
+  document.title = mode === "app" && waitingList(state).length ? `(${waitingList(state).length}) Sesame` : "Sesame";
+}
 
 function render() {
-  if (!state || view === "erased") return;
-  renderStatus();
-  if (view === "setup") renderSetup();
-  if (view === "dashboard") renderDashboard();
-  if (view === "settings") renderSettings();
-  $("footer").textContent = `Sesame ${state.version}` + (state.mode === "local" ? " · local mode" : "");
-  if (view === "settings") $("footer").textContent = `Sesame ${state.version} · ${state.mode} mode · data in ${state.data_dir}`;
+  if (!state) return;
+  if (mode === "erased") return renderErased();
+  if (mode === "setup") renderSetup(); else renderApp();
+  tickCertificate();
+  tickLive();
 }
+
+// The app opens views by name (the menu bar: ⌘, → Settings; the tray panel:
+// a session).
+window.sesameShow = (v) => {
+  if (mode !== "app") return;
+  if (v === "settings") select("settings");
+  else if (v === "dashboard") select("all");
+  else if (/^(req|sess):[\w-]+$/.test(v)) select(v);
+};
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "," && mode === "app") { e.preventDefault(); select("settings"); }
+  if ((e.metaKey || e.ctrlKey) && e.key === "f" && mode === "app") {
+    const box = $("all-search") || $("settings-search");
+    if (box) { e.preventDefault(); box.focus(); }
+  }
+});
 
 // ---------- loop ----------
 
+let lastSeq = -1, lastSessions = "";
 async function refresh() {
-  if (view === "erased") return; // Sesame is restarting; this page is done
+  if (mode === "erased") return;
   try {
     state = await api("state");
     $("offline").hidden = true;
     W = words(state.os);
     if (state.desktop && !desktop) {
-      // The Wails runtime lets the app talk to this window (⌘, → Settings).
+      // The Wails runtime lets the app talk to this window.
       import("/wails/runtime.js").catch(() => {});
       document.body.classList.add("desktop", "os-" + state.desktop.os);
       setCopier((text) => api("desktop/copy", { text }));
     }
     desktop = state.desktop;
   } catch {
-    if (view === "erased") return;
+    if (mode === "erased") return;
     $("offline").hidden = false;
     $("offline").replaceChildren(icon("alert"), h("span", {}, "Sesame isn't running. Open Sesame again to reconnect."));
-    $("status-dot").className = "dot err";
-    $("status-text").textContent = "Not running";
     return;
   }
-  if (inSetup === null) {
-    inSetup = !state.setup_done;
-    go(inSetup ? "setup" : "dashboard");
-  } else {
-    render();
+  if (mode === null) {
+    mode = state.setup_done ? "app" : "setup";
+    for (const r of waitingList(state)) if (mode === "app") ui.sel = "req:" + r.id;
   }
-  if (view === "dashboard") {
-    try {
-      const top = await api("audit");
-      const seq = top.items && top.items[0] ? top.items[0].seq : 0;
-      if (seq !== auditTop) { auditTop = seq; loadAudit(true); }
-    } catch { /* ignore */ }
+  const nKeys = (state.passkeys || []).length;
+  if (ui.enroll && (new Date(ui.enroll.expires_at) < Date.now() || nKeys > ui.enroll.count)) {
+    if (nKeys > ui.enroll.count && ui.enroll.where === "settings") { notes.methods = { text: "Passkey added.", tone: "ok" }; }
+    ui.enroll = null;
   }
+  if (mode === "setup" && ui.passkeyHow === "phone" && !ui.enroll && !nKeys) {
+    const list = setupSteps(state);
+    const v = viewingStep(list);
+    if (list[v] && list[v].id === "passkey") startEnroll("phone", "setup");
+  }
+  // History and activity, when something happened.
+  const seq = state.activity_seq || 0;
+  const sess = JSON.stringify((state.sessions || []).map((x) => x.id));
+  if (seq !== lastSeq || sess !== lastSessions) {
+    lastSeq = seq; lastSessions = sess;
+    try { hist = (await api("history")).sessions || []; } catch { /* keep the last */ }
+    if (mode === "app") {
+      loadActivity(false);
+      if (ui.sel.startsWith("sess:")) loadSession(ui.sel.slice(5));
+    }
+  }
+  render();
 }
 
 refresh();
 const timer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
+window.sesameRefresh = refresh;

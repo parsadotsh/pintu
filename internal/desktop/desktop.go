@@ -94,16 +94,17 @@ func New(opts Options) *App {
 	d.main = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "main",
 		Title:     "Sesame",
-		Width:     780,
-		Height:    860,
-		MinWidth:  560,
-		MinHeight: 560,
+		Width:     900,
+		Height:    620,
+		MinWidth:  760,
+		MinHeight: 520,
 		URL:       "/",
 		Hidden:    true, // shown once the app has started (see ShowMain)
 		Mac: application.MacWindow{
-			TitleBar:                application.MacTitleBarHiddenInsetUnified,
-			InvisibleTitleBarHeight: 52,
-			Backdrop:                application.MacBackdropNormal,
+			// The page draws its own title bar (CSS --wails-draggable), so
+			// buttons in it stay clickable.
+			TitleBar: application.MacTitleBarHiddenInsetUnified,
+			Backdrop: application.MacBackdropNormal,
 		},
 		BackgroundColour: background(),
 		KeyBindings: map[string]func(application.Window){

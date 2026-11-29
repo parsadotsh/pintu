@@ -2,7 +2,7 @@
 // once unlocked with one, shows requests, sessions and activity. Every
 // decision is made by the server.
 
-import { $, h, icon, client, say, busy, ago, until, clock, activityRows, via, isMobile, ask } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShort, isMobile, ask, keys } from "/assets/ui.js";
 import { createPasskey, usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const base = location.pathname.replace(/[^/]*$/, "");
@@ -146,8 +146,8 @@ function renderPending(list) {
   for (const r of list) {
     if ($("pending-list").querySelector(`[data-id="${r.id}"]`)) continue;
     const note = h("p", { class: "note", role: "status" });
-    const approve = h("button", { class: "btn primary", type: "button" }, "Approve");
-    const deny = h("button", { class: "btn quiet", type: "button" }, "Deny");
+    const approve = h("button", { class: "btn primary grow", type: "button" }, icon("key"), "Approve");
+    const deny = h("button", { class: "btn", type: "button" }, "Deny");
     approve.onclick = () => busy(approve, async () => {
       say(note, "");
       try {
@@ -161,11 +161,12 @@ function renderPending(list) {
       try { await api("requests/" + encodeURIComponent(r.id) + "/deny", {}); refresh(); }
       catch (e) { say(note, e.message, "err"); }
     });
-    $("pending-list").append(h("div", { class: "panel", "data-id": r.id },
-      h("div", { class: "code-tray" }, h("div", { class: "label" }, "Verification code"), h("div", { class: "code" }, r.code)),
-      r.reason ? h("p", { class: "quote" }, "“" + r.reason + "”") : null,
-      h("p", { class: "faint small mt-12" }, "Requested " + ago(r.created_at) + " · expires " + until(r.expires_at)),
-      h("div", { class: "actions" }, approve, deny), note));
+    $("pending-list").append(h("div", { class: "panel req-card", "data-id": r.id },
+      h("p", { class: "eyebrow" }, h("span", { class: "dot gold" }), "Session request", h("span", { class: "when" }, ago(r.created_at))),
+      h("p", { class: "title" }, r.reason || "Claude wants to use your computer"),
+      h("div", { class: "well mt-12" }, keys(r.code, "md")),
+      h("p", { class: "code-hint" }, "Check that Claude shows the same code. Expires " + until(r.expires_at) + "."),
+      h("div", { class: "actions" }, deny, approve), note));
   }
 }
 
@@ -184,7 +185,7 @@ function renderSessions(list) {
     return h("div", { class: "row" },
       h("div", { class: "main" },
         h("div", { class: "title" }, s.reason || "Session " + s.request_code),
-        h("div", { class: "meta" }, `Since ${clock(s.created_at)} · approved with ${via[s.approved_via] || s.approved_via} · last used ${ago(s.last_used_at)}`)),
+        h("div", { class: "meta" }, `Since ${clock(s.created_at)} · approved with ${viaShort[s.approved_via] || s.approved_via} · last used ${ago(s.last_used_at)}`)),
       h("div", { class: "side" }, btn));
   }));
 }

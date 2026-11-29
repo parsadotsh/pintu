@@ -150,7 +150,7 @@ func Run(ctx context.Context, opts Options) error {
 		Handler: localui.Embedded(a.uiDeps(), &localui.Desktop{
 			OpenURL:   func(u string) error { return a.shell.OpenURL(u) },
 			Copy:      func(t string) error { return a.shell.Copy(t) },
-			ShowMain:  func() { a.shell.ShowMain("") },
+			ShowMain:  func(view string) { a.shell.ShowMain(view) },
 			HidePanel: func() { a.shell.HidePanel() },
 			PanelSize: func(h int) { a.shell.SetPanelHeight(h) },
 			Quit:      func() { a.shell.Quit() },

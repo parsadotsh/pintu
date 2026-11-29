@@ -3,7 +3,7 @@
 // decides. Opened on a phone from the QR code ("elsewhere"), it approves
 // but leaves returning to Claude to the browser that started it.
 
-import { $, icon, client, say, busy, isMobile } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, until, isMobile, keys } from "/assets/ui.js";
 import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const id = location.pathname.split("/").filter(Boolean).pop();
@@ -15,7 +15,6 @@ let acting = false;
 function show(view) {
   for (const v of ["loading", "consent", "done"]) $("view-" + v).hidden = v !== view;
 }
-let waysOpen = false;
 
 function done(kind, title, text) {
   clearInterval(poll);
@@ -56,11 +55,19 @@ async function refresh() {
   }
   show("consent");
   if (info.computer) $("computer").textContent = info.computer;
-  $("code").textContent = info.code;
+  if ($("code").dataset.code !== info.code) { $("code").dataset.code = info.code; $("code").replaceChildren(keys(info.code)); }
+  $("expires").textContent = "Expires " + until(info.expires_at);
+  $("d-app").textContent = info.client_name || "Claude";
+  $("d-return").textContent = info.redirect_host || "";
+  $("d-return-row").hidden = !info.redirect_host;
+  $("d-computer").textContent = info.computer || "";
+  $("d-computer-row").hidden = !info.computer;
+  if (!$("allow").childNodes.length) $("allow").replaceChildren(icon("key"), "Allow with passkey");
+  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, info.code), " with Touch ID in Sesame or from the Sesame icon in the menu bar.");
+  $("o-phone-text").replaceChildren("Scan with your phone to approve ", h("b", { class: "code-inline" }, info.code), " with Face ID or Touch ID.");
 
   const canPasskey = info.passkeys && passkeysSupported();
   $("allow").hidden = !canPasskey;
-  $("deny").className = canPasskey ? "btn quiet" : "btn quiet small";
   $("code-hint").textContent = elsewhere
     ? "Make sure your computer shows the same code."
     : "Make sure Sesame on your computer shows the same code.";
@@ -70,12 +77,9 @@ async function refresh() {
   $("o-phone").hidden = !info.passkeys || !info.qr || elsewhere || isMobile;
   if (!$("o-phone").hidden) $("o-qr").src = info.qr;
   const others = !$("o-touch").hidden || !$("o-phone").hidden;
-  const open = others && (!canPasskey || waysOpen);
-  $("ways").hidden = !open;
-  $("other-link").hidden = !others || open;
+  $("ways").hidden = !others;
+  $("view-consent").classList.toggle("solo", !others);
   $("no-method").hidden = canPasskey || others;
-  // Without a passkey here, the other ways come first and Deny goes last.
-  if (canPasskey) $("msg").before($("actions")); else $("ways").after($("actions"));
 }
 
 $("allow").addEventListener("click", () => {
@@ -111,10 +115,6 @@ $("deny").addEventListener("click", () => {
   });
 });
 
-$("show-other").addEventListener("click", () => {
-  waysOpen = true;
-  refresh();
-});
 
 refresh();
 poll = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);

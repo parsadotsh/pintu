@@ -5,56 +5,58 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F5F5F4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1E" media="(prefers-color-scheme: dark)">
 <title>Connect Claude · Sesame</title>
 <link rel="icon" type="image/png" href="/assets/icon-192.png">
 <link rel="apple-touch-icon" href="/assets/icon-180.png">
 <link rel="stylesheet" href="/assets/app.css">
 <script type="module" src="/oauth/consent.js"></script>
 </head>
-<body class="narrow">
+<body class="web wide">
 <header class="top">
-  <span class="wordmark"><svg class="mark" viewBox="0 0 26 26" aria-hidden="true"><rect class="bg" width="26" height="26" rx="7"/><circle class="fg" cx="13" cy="10.66" r="3.98"/><path class="fg" d="M11.48 11.83h3.04l1.41 7.72h-5.86z"/></svg>Sesame</span>
+  <span class="wordmark"><svg class="mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><defs><linearGradient id="mk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B3B41"/><stop offset="1" stop-color="#17171A"/></linearGradient></defs><rect x=".5" y=".5" width="23" height="23" rx="6.2" fill="url(#mk)" stroke="rgba(255,255,255,.08)"/><path d="M12 5.4C14.9 8 16.1 11.5 16.1 13.9a4.1 4.1 0 0 1-8.2 0C7.9 11.5 9.1 8 12 5.4z" fill="#E4B65A"/></svg>Sesame</span>
 </header>
 <main>
-  <section class="panel" id="view-loading" aria-busy="true">
-    <p class="muted center"><span class="spin"></span></p>
-  </section>
+  <section class="loading" id="view-loading" aria-busy="true"><span class="spin"></span>Loading…</section>
 
-  <section class="panel" id="view-consent" hidden>
-    <p class="eyebrow">One-time connection</p>
-    <h1 class="mt-8">Connect Claude to <span id="computer">this computer</span>?</h1>
-    <p class="muted mt-12">Claude will be able to ask for sessions on this computer. Every session still needs your approval, and you can disconnect Claude at any time.</p>
-    <div class="code-tray mt-20">
-      <div class="label">Verification code</div>
-      <div class="code" id="code"></div>
-    </div>
-    <p class="faint small center mt-8" id="code-hint">Make sure Sesame on your computer shows the same code.</p>
-    <div class="actions stack mt-20" id="actions">
-      <button class="btn primary large" id="allow" type="button">Allow with passkey</button>
-      <button class="btn quiet" id="deny" type="button">Deny</button>
-    </div>
-    <p class="note center" id="msg" role="status"></p>
-    <p class="center mt-12" id="other-link" hidden><button class="link small" id="show-other" type="button">No passkey on this device?</button></p>
-
-    <div class="ways" id="ways" hidden>
-      <div class="way" id="o-touch">
-        <span class="way-icon" id="o-touch-icon"></span>
-        <div><p><strong>On your Mac</strong></p>
-          <p class="muted small">Approve with Touch&nbsp;ID in Sesame, or from the Sesame icon in the menu bar.</p></div>
+  <div class="consent-cols" id="view-consent" hidden>
+    <section class="panel">
+      <p class="eyebrow"><span class="dot gold"></span>One-time connection<span class="when" id="expires"></span></p>
+      <h1 class="mt-8">Connect Claude to <span id="computer">your computer</span>?</h1>
+      <div class="well mt-20" id="code"></div>
+      <p class="code-hint" id="code-hint">Make sure Sesame on your computer shows the same code.</p>
+      <div class="dl">
+        <div class="row"><span class="label">App</span><span class="val" id="d-app"></span></div>
+        <div class="row" id="d-return-row"><span class="label">Returns to</span><span class="val" id="d-return"></span></div>
+        <div class="row" id="d-computer-row"><span class="label">Computer</span><span class="val" id="d-computer"></span></div>
       </div>
-      <div class="way" id="o-phone">
-        <img id="o-qr" alt="QR code for this connection request" width="120" height="120">
-        <div><p><strong>On your phone</strong></p>
-          <p class="muted small">Scan with the camera, then approve with Face&nbsp;ID or Touch&nbsp;ID.</p></div>
+      <p class="muted mt-16">Claude will be able to request sessions on your computer. Every session still requires your approval, and you can disconnect anytime.</p>
+      <div class="actions mt-20" id="actions">
+        <button class="btn large" id="deny" type="button">Deny</button>
+        <button class="btn primary large grow" id="allow" type="button"></button>
       </div>
-      <div class="waiting center-row"><span class="spin"></span>This page continues by itself.</div>
-    </div>
-    <p class="muted small mt-16" id="no-method" hidden>No way to approve is set up yet. Open Sesame on your computer and finish setting it up first.</p>
-  </section>
+      <p class="note center" id="msg" role="status"></p>
+      <p class="muted small mt-16" id="no-method" hidden>No approval method is set up yet. Open Sesame on your computer and add a passkey first.</p>
+    </section>
 
-  <section class="panel center" id="view-done" hidden>
+    <aside class="alt" id="ways" hidden>
+      <p class="sec-h"><span>Other ways to approve</span></p>
+      <div class="group">
+        <div class="row way" id="o-touch">
+          <span class="tile" id="o-touch-icon"></span>
+          <span class="label">Approve on your Mac<span class="sub" id="o-touch-text"></span>
+            <span class="waiting mt-8"><span class="spin"></span>This page continues on its own.</span></span>
+        </div>
+        <div class="row way" id="o-phone">
+          <img id="o-qr" alt="QR code for this connection request" width="104" height="104">
+          <span class="label">No passkey here?<span class="sub" id="o-phone-text"></span></span>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <section class="panel center narrow-panel" id="view-done" hidden>
     <div class="seal" id="done-seal"></div>
     <h1 id="done-title" class="mt-16"></h1>
     <p id="done-text" class="muted mt-8"></p>

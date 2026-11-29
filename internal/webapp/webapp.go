@@ -473,7 +473,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request, route string) {
 	case route == "sessions/revoke-all" && method == http.MethodPost:
 		n := a.opts.Gate.RevokeAll()
 		a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: src,
-			Summary: fmt.Sprintf("All sessions revoked from the approval page (%d ended)", n)})
+			Summary: fmt.Sprintf("All sessions ended from the approval page (%d)", n)})
 		writeJSON(w, map[string]int{"revoked": n})
 	case strings.HasPrefix(route, "sessions/") && strings.HasSuffix(route, "/revoke") && method == http.MethodPost:
 		id := strings.TrimSuffix(strings.TrimPrefix(route, "sessions/"), "/revoke")
@@ -482,7 +482,7 @@ func (a *App) api(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: src,
-			Summary: "Session revoked from the approval page"})
+			Summary: "Session ended from the approval page"})
 		writeJSON(w, map[string]bool{"ok": true})
 	case route == "lock" && method == http.MethodPost:
 		a.dropUIToken(r)

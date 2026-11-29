@@ -48,7 +48,7 @@ func wipe(dataDir string, sec secrets.Store) error {
 // machine out of Tailscale (which removes it from the tailnet), then, once
 // the page has its answer, wipes everything and restarts into first run.
 func (a *App) reset() error {
-	a.audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page", Summary: "Sesame erased"})
+	a.audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: "Sesame erased"})
 	a.gate.RevokeAll()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

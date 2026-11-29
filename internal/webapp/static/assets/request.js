@@ -2,7 +2,7 @@
 // shows in the chat. It shows the request and runs a passkey ceremony; the
 // server decides.
 
-import { $, icon, client, say, until, busy, isMobile } from "/assets/ui.js";
+import { $, h, icon, client, say, ago, until, duration, busy, isMobile, keys } from "/assets/ui.js";
 import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const id = location.pathname.split("/").filter(Boolean).pop();
@@ -38,11 +38,17 @@ function render() {
 
   show("pending");
   $("p-computer").textContent = r.computer || "your computer";
-  $("p-code").textContent = r.code;
+  if (r.computer) { $("host").hidden = false; $("host").replaceChildren(icon("laptop"), r.computer); }
+  if ($("p-code").dataset.code !== r.code) { $("p-code").dataset.code = r.code; $("p-code").replaceChildren(keys(r.code)); }
+  $("p-when").textContent = ago(r.created_at);
+  $("p-fine").replaceChildren(icon("info"), h("span", {}, h("b", {}, "If you approve, "),
+    `Claude can run commands and read or write files with your permissions. Ends after ${duration(r.idle_seconds)} idle, or ${duration(r.max_seconds)} at most. You can end it anytime.`));
+  if (!$("p-approve").childNodes.length) $("p-approve").replaceChildren(icon("key"), "Approve with passkey");
+  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, r.code), " with Touch ID from the Sesame icon in the menu bar.");
   const reason = $("p-reason");
   reason.textContent = r.reason ? "“" + r.reason + "”" : "";
   reason.hidden = !r.reason;
-  $("p-expires").textContent = "Expires " + until(r.expires_at) + ".";
+  $("p-expires").textContent = until(r.expires_at);
 
   const canPasskey = r.passkeys && passkeysSupported();
   $("p-approve").hidden = !canPasskey;
@@ -58,7 +64,7 @@ function render() {
   const open = others && (!canPasskey || waysOpen);
   $("ways").hidden = !open;
   $("other-link").hidden = !others || open;
-  $("p-deny").className = canPasskey ? "btn quiet" : "btn quiet small";
+  $("p-deny").className = canPasskey ? "btn large" : "btn";
   if (!canPasskey && !others) say($("p-note"), "No way to approve is set up yet. Finish setting up Sesame on your computer.", "err");
   // Without a passkey here, the other ways come first and Deny goes last.
   if (canPasskey) $("p-note").before($("p-actions")); else $("ways").after($("p-actions"));

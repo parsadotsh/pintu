@@ -1,5 +1,5 @@
-// Package icon draws Sesame's icons (a keyhole) at any size, so the
-// repository carries no binary image assets.
+// Package icon draws Sesame's icons (a gold seed on a graphite tile) at
+// any size, so the repository carries no binary image assets.
 package icon
 
 import (
@@ -11,32 +11,59 @@ import (
 	"math"
 )
 
-// Brand colours.
+// Brand colours: the tile is a vertical graphite gradient.
 var (
-	Background = color.NRGBA{0x1d, 0x1b, 0x18, 0xff} // warm ink
-	Foreground = color.NRGBA{0xee, 0xd9, 0xb0, 0xff} // sesame
+	TileTop    = color.NRGBA{0x3b, 0x3b, 0x41, 0xff}
+	TileBottom = color.NRGBA{0x17, 0x17, 0x1a, 0xff}
+	Background = color.NRGBA{0x29, 0x29, 0x2d, 0xff} // the tile's middle, for flat uses
+	Foreground = color.NRGBA{0xe4, 0xb6, 0x5a, 0xff} // the seed
 )
 
-// keyhole reports coverage of the unit-square point (x, y) by the keyhole
-// glyph, scaled by s around the centre.
-func keyhole(x, y, s float64) bool {
-	x = (x-0.5)/s + 0.5
-	y = (y-0.5)/s + 0.5
-	const cx, cy, r = 0.5, 0.40, 0.17
-	if (x-cx)*(x-cx)+(y-cy)*(y-cy) <= r*r {
-		return true
-	}
-	// Tapered slot below the circle.
-	const top, bottom = 0.45, 0.78
-	if y >= top && y <= bottom {
-		t := (y - top) / (bottom - top)
-		half := 0.065 + t*0.06
-		return math.Abs(x-cx) <= half
-	}
-	return false
+// The seed, in the 24-unit box of the Sesame mark: a pointed top at
+// (12, 5.4), sides along a cubic curve down to y = 13.9, and a round
+// bottom of radius 4.1 centred at (12, 13.9).
+var seedSide = [4][2]float64{{12, 5.4}, {14.9, 8}, {16.1, 11.5}, {16.1, 13.9}}
+
+func bez(t float64, i int) float64 {
+	u := 1 - t
+	p := seedSide
+	return u*u*u*p[0][i] + 3*u*u*t*p[1][i] + 3*u*t*t*p[2][i] + t*t*t*p[3][i]
 }
 
-// render draws size×size pixels with 4×4 supersampling.
+// seed reports coverage of the unit-square point (x, y) by the seed glyph,
+// scaled by s around the centre of the box.
+func seed(x, y, s float64) bool {
+	x = ((x-0.5)/s + 0.5) * 24
+	y = ((y-0.5)/s + 0.5) * 24
+	const cx, cy, r = 12, 13.9, 4.1
+	switch {
+	case y >= cy:
+		return (x-cx)*(x-cx)+(y-cy)*(y-cy) <= r*r
+	case y < 5.4:
+		return false
+	}
+	// The side's y grows with t: find t for this y, then the half width.
+	lo, hi := 0.0, 1.0
+	for i := 0; i < 24; i++ {
+		mid := (lo + hi) / 2
+		if bez(mid, 1) < y {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+	return math.Abs(x-cx) <= bez(lo, 0)-cx
+}
+
+// tileColour returns the gradient colour at height t (0 top, 1 bottom).
+func tileColour(t float64) color.NRGBA {
+	t = math.Max(0, math.Min(1, t))
+	mix := func(a, b uint8) uint8 { return uint8(float64(a)*(1-t) + float64(b)*t + 0.5) }
+	return color.NRGBA{mix(TileTop.R, TileBottom.R), mix(TileTop.G, TileBottom.G), mix(TileTop.B, TileBottom.B), 0xff}
+}
+
+// render draws size×size pixels with 4×4 supersampling. A zero bg is
+// transparent; otherwise the background is the graphite gradient.
 func render(size int, scale float64, bg, fg color.NRGBA) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	const ss = 4
@@ -47,13 +74,17 @@ func render(size int, scale float64, bg, fg color.NRGBA) *image.NRGBA {
 				for sx := 0; sx < ss; sx++ {
 					x := (float64(px) + (float64(sx)+0.5)/ss) / float64(size)
 					y := (float64(py) + (float64(sy)+0.5)/ss) / float64(size)
-					if keyhole(x, y, scale) {
+					if seed(x, y, scale) {
 						hits++
 					}
 				}
 			}
 			a := float64(hits) / (ss * ss)
-			img.SetNRGBA(px, py, blend(bg, fg, a))
+			b := bg
+			if b.A != 0 {
+				b = tileColour((float64(py) + 0.5) / float64(size))
+			}
+			img.SetNRGBA(px, py, blend(b, fg, a))
 		}
 	}
 	return img
@@ -75,18 +106,18 @@ func encode(img image.Image) []byte {
 	return b.Bytes()
 }
 
-// AppPNG returns the full-bleed app icon (home screen, manifest). The glyph
+// AppPNG returns the full-bleed app icon (home screen, manifest). The seed
 // stays inside the maskable-icon safe zone.
-func AppPNG(size int) []byte { return encode(render(size, 0.9, Background, Foreground)) }
+func AppPNG(size int) []byte { return encode(render(size, 1.0, Background, Foreground)) }
 
 // TrayPNG returns a black-on-transparent template icon for the menu bar.
 func TrayPNG(size int) []byte {
-	return encode(render(size, 1.15, color.NRGBA{}, color.NRGBA{0, 0, 0, 0xff}))
+	return encode(render(size, 1.45, color.NRGBA{}, color.NRGBA{0, 0, 0, 0xff}))
 }
 
 // TrayICO wraps a tray PNG in an ICO container (Windows needs ICO).
 func TrayICO(size int) []byte {
-	p := encode(render(size, 1.15, color.NRGBA{}, color.NRGBA{0xff, 0xff, 0xff, 0xff}))
+	p := encode(render(size, 1.45, color.NRGBA{}, color.NRGBA{0xff, 0xff, 0xff, 0xff}))
 	var b bytes.Buffer
 	dim := byte(size)
 	if size >= 256 {
@@ -102,7 +133,7 @@ func TrayICO(size int) []byte {
 	return b.Bytes()
 }
 
-// MacPNG returns the macOS app icon: the keyhole on a rounded tile inside
+// MacPNG returns the macOS app icon: the seed on a rounded tile inside
 // the standard transparent margin (824 of 1024 points, 22% corner radius).
 func MacPNG(size int) []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
@@ -119,24 +150,25 @@ func MacPNG(size int) []byte {
 	}
 	for py := 0; py < size; py++ {
 		for px := 0; px < size; px++ {
-			tile, glyph := 0, 0
+			cover, glyph := 0, 0
 			for sy := 0; sy < ss; sy++ {
 				for sx := 0; sx < ss; sx++ {
 					x := (float64(px) + (float64(sx)+0.5)/ss) / float64(size)
 					y := (float64(py) + (float64(sy)+0.5)/ss) / float64(size)
 					if inTile(x, y) {
-						tile++
-						if keyhole(x, y, 0.72) {
+						cover++
+						if seed(x, y, 0.8) {
 							glyph++
 						}
 					}
 				}
 			}
-			if tile == 0 {
+			if cover == 0 {
 				continue
 			}
-			c := blend(Background, Foreground, float64(glyph)/float64(tile))
-			c.A = uint8(float64(tile) / (ss * ss) * 255)
+			bg := tileColour((float64(py)/float64(size) - inset) / (1 - 2*inset))
+			c := blend(bg, Foreground, float64(glyph)/float64(cover))
+			c.A = uint8(float64(cover) / (ss * ss) * 255)
 			img.SetNRGBA(px, py, c)
 		}
 	}

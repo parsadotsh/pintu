@@ -1,0 +1,205 @@
+package localui
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/gate"
+)
+
+// Session history for the dashboard: active sessions (from the gate) and
+// recent ended ones, rebuilt from the activity log, each with what Claude
+// did in it.
+
+// SessionSummary is one session in the dashboard's list.
+type SessionSummary struct {
+	ID          string     `json:"id"`
+	RequestID   string     `json:"request_id,omitempty"`
+	Code        string     `json:"code"`
+	Reason      string     `json:"reason"`
+	ApprovedVia string     `json:"approved_via,omitempty"`
+	Started     time.Time  `json:"started"`
+	LastUsed    time.Time  `json:"last_used"`
+	Ended       *time.Time `json:"ended,omitempty"`
+	Active      bool       `json:"active"`
+	IdleEndsAt  *time.Time `json:"idle_ends_at,omitempty"`
+	EndsAt      *time.Time `json:"ends_at,omitempty"`
+	Commands    int        `json:"commands"`
+	Reads       int        `json:"reads"`
+	Writes      int        `json:"writes"`
+}
+
+const historyScan = 5000 // newest activity entries looked at
+
+var (
+	reRequested = regexp.MustCompile(`^Session requested \(([A-Z0-9-]+)\): (.*)$`)
+	reStarted   = regexp.MustCompile(`^Session ([A-Z0-9-]+) started \(approved (.+)\)$`)
+)
+
+func viaFromPhrase(p string) string {
+	switch {
+	case strings.Contains(p, "passkey"):
+		return string(gate.MethodPasskey)
+	case strings.Contains(p, "authenticator"):
+		return string(gate.MethodTOTP)
+	case strings.Contains(p, "Touch ID"), strings.Contains(p, "computer"):
+		return string(gate.MethodLocal)
+	}
+	return ""
+}
+
+// recentActivity returns up to historyScan newest entries.
+func (s *Server) recentActivity() ([]audit.Item, error) {
+	var out []audit.Item
+	var before int64
+	for len(out) < historyScan {
+		page, err := s.d.Audit.Page(before, 500)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		if len(page) < 500 {
+			break
+		}
+		before = page[len(page)-1].Seq
+	}
+	return out, nil
+}
+
+// history lists active sessions and those that ended after since, newest
+// first.
+func (s *Server) history(since time.Time) ([]SessionSummary, error) {
+	items, err := s.recentActivity()
+	if err != nil {
+		return nil, err
+	}
+	reasons := map[string][2]string{} // request id → code, reason
+	byID := map[string]*SessionSummary{}
+	var bulkEnds []time.Time // "all sessions ended" entries without a session id
+	// Oldest first, so later entries update earlier state.
+	for i := len(items) - 1; i >= 0; i-- {
+		e := items[i].Entry
+		switch e.Event {
+		case audit.EventSessionRequested:
+			code, reason := str(e.Detail, "code"), str(e.Detail, "reason")
+			if m := reRequested.FindStringSubmatch(e.Summary); code == "" && m != nil {
+				code, reason = m[1], strings.TrimSuffix(m[2], "—")
+			}
+			reasons[e.RequestID] = [2]string{code, reason}
+		case audit.EventSessionStarted:
+			if e.SessionID == "" {
+				continue
+			}
+			ss := &SessionSummary{ID: e.SessionID, RequestID: e.RequestID, Started: e.Time, LastUsed: e.Time,
+				Code: str(e.Detail, "code"), Reason: str(e.Detail, "reason"), ApprovedVia: str(e.Detail, "approved_via")}
+			if m := reStarted.FindStringSubmatch(e.Summary); m != nil {
+				if ss.Code == "" {
+					ss.Code = m[1]
+				}
+				if ss.ApprovedVia == "" {
+					ss.ApprovedVia = viaFromPhrase(m[2])
+				}
+			}
+			if r, ok := reasons[e.RequestID]; ok {
+				if ss.Code == "" {
+					ss.Code = r[0]
+				}
+				if ss.Reason == "" {
+					ss.Reason = r[1]
+				}
+			}
+			byID[e.SessionID] = ss
+		case audit.EventToolCall:
+			if ss := byID[e.SessionID]; ss != nil {
+				ss.LastUsed = e.Time
+				switch e.Tool {
+				case "run_command":
+					ss.Commands++
+				case "read_file":
+					ss.Reads++
+				case "write_file":
+					ss.Writes++
+				}
+			}
+		case audit.EventSessionEnded:
+			if e.SessionID == "" {
+				bulkEnds = append(bulkEnds, e.Time)
+			} else if ss := byID[e.SessionID]; ss != nil && ss.Ended == nil {
+				t := e.Time
+				ss.Ended = &t
+			}
+		}
+	}
+
+	active := map[string]gate.Session{}
+	for _, sess := range s.d.Gate.Sessions() {
+		active[sess.ID] = sess
+	}
+	var out []SessionSummary
+	for id, ss := range byID {
+		if sess, ok := active[id]; ok {
+			ss.Active, ss.Ended = true, nil
+			ss.LastUsed = sess.LastUsedAt
+			idle, end := sess.IdleExpiresAt, sess.EndsAt
+			ss.IdleEndsAt, ss.EndsAt = &idle, &end
+			if ss.Reason == "" {
+				ss.Reason = sess.Reason
+			}
+			delete(active, id)
+		} else if ss.Ended == nil {
+			// Ended without its own entry (e.g. "end all sessions"): the
+			// first such entry after it was last used, or its last use.
+			t := ss.LastUsed
+			for _, b := range bulkEnds {
+				if !b.Before(ss.LastUsed) {
+					t = b
+					break
+				}
+			}
+			ss.Ended = &t
+		}
+		if ss.Active || ss.Ended.After(since) {
+			out = append(out, *ss)
+		}
+	}
+	// Active sessions older than the scanned activity.
+	for _, sess := range active {
+		idle, end := sess.IdleExpiresAt, sess.EndsAt
+		out = append(out, SessionSummary{ID: sess.ID, Code: sess.RequestCode, Reason: sess.Reason,
+			ApprovedVia: string(sess.ApprovedVia), Started: sess.CreatedAt, LastUsed: sess.LastUsedAt,
+			Active: true, IdleEndsAt: &idle, EndsAt: &end})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Started.After(out[j].Started) })
+	return out, nil
+}
+
+// sessionActivity is the log of one session: its request, approval and
+// everything done in it, newest first.
+func (s *Server) sessionActivity(id string) ([]audit.Item, error) {
+	items, err := s.recentActivity()
+	if err != nil {
+		return nil, err
+	}
+	var requestID string
+	for _, it := range items {
+		if it.SessionID == id && it.RequestID != "" {
+			requestID = it.RequestID
+			break
+		}
+	}
+	var out []audit.Item
+	for _, it := range items {
+		if it.SessionID == id || (requestID != "" && it.RequestID == requestID) {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+func str(m map[string]any, k string) string {
+	v, _ := m[k].(string)
+	return v
+}
