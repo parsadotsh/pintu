@@ -101,3 +101,44 @@ func TrayICO(size int) []byte {
 	b.Write(p)
 	return b.Bytes()
 }
+
+// MacPNG returns the macOS app icon: the keyhole on a rounded tile inside
+// the standard transparent margin (824 of 1024 points, 22% corner radius).
+func MacPNG(size int) []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	const ss = 4
+	const inset, radius = 100.0 / 1024, 185.0 / 1024
+	inTile := func(x, y float64) bool {
+		lo, hi := inset, 1-inset
+		if x < lo || x > hi || y < lo || y > hi {
+			return false
+		}
+		cx := math.Max(lo+radius, math.Min(x, hi-radius))
+		cy := math.Max(lo+radius, math.Min(y, hi-radius))
+		return (x-cx)*(x-cx)+(y-cy)*(y-cy) <= radius*radius
+	}
+	for py := 0; py < size; py++ {
+		for px := 0; px < size; px++ {
+			tile, glyph := 0, 0
+			for sy := 0; sy < ss; sy++ {
+				for sx := 0; sx < ss; sx++ {
+					x := (float64(px) + (float64(sx)+0.5)/ss) / float64(size)
+					y := (float64(py) + (float64(sy)+0.5)/ss) / float64(size)
+					if inTile(x, y) {
+						tile++
+						if keyhole(x, y, 0.72) {
+							glyph++
+						}
+					}
+				}
+			}
+			if tile == 0 {
+				continue
+			}
+			c := blend(Background, Foreground, float64(glyph)/float64(tile))
+			c.A = uint8(float64(tile) / (ss * ss) * 255)
+			img.SetNRGBA(px, py, c)
+		}
+	}
+	return encode(img)
+}

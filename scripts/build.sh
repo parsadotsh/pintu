@@ -58,6 +58,41 @@ ldflags_extra="${ldflags_extra} -X tailscale.com/version.longStamp=${TS_VERSION}
 
 go build -tags "$tags" -ldflags "-s -w -buildid= -X main.version=${VERSION} ${ldflags_extra}" -o "$out" ./cmd/session-gate
 
+if [[ "$GOOS" == darwin ]]; then
+  # The macOS app bundle: the name and icon people see (Touch ID prompts say
+  # "Sesame is trying to …"), no Dock icon (LSUIElement), ad-hoc signed.
+  app="dist/Sesame-${GOARCH}.app"
+  rm -rf "$app"
+  mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+  cp "$out" "$app/Contents/MacOS/Sesame"
+  icons="$(mktemp -d)"
+  GOOS= GOARCH= CGO_ENABLED=0 go run ./scripts/appicon "$icons"
+  iconutil -c icns "$icons/Sesame.iconset" -o "$app/Contents/Resources/Sesame.icns"
+  rm -rf "$icons"
+  short="${VERSION#v}"; [[ "$short" =~ ^[0-9]+(\.[0-9]+)*$ ]] || short="0.0.0"
+  cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.sesame.app</string>
+  <key>CFBundleName</key><string>Sesame</string>
+  <key>CFBundleDisplayName</key><string>Sesame</string>
+  <key>CFBundleExecutable</key><string>Sesame</string>
+  <key>CFBundleIconFile</key><string>Sesame</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${short}</string>
+  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>LSMinimumSystemVersion</key><string>${MACOSX_DEPLOYMENT_TARGET}</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+  codesign --force --sign - "$app" >/dev/null
+  echo "app:       $app"
+fi
+
 {
   echo "version:   ${VERSION}"
   echo "go:        $(go version)"
