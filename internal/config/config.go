@@ -23,7 +23,7 @@ const (
 	ModeFunnel     = "funnel"     // public HTTPS via Tailscale Funnel
 	ModeLocal      = "local"      // http://localhost only, for development
 	ModeProxy      = "proxy"      // the owner's own tunnel or reverse proxy, at PublicURL
-	ModeCloudflare = "cloudflare" // a Cloudflare Tunnel that Sesame runs, at PublicURL
+	ModeCloudflare = "cloudflare" // a Cloudflare Tunnel that Pintu runs, at PublicURL
 )
 
 // Approval page exposure.
@@ -39,14 +39,14 @@ var AnthropicOutboundCIDRs = []string{"160.79.104.0/21", "153.61.208.0/20"}
 
 // Config is the settings file.
 type Config struct {
-	// Mode is how Sesame is reachable: "funnel" (default), "proxy",
+	// Mode is how Pintu is reachable: "funnel" (default), "proxy",
 	// "cloudflare" or "local".
 	Mode string `json:"mode"`
 	// PublicURL is the address Claude uses in modes "proxy" and
-	// "cloudflare", e.g. https://sesame.example.com. Changing it
+	// "cloudflare", e.g. https://pintu.example.com. Changing it
 	// invalidates passkeys.
 	PublicURL string `json:"public_url,omitempty"`
-	// ProxyAddr is where Sesame listens for the tunnel or proxy in modes
+	// ProxyAddr is where Pintu listens for the tunnel or proxy in modes
 	// "proxy" and "cloudflare".
 	ProxyAddr string `json:"proxy_addr,omitempty"`
 	// Hostname is the Tailscale machine name; the public address becomes

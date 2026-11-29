@@ -1,4 +1,4 @@
-/* Sesame's window: a sidebar (setup steps, or requests and sessions), a
+/* Pintu's window: a sidebar (setup steps, or requests and sessions), a
    title bar, a pane, and in setup a bottom bar. Native density. */
 
 html, body.app { height: 100%; }

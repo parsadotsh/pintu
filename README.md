@@ -1,13 +1,13 @@
-# Sesame
+# Pintu
 
 Let Claude use your computer, **but only in sessions you approve**.
 
-Sesame is a desktop app (macOS, Windows, Linux) that gives Claude.ai a
+Pintu is a desktop app (macOS, Windows, Linux) that gives Claude.ai a
 custom connector to your computer: run commands, read and write files.
 Before Claude can do anything it has to ask for a session, and you approve
 it in one of these ways:
 
-* **Touch ID on the computer**: the Sesame panel drops down from the menu
+* **Touch ID on the computer**: the Pintu panel drops down from the menu
   bar with the request and its code. Click *Approve with Touch ID*.
 * **A passkey**, from the link Claude shows in the chat: tap it on your
   phone (or open it on the computer) and confirm with Face ID or Touch ID.
@@ -25,9 +25,9 @@ connector, behind the same session approval. Sessions end after an hour idle (12
 and you can end them at any time. Everything Claude does is in the activity
 log.
 
-There is no Sesame server. Tailscale Funnel gives your computer a stable
+There is no Pintu server. Tailscale Funnel gives your computer a stable
 public HTTPS address; Claude connects to it directly. If you'd rather not
-use Tailscale, Sesame can also run your **Cloudflare Tunnel**, or sit behind
+use Tailscale, Pintu can also run your **Cloudflare Tunnel**, or sit behind
 **your own URL** (any tunnel or reverse proxy); "Other ways to go online…"
 in setup or Settings → Network.
 
@@ -37,14 +37,14 @@ in setup or Settings → Network.
 
 ## Using it
 
-1. **Open Sesame.** Its window walks you through setup; afterwards it lives
+1. **Open Pintu.** Its window walks you through setup; afterwards it lives
    in the menu bar (system tray on Windows and Linux) and opens at login.
-2. **Go online.** Sign in to Tailscale (a free account works). Sesame shows
+2. **Go online.** Sign in to Tailscale (a free account works). Pintu shows
    what your tailnet still needs (MagicDNS, HTTPS certificates, Funnel) all
    at once, with Tailscale's one-click link to turn them on.
 3. **Connect Claude.** In Claude: *Customize → Connectors → Add custom
-   connector*, name it Sesame and paste the URL. Claude opens a Sesame page;
-   approve the connection (the same code shows in Sesame).
+   connector*, name it Pintu and paste the URL. Claude opens a Pintu page;
+   approve the connection (the same code shows in Pintu).
 4. **Add a passkey** (optional where Touch ID works): on the computer, or
    on your phone with a QR code.
 
@@ -56,7 +56,7 @@ and it continues.
 You need Go 1.27.4 (pinned in `go.mod`).
 
 ```sh
-./scripts/build.sh                     # → dist/sesame-<os>-<arch>
+./scripts/build.sh                     # → dist/pintu-<os>-<arch>
 GOOS=windows GOARCH=amd64 ./scripts/build.sh
 GOOS=linux GOARCH=arm64 ./scripts/build.sh
 go test -race ./...
@@ -82,20 +82,20 @@ every platform cross-compiles. Builds are reproducible: see
   It uses Microsoft Edge if Playwright's own Chromium isn't installed
   (`CHANNEL=chromium` to use that instead).
 * The harness build (`go build -tags harness`) also runs the real desktop
-  app with a control port (`SESAME_HARNESS_CONTROL`) for scripted states,
+  app with a control port (`PINTU_HARNESS_CONTROL`) for scripted states,
   requests, and snapshots of the windows. It is never part of a release.
 
 ## Command line
 
 ```
-sesame [--data-dir DIR] [--mode funnel|local] [--headless] [--secrets keychain|file] [--verbose]
-sesame doctor        # checks config, keychain, database, Touch ID; changes nothing
-sesame reset         # erases Sesame (Tailscale sign-in, data, keychain items)
-sesame --version
+pintu [--data-dir DIR] [--mode funnel|local] [--headless] [--secrets keychain|file] [--verbose]
+pintu doctor        # checks config, keychain, database, Touch ID; changes nothing
+pintu reset         # erases Pintu (Tailscale sign-in, data, keychain items)
+pintu --version
 ```
 
 * Data folder (database, `config.json`, log): `~/Library/Application Support/session-gate` on macOS.
-* `--headless`, and Linux without a display, serve Sesame's page on
+* `--headless`, and Linux without a display, serve Pintu's page on
   loopback and print a one-time link to it instead of opening a window.
 * `config.json` is created on the first run with a random, bland machine
   name (HTTPS names are public in certificate logs). Unknown keys are
@@ -104,11 +104,11 @@ sesame --version
 ### Development mode (no Tailscale, no keychain)
 
 ```sh
-go run ./cmd/session-gate --mode=local --headless --data-dir=/tmp/sesame-dev --secrets=file
+go run ./cmd/session-gate --mode=local --headless --data-dir=/tmp/pintu-dev --secrets=file
 ```
 
 This serves Claude's endpoint and the approval pages on `http://localhost:8787`
-and prints a link to Sesame's page. `--secrets=file` keeps secrets in a
+and prints a link to Pintu's page. `--secrets=file` keeps secrets in a
 plaintext file in the data folder: **for development only**.
 
 ## Licence

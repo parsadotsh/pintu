@@ -1,6 +1,6 @@
 {
-  "name": "Sesame",
-  "short_name": "Sesame",
+  "name": "Pintu",
+  "short_name": "Pintu",
   "description": "Approve Claude's sessions on your computer.",
   "start_url": "./",
   "scope": "./",

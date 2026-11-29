@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// A Cloudflare Tunnel that Sesame runs: Sesame listens on a local address
+// A Cloudflare Tunnel that Pintu runs: Pintu listens on a local address
 // (like Proxy) and supervises `cloudflared tunnel run` with the owner's
 // tunnel token. The tunnel's public hostname and its target are set in
 // Cloudflare's dashboard.
@@ -28,7 +28,7 @@ const (
 	PhaseTunnelStopped  Phase = "tunnel_stopped"  // cloudflared exited; Detail says how
 )
 
-// Cloudflare runs Sesame behind a Cloudflare Tunnel.
+// Cloudflare runs Pintu behind a Cloudflare Tunnel.
 type Cloudflare struct {
 	*Proxy
 	Bin   string // path to cloudflared
@@ -45,7 +45,7 @@ var tokenRe = regexp.MustCompile(`eyJ[A-Za-z0-9_\-+/=]{40,}`)
 const ProbeBadToken = "bad_token"
 
 // cloudflared retries forever when Cloudflare refuses its token
-// (`error="Unauthorized: Invalid tunnel secret"`); Sesame stops it instead.
+// (`error="Unauthorized: Invalid tunnel secret"`); Pintu stops it instead.
 var refusedRe = regexp.MustCompile(`Unauthorized: ([^"]+)`)
 
 type refusedError struct{ reason string }

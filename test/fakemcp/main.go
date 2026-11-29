@@ -1,4 +1,4 @@
-// Command fakemcp is a small MCP server for Sesame's tests: a pretend chat
+// Command fakemcp is a small MCP server for Pintu's tests: a pretend chat
 // app with a few tools. It speaks stdio by default, or streamable HTTP with
 // -http.
 //
@@ -42,13 +42,13 @@ func main() {
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_channels", Description: "List the channels you can post in.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ listIn) (*mcp.CallToolResult, any, error) {
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "general, sesame, random"}}}, nil, nil
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "general, pintu, random"}}}, nil, nil
 		})
 	mcp.AddTool(s, &mcp.Tool{Name: "delete_message", Description: "Delete a message.\nIt can't be undone."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in postIn) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "Deleted."}}}, nil, nil
 		})
-	// Same name as Sesame's own tool: Sesame offers it under another name.
+	// Same name as Pintu's own tool: Pintu offers it under another name.
 	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Read a file attached to a message."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in readIn) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "attachment " + in.Path}}}, nil, nil

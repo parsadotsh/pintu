@@ -17,9 +17,9 @@ import (
 	"github.com/parsadotsh/session-gate/internal/store"
 )
 
-// How Sesame goes online: Tailscale Funnel (the default), the owner's own
+// How Pintu goes online: Tailscale Funnel (the default), the owner's own
 // tunnel or reverse proxy ("Your own URL"), or a Cloudflare Tunnel. The
-// route can change while Sesame runs.
+// route can change while Pintu runs.
 
 // makeNetwork returns the network for cfg's mode.
 func (a *App) makeNetwork(cfg config.Config) network {
@@ -63,7 +63,7 @@ func (a *App) saveConfig(f func(*config.Config)) error {
 	return nil
 }
 
-// setRoute switches how Sesame goes online ("funnel", "proxy",
+// setRoute switches how Pintu goes online ("funnel", "proxy",
 // "cloudflare"), keeping the saved public URL and port.
 func (a *App) setRoute(mode string) error {
 	switch mode {
@@ -148,11 +148,11 @@ func (a *App) tunnelLog() []string {
 	return nil
 }
 
-// verifyURL checks that origin reaches this Sesame, through the route in use.
+// verifyURL checks that origin reaches this Pintu, through the route in use.
 func (a *App) verifyURL(ctx context.Context, origin string) (netx.ProbeResult, error) {
 	p := a.proxy()
 	if p == nil {
-		return netx.ProbeResult{}, errors.New("Sesame isn't using its own URL")
+		return netx.ProbeResult{}, errors.New("Pintu isn't using its own URL")
 	}
 	clean, err := netx.CheckURL(origin)
 	if err != nil {
@@ -196,11 +196,11 @@ func (a *App) config() config.Config {
 	return a.cfg
 }
 
-// noteOrigin runs when the network is ready. If Sesame's public address
+// noteOrigin runs when the network is ready. If Pintu's public address
 // changed since passkeys and Claude's connection were set up, those no
 // longer work (passkeys are bound to the address, the connector URL
 // includes it): end the sessions, disconnect Claude and remove the
-// passkeys, so nothing half-works. The owner confirmed this in Sesame
+// passkeys, so nothing half-works. The owner confirmed this in Pintu
 // before changing the address.
 func (a *App) noteOrigin(origin string) {
 	if origin == "" {
@@ -228,7 +228,7 @@ func (a *App) noteOrigin(origin string) {
 		a.web.DeletePasskey(k.ID)
 	}
 	a.logger.Info("moved to a new address", "from", last, "to", origin, "sessions", sessions, "connections", grants, "passkeys", len(keys))
-	a.audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame",
+	a.audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu",
 		Summary: fmt.Sprintf("Moved to %s: %d session(s) ended, Claude disconnected, %d passkey(s) removed", origin, sessions, len(keys))})
 }
 

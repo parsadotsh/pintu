@@ -1,6 +1,6 @@
 // Package router runs the owner's local MCP servers and offers their tools
-// to Claude through Sesame, behind the same session approval as Sesame's own
-// tools. Sesame is the MCP client of each server: a command it starts
+// to Claude through Pintu, behind the same session approval as Pintu's own
+// tools. Pintu is the MCP client of each server: a command it starts
 // (stdio) or a server already listening on this computer (HTTP).
 package router
 
@@ -64,7 +64,7 @@ const (
 	StatusError    = "error"    // failed to start, or stopped
 )
 
-// Reserved names: Sesame's own tools always keep theirs.
+// Reserved names: Pintu's own tools always keep theirs.
 var Reserved = []string{"start_session", "end_session", "run_command", "read_file", "write_file"}
 
 const dbKind = "mcp_server"
@@ -290,7 +290,7 @@ func keep(next, prev map[string]string) map[string]string {
 }
 
 // ErrNoServer is returned for an unknown server id.
-var ErrNoServer = errors.New("that server isn't in Sesame any more")
+var ErrNoServer = errors.New("that server isn't in Pintu any more")
 
 // Remove stops and deletes a server.
 func (r *Router) Remove(id string) error {
@@ -405,7 +405,7 @@ func (r *Router) Configs() []Server {
 	return out
 }
 
-// Log returns the server's recent stderr (stdio servers) and Sesame's notes
+// Log returns the server's recent stderr (stdio servers) and Pintu's notes
 // about it.
 func (r *Router) Log(id string) []string {
 	r.mu.Lock()
@@ -517,7 +517,7 @@ func (r *Router) stop(c *conn) {
 }
 
 func (r *Router) connect(ctx context.Context, cfg Server, log *ring) (*mcp.ClientSession, *exec.Cmd, []*mcp.Tool, error) {
-	client := mcp.NewClient(&mcp.Implementation{Name: "sesame", Title: "Sesame", Version: r.opts.Version}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "pintu", Title: "Pintu", Version: r.opts.Version}, nil)
 	var t mcp.Transport
 	var cmd *exec.Cmd
 	switch cfg.Transport {
@@ -634,7 +634,7 @@ type Exposed struct {
 
 // Exposed returns the enabled tools of the enabled servers, named so that
 // nothing clashes: a tool keeps its own name unless an earlier server (or
-// Sesame) has it, and then gets "<server>__" in front. A server that has
+// Pintu) has it, and then gets "<server>__" in front. A server that has
 // stopped keeps its tools (and so every name stays put): calling one starts
 // it again.
 func (r *Router) Exposed() []Exposed {
@@ -657,7 +657,7 @@ func (r *Router) namesLocked() ([]Exposed, map[string]string) {
 	owner := map[string]string{}
 	for _, n := range Reserved {
 		taken[n] = true
-		owner[n] = "Sesame"
+		owner[n] = "Pintu"
 	}
 	var out []Exposed
 	for _, c := range r.ordered() {
@@ -823,7 +823,7 @@ type ToolView struct {
 	ReadOnly    bool   `json:"read_only,omitempty"`
 	Destructive bool   `json:"destructive,omitempty"`
 	Enabled     bool   `json:"enabled"`
-	ClashWith   string `json:"clash_with,omitempty"` // the server (or "Sesame") that has the name
+	ClashWith   string `json:"clash_with,omitempty"` // the server (or "Pintu") that has the name
 }
 
 // Views returns every server, oldest first.

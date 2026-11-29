@@ -17,7 +17,7 @@ type Found struct {
 	Source  string `json:"source"` // "Claude Desktop", "Claude Code", "Cursor"
 	Key     string `json:"key"`    // its name in that app's config
 	Server  Server `json:"server"`
-	Already bool   `json:"already"` // Sesame has the same server
+	Already bool   `json:"already"` // Pintu has the same server
 	// Unsupported says why it can't be imported ("" if it can).
 	Unsupported string `json:"unsupported,omitempty"`
 }
@@ -52,7 +52,7 @@ func Sources() []Source {
 }
 
 // Discover reads the other apps' configs (read only) and lists their
-// servers, marking those Sesame already has.
+// servers, marking those Pintu already has.
 func Discover(sources []Source, have []Server) []Found {
 	var out []Found
 	for _, src := range sources {
@@ -112,7 +112,7 @@ type entry struct {
 func fromEntry(name string, raw json.RawMessage) (Server, string) {
 	var e entry
 	if err := json.Unmarshal(raw, &e); err != nil {
-		return Server{Name: prettyName(name)}, "Sesame can't read this entry."
+		return Server{Name: prettyName(name)}, "Pintu can't read this entry."
 	}
 	s := Server{Name: prettyName(name), Command: e.Command, Args: e.Args, Env: e.Env, Cwd: e.Cwd, URL: e.URL, Headers: e.Headers}
 	switch {
@@ -125,7 +125,7 @@ func fromEntry(name string, raw json.RawMessage) (Server, string) {
 			return s, "A remote server: add it in Claude as its own connector."
 		}
 	default:
-		return s, "Sesame can't read this entry."
+		return s, "Pintu can't read this entry."
 	}
 	return s, ""
 }

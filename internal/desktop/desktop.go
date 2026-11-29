@@ -1,6 +1,6 @@
-// Package desktop is Sesame's desktop shell (Wails): a tray icon with a
+// Package desktop is Pintu's desktop shell (Wails): a tray icon with a
 // small attached panel for approving requests, and the main window for
-// setup, the dashboard and settings. Both windows load Sesame's own page
+// setup, the dashboard and settings. Both windows load Pintu's own page
 // (package localui) through the Wails asset server, so the page has no
 // network listener at all.
 package desktop
@@ -32,7 +32,7 @@ type Options struct {
 	ConfirmQuit func() (title, message, ok string)
 	// OnQuit runs when the user quits (after any confirmation).
 	OnQuit func()
-	// InstanceID keeps one Sesame per data folder.
+	// InstanceID keeps one Pintu per data folder.
 	InstanceID string
 	// AutostartID registers "open at login"; empty disables it (development
 	// and test instances must never add themselves to the login items).
@@ -67,7 +67,7 @@ const (
 func New(opts Options) *App {
 	d := &App{opts: opts}
 	d.app = application.New(application.Options{
-		Name:        "Sesame",
+		Name:        "Pintu",
 		Description: "Let Claude use this computer, only in sessions you approve.",
 		Icon:        opts.AppIcon,
 		Logger:      opts.Logger,
@@ -78,10 +78,10 @@ func New(opts Options) *App {
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
-		Linux:   application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ProgramName: "sesame"},
+		Linux:   application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ProgramName: "pintu"},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: opts.InstanceID,
-			// Opening Sesame again brings its window forward.
+			// Opening Pintu again brings its window forward.
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { d.ShowMain("") },
 		},
 		OnShutdown: func() {
@@ -93,7 +93,7 @@ func New(opts Options) *App {
 
 	d.main = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:      "main",
-		Title:     "Sesame",
+		Title:     "Pintu",
 		Width:     900,
 		Height:    620,
 		MinWidth:  760,
@@ -113,7 +113,7 @@ func New(opts Options) *App {
 			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
 		},
 	})
-	// Closing the window hides it; Sesame keeps running in the tray.
+	// Closing the window hides it; Pintu keeps running in the tray.
 	d.main.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if d.isQuitting() {
 			return
@@ -124,7 +124,7 @@ func New(opts Options) *App {
 
 	d.panel = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:            "panel",
-		Title:           "Sesame",
+		Title:           "Pintu",
 		Width:           panelWidth,
 		Height:          panelHeight,
 		URL:             "/panel",
@@ -163,18 +163,18 @@ func New(opts Options) *App {
 	} else {
 		d.tray.SetIcon(opts.TrayIcon)
 	}
-	d.tray.SetTooltip("Sesame")
+	d.tray.SetTooltip("Pintu")
 	menu := d.app.NewMenu()
-	menu.Add("Open Sesame").OnClick(func(*application.Context) { d.ShowMain("") })
+	menu.Add("Open Pintu").OnClick(func(*application.Context) { d.ShowMain("") })
 	menu.AddSeparator()
-	menu.Add("Quit Sesame").OnClick(func(*application.Context) { d.Quit() })
+	menu.Add("Quit Pintu").OnClick(func(*application.Context) { d.Quit() })
 	d.tray.SetMenu(menu)
 	d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if opts.BeforeShow != nil {
 			opts.BeforeShow()
 		}
 		if opts.ShowMain {
-			// First run: bring the window forward even when Sesame wasn't
+			// First run: bring the window forward even when Pintu wasn't
 			// launched by a click (a tray app isn't activated by default).
 			d.ShowMain("")
 		}
@@ -189,7 +189,7 @@ func New(opts Options) *App {
 	return d
 }
 
-// Run shows the tray and blocks until Sesame quits. It must run on the
+// Run shows the tray and blocks until Pintu quits. It must run on the
 // main goroutine.
 func (d *App) Run() error { return d.app.Run() }
 
@@ -199,7 +199,7 @@ func (d *App) ShowMain(view string) {
 	application.InvokeAsync(func() {
 		d.panel.Hide()
 		if view != "" {
-			d.main.ExecJS(fmt.Sprintf("window.sesameShow && window.sesameShow(%q)", view))
+			d.main.ExecJS(fmt.Sprintf("window.pintuShow && window.pintuShow(%q)", view))
 		}
 		if d.opts.Quiet {
 			d.main.Show()
@@ -221,7 +221,7 @@ func (d *App) RequestArrived() {
 		if d.main.IsVisible() && d.main.IsFocused() {
 			return
 		}
-		d.panel.ExecJS("window.sesameRefresh && window.sesameRefresh()")
+		d.panel.ExecJS("window.pintuRefresh && window.pintuRefresh()")
 		d.tray.ShowWindow()
 	})
 }
@@ -229,7 +229,7 @@ func (d *App) RequestArrived() {
 // ShowPanel opens the tray panel under the icon.
 func (d *App) ShowPanel() {
 	application.InvokeAsync(func() {
-		d.panel.ExecJS("window.sesameRefresh && window.sesameRefresh()")
+		d.panel.ExecJS("window.pintuRefresh && window.pintuRefresh()")
 		d.tray.ShowWindow()
 	})
 }
@@ -252,10 +252,10 @@ func (d *App) SetPending(n int, headline string) {
 	application.InvokeAsync(func() {
 		if n > 0 {
 			d.tray.SetLabel(fmt.Sprint(n))
-			d.tray.SetTooltip(fmt.Sprintf("Sesame: %d waiting for approval", n))
+			d.tray.SetTooltip(fmt.Sprintf("Pintu: %d waiting for approval", n))
 		} else {
 			d.tray.SetLabel("")
-			d.tray.SetTooltip("Sesame · " + headline)
+			d.tray.SetTooltip("Pintu · " + headline)
 		}
 	})
 }
@@ -271,7 +271,7 @@ func (d *App) Copy(text string) error {
 	return nil
 }
 
-// Autostart reports whether Sesame opens at login.
+// Autostart reports whether Pintu opens at login.
 func (d *App) Autostart() (bool, error) {
 	if d.opts.AutostartID == "" {
 		d.mu.Lock()
@@ -295,7 +295,7 @@ func (d *App) SetAutostart(on bool) error {
 	return d.app.Autostart.Disable()
 }
 
-// Quit quits Sesame, asking first if ConfirmQuit says so. The question is
+// Quit quits Pintu, asking first if ConfirmQuit says so. The question is
 // asked from a goroutine: the dialog itself runs on the main thread.
 func (d *App) Quit() {
 	go func() {

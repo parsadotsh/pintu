@@ -141,7 +141,7 @@ func (a *App) SetOrigin(origin string) error {
 	}
 	wa, err := webauthn.New(&webauthn.Config{
 		RPID:          u.Hostname(),
-		RPDisplayName: "Sesame",
+		RPDisplayName: "Pintu",
 		RPOrigins:     []string{origin},
 	})
 	if err != nil {
@@ -513,7 +513,7 @@ func (a *App) apiEnrollBegin(w http.ResponseWriter, r *http.Request, src string)
 	}
 	if err := readJSON(r, &body); err != nil || !a.enrollmentValid(body.Token) {
 		a.authLockout.Fail("enroll")
-		writeError(w, http.StatusForbidden, "This setup link has expired or was already used. Make a new one in Sesame on your computer.")
+		writeError(w, http.StatusForbidden, "This setup link has expired or was already used. Make a new one in Pintu on your computer.")
 		return
 	}
 	// The enrolment token is bound to the ceremony and consumed when it finishes.

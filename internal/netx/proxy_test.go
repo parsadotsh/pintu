@@ -17,10 +17,10 @@ import (
 
 func TestCheckURL(t *testing.T) {
 	good := map[string]string{
-		"https://sesame.example.com":      "https://sesame.example.com",
-		"sesame.example.com":              "https://sesame.example.com",
-		"https://Sesame.Example.com/":     "https://sesame.example.com",
-		"https://sesame.example.com:8443": "https://sesame.example.com:8443",
+		"https://pintu.example.com":      "https://pintu.example.com",
+		"pintu.example.com":              "https://pintu.example.com",
+		"https://Pintu.Example.com/":     "https://pintu.example.com",
+		"https://pintu.example.com:8443": "https://pintu.example.com:8443",
 	}
 	for in, want := range good {
 		got, err := CheckURL(in)
@@ -28,8 +28,8 @@ func TestCheckURL(t *testing.T) {
 			t.Errorf("%s: %q %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"http://sesame.example.com", "https://sesame.example.com/mcp", "https://1.2.3.4", "https://localhost",
-		"https://sesame", "https://user:pw@sesame.example.com", "", "https://sesame.example.com/?x=1"} {
+	for _, in := range []string{"http://pintu.example.com", "https://pintu.example.com/mcp", "https://1.2.3.4", "https://localhost",
+		"https://pintu", "https://user:pw@pintu.example.com", "", "https://pintu.example.com/?x=1"} {
 		if _, err := CheckURL(in); err == nil {
 			t.Errorf("%s accepted", in)
 		}
@@ -48,8 +48,8 @@ func proxyTo(addr string, scheme string) *http.Client {
 
 func TestProbe(t *testing.T) {
 	p := &Proxy{Addr: "127.0.0.1:0", Logger: slog.New(slog.DiscardHandler)}
-	sesame := httptest.NewServer(p.Handler(http.NotFoundHandler()))
-	defer sesame.Close()
+	pintu := httptest.NewServer(p.Handler(http.NotFoundHandler()))
+	defer pintu.Close()
 
 	// A plain-HTTP stand-in for the tunnel: the client speaks http to it.
 	plain := func(target http.Handler) *http.Client {
@@ -59,7 +59,7 @@ func TestProbe(t *testing.T) {
 		return &http.Client{Timeout: 5 * time.Second, Transport: rewrite{to: u}}
 	}
 	fwd := func(w http.ResponseWriter, r *http.Request) {
-		resp, err := http.Get(sesame.URL + r.URL.Path)
+		resp, err := http.Get(pintu.URL + r.URL.Path)
 		if err != nil {
 			w.WriteHeader(502)
 			return
@@ -71,22 +71,22 @@ func TestProbe(t *testing.T) {
 	}
 
 	p.Client = plain(http.HandlerFunc(fwd))
-	if r := p.Probe(context.Background(), "https://sesame.example.com"); !r.OK() || !r.Cloudflare {
+	if r := p.Probe(context.Background(), "https://pintu.example.com"); !r.OK() || !r.Cloudflare {
 		t.Fatalf("through a working tunnel: %+v", r)
 	}
 	p.Client = plain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) }))
-	if r := p.Probe(context.Background(), "https://sesame.example.com"); r.Code != ProbeUpstream {
+	if r := p.Probe(context.Background(), "https://pintu.example.com"); r.Code != ProbeUpstream {
 		t.Fatalf("502: %+v", r)
 	}
 	p.Client = plain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "<html>ngrok: You are about to visit</html>")
 	}))
-	if r := p.Probe(context.Background(), "https://sesame.example.com"); r.Code != ProbeElsewhere || !strings.Contains(r.Detail, "ngrok") {
+	if r := p.Probe(context.Background(), "https://pintu.example.com"); r.Code != ProbeElsewhere || !strings.Contains(r.Detail, "ngrok") {
 		t.Fatalf("interstitial: %+v", r)
 	}
-	// A different Sesame (or a replay) doesn't count: the nonce must match.
-	p.Client = plain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"sesame":"probe","nonce":"x"}`) }))
-	if r := p.Probe(context.Background(), "https://sesame.example.com"); r.Code != ProbeElsewhere {
+	// A different Pintu (or a replay) doesn't count: the nonce must match.
+	p.Client = plain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"pintu":"probe","nonce":"x"}`) }))
+	if r := p.Probe(context.Background(), "https://pintu.example.com"); r.Code != ProbeElsewhere {
 		t.Fatalf("wrong nonce: %+v", r)
 	}
 	// Nothing listening.
@@ -94,21 +94,21 @@ func TestProbe(t *testing.T) {
 	dead := ln.Addr().String()
 	ln.Close()
 	p.Client = proxyTo(dead, "https")
-	if r := p.Probe(context.Background(), "https://sesame.example.com"); r.Code != ProbeConnect {
+	if r := p.Probe(context.Background(), "https://pintu.example.com"); r.Code != ProbeConnect {
 		t.Fatalf("refused: %+v", r)
 	}
 	// A self-signed certificate.
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(fwd))
 	defer tlsSrv.Close()
 	p.Client = proxyTo(strings.TrimPrefix(tlsSrv.URL, "https://"), "https")
-	if r := p.Probe(context.Background(), "https://sesame.example.com"); r.Code != ProbeTLS {
+	if r := p.Probe(context.Background(), "https://pintu.example.com"); r.Code != ProbeTLS {
 		t.Fatalf("bad certificate: %+v", r)
 	}
-	if r := p.Probe(context.Background(), "http://sesame.example.com"); r.Code != ProbeBadURL {
+	if r := p.Probe(context.Background(), "http://pintu.example.com"); r.Code != ProbeBadURL {
 		t.Fatalf("http: %+v", r)
 	}
 	// Used nonces don't answer again.
-	if resp, _ := http.Get(sesame.URL + ProbePath + "x"); resp.StatusCode != 404 {
+	if resp, _ := http.Get(pintu.URL + ProbePath + "x"); resp.StatusCode != 404 {
 		t.Fatalf("unknown nonce answered %d", resp.StatusCode)
 	}
 }
@@ -160,9 +160,9 @@ func TestProxyRun(t *testing.T) {
 	}
 	wait(PhaseNeedsURL)
 	p.Client = &http.Client{Transport: rewrite{to: &url.URL{Scheme: "http", Host: "127.0.0.1:1"}}, Timeout: 2 * time.Second}
-	p.SetURL("https://sesame.example.com")
+	p.SetURL("https://pintu.example.com")
 	s := wait(PhaseUnreachable)
-	if s.Probe != ProbeConnect || s.Origin != "https://sesame.example.com" || s.Route != RouteProxy {
+	if s.Probe != ProbeConnect || s.Origin != "https://pintu.example.com" || s.Route != RouteProxy {
 		t.Fatalf("unreachable: %+v", s)
 	}
 
@@ -210,7 +210,7 @@ func TestProxySettles(t *testing.T) {
 		seenMu.Unlock()
 		statuses <- s
 	})
-	p.URL = "https://sesame.example.com"
+	p.URL = "https://pintu.example.com"
 	go p.Run(ctx, http.NotFoundHandler())
 	waitFor := func(ph Phase) {
 		t.Helper()

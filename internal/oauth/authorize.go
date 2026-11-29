@@ -97,7 +97,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		redirect = c.RedirectURIs[0]
 	}
 	if !slices.Contains(c.RedirectURIs, redirect) || !slices.Contains(s.opts.RedirectURIs, redirect) {
-		s.errorPage(w, http.StatusBadRequest, "This connection link isn't valid", "The redirect address isn't one Sesame allows.")
+		s.errorPage(w, http.StatusBadRequest, "This connection link isn't valid", "The redirect address isn't one Pintu allows.")
 		return
 	}
 	state := q.Get("state")
@@ -342,8 +342,8 @@ func (s *Server) consentInfo(w http.ResponseWriter, id string) {
 
 var errorTmpl = template.Must(template.New("e").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Sesame</title><link rel="icon" type="image/png" href="/assets/icon-192.png"><link rel="stylesheet" href="/assets/app.css"></head>
-<body class="narrow"><header class="top"><a class="wordmark"><img src="/assets/icon-192.png" alt="" width="24" height="24">Sesame</a></header>
+<meta name="referrer" content="no-referrer"><title>Pintu</title><link rel="icon" type="image/png" href="/assets/icon-192.png"><link rel="stylesheet" href="/assets/app.css"></head>
+<body class="narrow"><header class="top"><a class="wordmark"><img src="/assets/icon-192.png" alt="" width="24" height="24">Pintu</a></header>
 <main><section class="panel center"><h1>{{.Title}}</h1><p class="muted">{{.Detail}}</p><p class="faint">You can close this page.</p></section></main></body></html>`))
 
 func (s *Server) errorPage(w http.ResponseWriter, code int, title, detail string) {

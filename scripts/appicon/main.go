@@ -1,4 +1,4 @@
-// Command appicon writes Sesame's app icon as a macOS .iconset folder (for
+// Command appicon writes Pintu's app icon as a macOS .iconset folder (for
 // iconutil) and as a 256 px PNG, from the same drawing the app uses.
 //
 //	go run ./scripts/appicon <dir>
@@ -17,7 +17,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: appicon <dir>")
 		os.Exit(2)
 	}
-	set := filepath.Join(os.Args[1], "Sesame.iconset")
+	set := filepath.Join(os.Args[1], "Pintu.iconset")
 	if err := os.MkdirAll(set, 0o755); err != nil {
 		panic(err)
 	}

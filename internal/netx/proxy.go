@@ -23,23 +23,23 @@ import (
 	"github.com/parsadotsh/session-gate/internal/clientip"
 )
 
-// Routes: how Sesame is reachable from the internet.
+// Routes: how Pintu is reachable from the internet.
 const (
 	RouteFunnel     = "funnel"     // Tailscale Funnel
 	RouteProxy      = "proxy"      // the owner's own tunnel or reverse proxy, at a URL they give
-	RouteCloudflare = "cloudflare" // a Cloudflare Tunnel that Sesame runs
+	RouteCloudflare = "cloudflare" // a Cloudflare Tunnel that Pintu runs
 	RouteLocal      = "local"      // development
 )
 
 // Phases of the proxy routes.
 const (
 	PhaseNeedsURL    Phase = "needs_url"   // listening; no public URL yet
-	PhaseVerifying   Phase = "verifying"   // checking the public URL reaches Sesame
-	PhaseUnreachable Phase = "unreachable" // the public URL doesn't reach Sesame (Probe says why)
+	PhaseVerifying   Phase = "verifying"   // checking the public URL reaches Pintu
+	PhaseUnreachable Phase = "unreachable" // the public URL doesn't reach Pintu (Probe says why)
 )
 
-// ProbePath is where Sesame answers its own reachability check.
-const ProbePath = "/.well-known/sesame-probe/"
+// ProbePath is where Pintu answers its own reachability check.
+const ProbePath = "/.well-known/pintu-probe/"
 
 // Probe results.
 const (
@@ -48,13 +48,13 @@ const (
 	ProbeDNS       = "dns"         // the name doesn't resolve
 	ProbeConnect   = "connect"     // nothing answered (tunnel or proxy not running)
 	ProbeTLS       = "tls"         // no valid HTTPS certificate
-	ProbeUpstream  = "upstream"    // the proxy answered but couldn't reach Sesame (502, 503, 504, 52x)
+	ProbeUpstream  = "upstream"    // the proxy answered but couldn't reach Pintu (502, 503, 504, 52x)
 	ProbeElsewhere = "elsewhere"   // something else answered (another app, a warning page)
 	ProbeTimeout   = "timeout"     // it took too long
-	ProbeListen    = "port_in_use" // Sesame couldn't listen on its local address
+	ProbeListen    = "port_in_use" // Pintu couldn't listen on its local address
 )
 
-// ProbeResult says whether a public URL reaches this Sesame.
+// ProbeResult says whether a public URL reaches this Pintu.
 type ProbeResult struct {
 	Code       string `json:"code"`
 	Detail     string `json:"detail,omitempty"`     // the technical reason
@@ -74,7 +74,7 @@ func CheckURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return "", errors.New("enter the address, like https://sesame.example.com")
+		return "", errors.New("enter the address, like https://pintu.example.com")
 	}
 	if u.Scheme != "https" {
 		return "", errors.New("the address must start with https://")
@@ -95,7 +95,7 @@ func CheckURL(raw string) (string, error) {
 	return "https://" + strings.ToLower(u.Host), nil
 }
 
-// Proxy serves Sesame on a local address that the owner's own tunnel or
+// Proxy serves Pintu on a local address that the owner's own tunnel or
 // reverse proxy forwards to, and checks that the public URL really reaches
 // it.
 type Proxy struct {
@@ -242,7 +242,7 @@ func (p *Proxy) watch(ctx context.Context) {
 			case cur.Phase == PhaseReady && quiet.IsZero():
 				quiet, wait = time.Now().Add(3*retry), retry
 			default:
-				p.Logger.Info("public address doesn't reach Sesame", "url", st.Origin, "probe", res.Code, "detail", res.Detail)
+				p.Logger.Info("public address doesn't reach Pintu", "url", st.Origin, "probe", res.Code, "detail", res.Detail)
 				p.done(res)
 				wait = 30 * time.Second
 			}
@@ -312,8 +312,8 @@ func forwardedFor(r *http.Request) netip.Addr {
 }
 
 type probeAnswer struct {
-	Sesame string `json:"sesame"`
-	Nonce  string `json:"nonce"`
+	Pintu string `json:"pintu"`
+	Nonce string `json:"nonce"`
 }
 
 func (p *Proxy) answer(w http.ResponseWriter, nonce string) {
@@ -326,10 +326,10 @@ func (p *Proxy) answer(w http.ResponseWriter, nonce string) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(probeAnswer{Sesame: "probe", Nonce: nonce})
+	json.NewEncoder(w).Encode(probeAnswer{Pintu: "probe", Nonce: nonce})
 }
 
-// Probe checks that origin reaches this Sesame: it asks for a one-time path
+// Probe checks that origin reaches this Pintu: it asks for a one-time path
 // that only this process answers.
 func (p *Proxy) Probe(ctx context.Context, origin string) ProbeResult {
 	clean, err := CheckURL(origin)
@@ -364,7 +364,7 @@ func (p *Proxy) Probe(ctx context.Context, origin string) ProbeResult {
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, clean+ProbePath+nonce, nil)
-	req.Header.Set("User-Agent", "Sesame (reachability check)")
+	req.Header.Set("User-Agent", "Pintu (reachability check)")
 	resp, err := c.Do(req)
 	if err != nil {
 		return classify(err)

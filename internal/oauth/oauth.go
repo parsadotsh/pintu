@@ -201,7 +201,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	setSecurityHeaders(w.Header())
 	if s.opts.Origin() == "" || s.opts.Resource() == "" {
-		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Sesame is not online yet.")
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Pintu is not online yet.")
 		return
 	}
 	if !s.ipLimit.Allow(clientip.String(clientip.FromRequest(r))) {
@@ -266,7 +266,7 @@ func (s *Server) servePRM(w http.ResponseWriter, r *http.Request) {
 		"authorization_servers":    []string{s.issuer()},
 		"bearer_methods_supported": []string{"header"},
 		"scopes_supported":         []string{Scope},
-		"resource_name":            "Sesame",
+		"resource_name":            "Pintu",
 	})
 }
 

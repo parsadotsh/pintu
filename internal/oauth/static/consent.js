@@ -1,4 +1,4 @@
-// Sesame: the connect page (OAuth consent). Thin, like the request page:
+// Pintu: the connect page (OAuth consent). Thin, like the request page:
 // it shows the connection request and runs a passkey ceremony; the server
 // decides. Opened on a phone from the QR code ("elsewhere"), it approves
 // but leaves returning to Claude to the browser that started it.
@@ -44,14 +44,14 @@ async function refresh() {
   try {
     info = await api("info");
   } catch (e) {
-    if (e.status === 404) return done("no", "Connection request expired", "Go back to Claude and add Sesame again.");
+    if (e.status === 404) return done("no", "Connection request expired", "Go back to Claude and add Pintu again.");
     return;
   }
   if (info.status !== "pending") {
     if (info.redirect && !elsewhere) return finish(info.redirect, info.status === "approved");
     if (info.status === "approved") return done("ok", "Approved", elsewhere ? "Go back to your computer: Claude is finishing the connection there." : "Returning to Claude…");
     if (info.status === "denied") return done("no", "Connection denied", "You can close this page.");
-    return done("no", "Connection request expired", "Go back to Claude and add Sesame again.");
+    return done("no", "Connection request expired", "Go back to Claude and add Pintu again.");
   }
   show("consent");
   if (info.computer) $("computer").textContent = info.computer;
@@ -63,14 +63,14 @@ async function refresh() {
   $("d-computer").textContent = info.computer || "";
   $("d-computer-row").hidden = !info.computer;
   if (!$("allow").childNodes.length) $("allow").replaceChildren(icon("key"), "Allow with passkey");
-  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, info.code), " with Touch ID in Sesame or from the Sesame icon in the menu bar.");
+  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, info.code), " with Touch ID in Pintu or from the Pintu icon in the menu bar.");
   $("o-phone-text").replaceChildren("Scan with your phone to approve ", h("b", { class: "code-inline" }, info.code), " with Face ID or Touch ID.");
 
   const canPasskey = info.passkeys && passkeysSupported();
   $("allow").hidden = !canPasskey;
   $("code-hint").textContent = elsewhere
     ? "Make sure your computer shows the same code."
-    : "Make sure Sesame on your computer shows the same code.";
+    : "Make sure Pintu on your computer shows the same code.";
 
   $("o-touch-icon").replaceChildren(icon("touch"));
   $("o-touch").hidden = !info.touch_id || elsewhere;

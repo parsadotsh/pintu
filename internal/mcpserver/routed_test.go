@@ -86,16 +86,16 @@ func TestRoutedTools(t *testing.T) {
 
 	// With a session: forwarded without the token.
 	tok := e.startApproved(cs)
-	out, isErr = call(t, cs, "post_message", map[string]any{"session_token": tok, "channel": "sesame", "text": "hi"})
+	out, isErr = call(t, cs, "post_message", map[string]any{"session_token": tok, "channel": "pintu", "text": "hi"})
 	if isErr || out != "posted" {
 		t.Fatalf("call: %q", out)
 	}
-	if _, ok := fr.got["session_token"]; ok || fr.got["channel"] != "sesame" {
+	if _, ok := fr.got["session_token"]; ok || fr.got["channel"] != "pintu" {
 		t.Fatalf("forwarded args: %v", fr.got)
 	}
 	items, _ := e.audit.Page(0, 1)
 	d := items[0].Detail
-	if items[0].Tool != "post_message" || d["server"] != "Discord" || d["title"] != "Post message" || !strings.Contains(d["args"].(string), `channel="sesame"`) {
+	if items[0].Tool != "post_message" || d["server"] != "Discord" || d["title"] != "Post message" || !strings.Contains(d["args"].(string), `channel="pintu"`) {
 		t.Fatalf("audit: %+v", items[0])
 	}
 
@@ -154,14 +154,14 @@ func TestRequestLimit(t *testing.T) {
 }
 
 func TestHostCheck(t *testing.T) {
-	origin := "https://sesame.example.com"
+	origin := "https://pintu.example.com"
 	e := newEnv(t, func(o *Options) { o.Origin = func() string { return origin } })
 	// httptest listens on 127.0.0.1: a loopback listener, like a tunnel's target.
 	for host, want := range map[string]int{
-		"sesame.example.com": 404, // past the Host check (wrong path → 404)
-		"localhost":          404,
-		"127.0.0.1":          404,
-		"evil.example.net":   403,
+		"pintu.example.com": 404, // past the Host check (wrong path → 404)
+		"localhost":         404,
+		"127.0.0.1":         404,
+		"evil.example.net":  403,
 	} {
 		req, _ := http.NewRequest("POST", e.http.URL+"/mcp/wrong", strings.NewReader("{}"))
 		req.Host = host

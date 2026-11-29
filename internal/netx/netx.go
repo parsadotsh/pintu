@@ -41,7 +41,7 @@ const (
 	PhaseError         Phase = "error"
 )
 
-// Checks are the tailnet settings Sesame needs. They are all reported at
+// Checks are the tailnet settings Pintu needs. They are all reported at
 // once so the setup page can show a checklist rather than one error at a
 // time.
 type Checks struct {
@@ -78,7 +78,7 @@ type Status struct {
 	CertAttempt int   `json:"cert_attempt,omitempty"`
 	CertRetryAt int64 `json:"cert_retry_at,omitempty"`
 
-	// Route is how Sesame is reachable (RouteFunnel, RouteProxy, …).
+	// Route is how Pintu is reachable (RouteFunnel, RouteProxy, …).
 	Route string `json:"route,omitempty"`
 	// The proxy routes: the local address the tunnel forwards to, the
 	// result of the last check of the public URL, and when it ran.
@@ -86,7 +86,7 @@ type Status struct {
 	Probe     string `json:"probe,omitempty"`
 	CheckedAt int64  `json:"checked_at,omitempty"`
 	// Cloudflare is in front: requests longer than 100 seconds fail, so
-	// Sesame waits and runs commands for less.
+	// Pintu waits and runs commands for less.
 	Cloudflare bool `json:"cloudflare,omitempty"`
 }
 
@@ -216,7 +216,7 @@ func (f *Funnel) Logout(ctx context.Context) error {
 	return lc.Logout(ctx)
 }
 
-// Evaluate turns Tailscale's status into Sesame's. ready reports whether
+// Evaluate turns Tailscale's status into Pintu's. ready reports whether
 // everything needed for Funnel is in place, so the listener can be opened.
 func Evaluate(st *ipnstate.Status) (s Status, ready bool) {
 	switch {
@@ -410,8 +410,8 @@ func (s stateStore) WriteState(id ipn.StateKey, bs []byte) error {
 }
 
 // LogoutStored signs a stored Tailscale identity out (removing the machine
-// from the tailnet) without serving anything. Used by "sesame reset" when
-// Sesame isn't running.
+// from the tailnet) without serving anything. Used by "pintu reset" when
+// Pintu isn't running.
 func LogoutStored(ctx context.Context, dir string, db *store.DB, logger *slog.Logger) error {
 	logtail.Disable()
 	srv := &tsnet.Server{

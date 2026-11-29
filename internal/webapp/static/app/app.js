@@ -1,4 +1,4 @@
-// Sesame: the phone page (bookmark or Home Screen). Creates passkeys, and
+// Pintu: the phone page (bookmark or Home Screen). Creates passkeys, and
 // once unlocked with one, shows requests, sessions and activity. Every
 // decision is made by the server.
 
@@ -6,7 +6,7 @@ import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShor
 import { createPasskey, usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const base = location.pathname.replace(/[^/]*$/, "");
-let uiToken = sessionStorage.getItem("sesame_ui") || "";
+let uiToken = sessionStorage.getItem("pintu_ui") || "";
 const api = client(base + "api/", { headers: () => (uiToken ? { Authorization: "Bearer " + uiToken } : {}) });
 let refreshTimer = null;
 let auditBefore = 0;
@@ -14,7 +14,7 @@ let auditDay = { lastDay: "" };
 
 function setToken(t) {
   uiToken = t;
-  try { if (t) sessionStorage.setItem("sesame_ui", t); else sessionStorage.removeItem("sesame_ui"); } catch { /* private mode */ }
+  try { if (t) sessionStorage.setItem("pintu_ui", t); else sessionStorage.removeItem("pintu_ui"); } catch { /* private mode */ }
   $("lock").hidden = !t;
 }
 
@@ -71,7 +71,7 @@ function created() {
   $("created-seal").replaceChildren(icon("check"));
   $("created-tip-icon").replaceChildren(icon("info"));
   if (!isMobile) {
-    $("created-body").textContent = "This computer can now approve Claude's sessions. You can close this tab and go back to Sesame.";
+    $("created-body").textContent = "This computer can now approve Claude's sessions. You can close this tab and go back to Pintu.";
     $("created-tip").hidden = true;
     $("created-actions").hidden = true;
     $("lock").hidden = true;
@@ -87,7 +87,7 @@ function locked(enrolled) {
   show("locked");
   if (!enrolled) {
     $("locked-title").textContent = "Not set up yet";
-    $("locked-body").textContent = "Open Sesame on your computer and add a passkey from there.";
+    $("locked-body").textContent = "Open Pintu on your computer and add a passkey from there.";
     $("locked-actions").hidden = true;
     return;
   }

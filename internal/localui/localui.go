@@ -1,6 +1,6 @@
-// Package localui serves Sesame's own page on 127.0.0.1 only: first-run
+// Package localui serves Pintu's own page on 127.0.0.1 only: first-run
 // setup, then the dashboard (requests, sessions, activity) and settings.
-// It is where the owner, sitting at the computer, puts Sesame online, adds
+// It is where the owner, sitting at the computer, puts Pintu online, adds
 // it to Claude, adds passkeys and an authenticator app, and manages
 // sessions.
 //
@@ -90,7 +90,7 @@ type Deps struct {
 	TouchID func() (bool, string)
 	// SetupDone reports whether first-run setup has been completed.
 	SetupDone func() bool
-	// Reset wipes Sesame (Tailscale sign-in, data folder, keychain items)
+	// Reset wipes Pintu (Tailscale sign-in, data folder, keychain items)
 	// and starts it again from first run. It returns once the response may
 	// be sent; the restart happens shortly after.
 	Reset        func() error
@@ -105,7 +105,7 @@ type Deps struct {
 	// last fetched the tool list.
 	Router        *router.Router
 	ToolsListedAt func() time.Time
-	// NetworkControl changes how Sesame goes online; nil where it can't.
+	// NetworkControl changes how Pintu goes online; nil where it can't.
 	NetworkControl *NetworkControl
 }
 
@@ -118,7 +118,7 @@ type Desktop struct {
 	HidePanel func()            // the tray panel
 	PanelSize func(height int)  // fit the tray panel to its content
 	Quit      func()
-	// Autostart: whether Sesame opens at login.
+	// Autostart: whether Pintu opens at login.
 	Autostart    func() (bool, error)
 	SetAutostart func(bool) error
 	OS           string // "darwin", "windows", "linux"
@@ -174,7 +174,7 @@ func Start(d Deps) (*Server, error) {
 }
 
 // Embedded returns the page as a handler for the desktop app's own window
-// (the Wails asset server). It has no network listener: only Sesame's own
+// (the Wails asset server). It has no network listener: only Pintu's own
 // windows can reach it, so the launch link and cookie aren't needed.
 func Embedded(d Deps, desktop *Desktop) http.Handler {
 	s := newServer(d)
@@ -215,7 +215,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.cookie)) != 1 {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprintln(w, "Open this page from the Sesame icon in the menu bar (Open Sesame…).")
+		fmt.Fprintln(w, "Open this page from the Pintu icon in the menu bar (Open Pintu…).")
 		return
 	}
 	s.serve(w, r)
@@ -263,7 +263,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, tok string
 	delete(s.launch, h)
 	s.mu.Unlock()
 	if !ok || time.Now().After(exp) {
-		http.Error(w, "This link has expired. Open Sesame again from its icon in the menu bar.", http.StatusForbidden)
+		http.Error(w, "This link has expired. Open Pintu again from its icon in the menu bar.", http.StatusForbidden)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
@@ -342,7 +342,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		// The first passkey is part of first-run setup and needs no extra
 		// confirmation; adding another one (which could approve sessions
 		// too) asks for Touch ID.
-		if s.d.App.HasPasskeys() && !s.owner(w, r, "add a passkey to Sesame", false) {
+		if s.d.App.HasPasskeys() && !s.owner(w, r, "add a passkey to Pintu", false) {
 			return
 		}
 		link, exp, err := s.d.App.MintEnrollment()
@@ -354,22 +354,22 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(route, "passkeys/") && strings.HasSuffix(route, "/delete") && post:
 		id := strings.TrimSuffix(strings.TrimPrefix(route, "passkeys/"), "/delete")
-		if !s.owner(w, r, "remove a passkey from Sesame", false) {
+		if !s.owner(w, r, "remove a passkey from Pintu", false) {
 			return
 		}
 		if err := s.d.App.DeletePasskey(id); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: "Passkey removed"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu", Summary: "Passkey removed"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "totp/begin" && post:
-		if !s.owner(w, r, "set up an authenticator app for Sesame", false) {
+		if !s.owner(w, r, "set up an authenticator app for Pintu", false) {
 			return
 		}
 		secret := s.d.TOTP.BeginEnrollment()
-		uri := totp.URI(secret, "Sesame", hostLabel(s.d.Network().Origin))
+		uri := totp.URI(secret, "Pintu", hostLabel(s.d.Network().Origin))
 		writeJSON(w, map[string]any{"qr": qrcode.DataURL(uri), "secret": groupSecret(totp.EncodeSecret(secret)), "uri": uri})
 
 	case route == "totp/confirm" && post:
@@ -381,18 +381,18 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, capitalize(err.Error())+".")
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: "Authenticator app set up"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu", Summary: "Authenticator app set up"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "totp/remove" && post:
-		if !s.owner(w, r, "remove the authenticator app from Sesame", false) {
+		if !s.owner(w, r, "remove the authenticator app from Pintu", false) {
 			return
 		}
 		if err := s.d.TOTP.Remove(); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: "Authenticator app removed"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu", Summary: "Authenticator app removed"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "connector/key" && post:
@@ -418,7 +418,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame",
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu",
 			Summary: "Connector authentication: " + label})
 		writeJSON(w, map[string]bool{"ok": true})
 
@@ -428,8 +428,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "That connection has already ended.")
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: "Sesame",
-			Summary: "Claude disconnected in Sesame"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: "Pintu",
+			Summary: "Claude disconnected in Pintu"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "connector/rotate" && post:
@@ -442,7 +442,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		n := s.d.Gate.RevokeAll()
 		c := s.d.OAuth.RevokeAll()
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame",
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu",
 			Summary: fmt.Sprintf("Connector URL and key replaced; %d session(s) ended, %d connection(s) revoked", n, c)})
 		s.changed()
 		writeJSON(w, map[string]bool{"ok": true})
@@ -452,7 +452,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.apiRequest(w, r, id, action)
 
 	case route == "reset" && post:
-		if !s.owner(w, r, "erase Sesame and start over", false) {
+		if !s.owner(w, r, "erase Pintu and start over", false) {
 			return
 		}
 		if err := s.d.Reset(); err != nil {
@@ -472,8 +472,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 
 	case route == "sessions/revoke-all" && post:
 		n := s.d.Gate.RevokeAll()
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "Sesame",
-			Summary: fmt.Sprintf("All sessions ended in Sesame (%d)", n)})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "Pintu",
+			Summary: fmt.Sprintf("All sessions ended in Pintu (%d)", n)})
 		s.changed()
 		writeJSON(w, map[string]int{"revoked": n})
 
@@ -483,8 +483,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "That session has already ended.")
 			return
 		}
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: "Sesame",
-			Summary: "Session ended in Sesame"})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: "Pintu",
+			Summary: "Session ended in Pintu"})
 		s.changed()
 		writeJSON(w, map[string]bool{"ok": true})
 

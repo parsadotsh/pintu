@@ -123,7 +123,7 @@ func LoginPath() string {
 	return pathVal
 }
 
-const pathMarker = "__SESAME_PATH__="
+const pathMarker = "__PINTU_PATH__="
 
 func loginPath() string {
 	base := os.Getenv("PATH")
@@ -189,7 +189,7 @@ func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// ring keeps the last lines a server wrote to stderr, and Sesame's notes.
+// ring keeps the last lines a server wrote to stderr, and Pintu's notes.
 type ring struct {
 	mu      sync.Mutex
 	buf     []string
@@ -230,7 +230,7 @@ func (r *ring) add(line string) {
 	}
 }
 
-// note adds a line from Sesame itself.
+// note adds a line from Pintu itself.
 func (r *ring) note(s string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

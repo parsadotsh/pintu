@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Network is how Sesame is reachable: Tailscale Funnel, the owner's own
+// Network is how Pintu is reachable: Tailscale Funnel, the owner's own
 // tunnel or proxy, or local development.
 type Network interface {
 	Status() Status

@@ -1,4 +1,4 @@
-Sesame's icons are shapes from Lucide (https://lucide.dev).
+Pintu's icons are shapes from Lucide (https://lucide.dev).
 
 ISC License
 

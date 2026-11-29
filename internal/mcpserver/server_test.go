@@ -644,7 +644,7 @@ func TestApprovalWaysInMessage(t *testing.T) {
 	ap = Approvers{Passkeys: 1, TouchID: true}
 	e.totp.enrolled = true
 	out, _ = call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "by opening the link (on their phone or computer) and confirming with their passkey, with Touch ID on their computer, where Sesame shows the request, or by telling you the 6-digit code") {
+	if !strings.Contains(out, "by opening the link (on their phone or computer) and confirming with their passkey, with Touch ID on their computer, where Pintu shows the request, or by telling you the 6-digit code") {
 		t.Fatalf("all methods: %q", out)
 	}
 	if !strings.Contains(out, "Approval link: https://example.test/r/req_") {

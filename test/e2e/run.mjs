@@ -1,4 +1,4 @@
-// Sesame end-to-end: drives every page in a real browser against the
+// Pintu end-to-end: drives every page in a real browser against the
 // harness build, acting as Claude where needed, and screenshots each state.
 //
 //   cd test/e2e && npm install && npx playwright install chromium webkit
@@ -15,7 +15,7 @@ import { Harness, build, buildFakeMCP, fakeHome, fakeCloudflared, tunnelToken, s
 
 const shots = ensureDir(join(root, "test", "e2e", "shots"));
 for (const f of ["light", "dark"]) rmSync(join(shots, f), { recursive: true, force: true });
-const bin = join(root, "test", "e2e", ".sesame-harness");
+const bin = join(root, "test", "e2e", ".pintu-harness");
 const failures = [];
 const consoleErrors = [];
 let shotN = 0;
@@ -25,7 +25,7 @@ function ok(msg) { console.log("  ✓ " + msg); }
 
 async function shot(page, name, { full = true } = {}) {
   await page.waitForTimeout(250);
-  // Sesame's window and panel fill the viewport and scroll inside.
+  // Pintu's window and panel fill the viewport and scroll inside.
   if (await page.evaluate(() => /\b(app|panel-page)\b/.test(document.body.className))) full = false;
   const problems = await audit(page);
   for (const p of problems) fail(`${name}: ${p}`);
@@ -60,7 +60,7 @@ async function main() {
   const fakemcp = join(root, "test", "e2e", ".fakemcp");
   buildFakeMCP(fakemcp);
   // Other apps' MCP configs (for the import flow) come from a made-up home.
-  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891", env: { SESAME_HARNESS_HOME: fakeHome(fakemcp), SESAME_HARNESS_CLOUDFLARED: fakeCloudflared() } });
+  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891", env: { PINTU_HARNESS_HOME: fakeHome(fakemcp), PINTU_HARNESS_CLOUDFLARED: fakeCloudflared() } });
   const launch = await hs.start();
   // Microsoft Edge (Chromium) if Playwright's own Chromium isn't installed.
   const browser = await chromium.launch(process.env.CHANNEL === "chromium" ? {} : { channel: process.env.CHANNEL || "msedge" });
@@ -78,7 +78,7 @@ async function main() {
   }
 
   try {
-    // Sesame's window: the size the desktop app opens at.
+    // Pintu's window: the size the desktop app opens at.
     const mac = await desk.newPage();
     await mac.setViewportSize({ width: 900, height: 620 });
     watch(mac, "setup");
@@ -167,7 +167,7 @@ async function main() {
     await mac.bringToFront();
     await mac.waitForSelector(".req");
     const consentCode = await consent.locator("#code").getAttribute("data-code");
-    assert.equal(await mac.locator(".req .keys").getAttribute("aria-label"), "Verification code " + consentCode, "same code on both pages"); ok("same verification code on the connect page and in Sesame");
+    assert.equal(await mac.locator(".req .keys").getAttribute("aria-label"), "Verification code " + consentCode, "same code on both pages"); ok("same verification code on the connect page and in Pintu");
     await shot(mac, "setup-claude-request");
     await mac.click(".req >> text=Approve with Touch ID");
     await consent.waitForURL(/claude\.ai/, { timeout: 10000 });
@@ -207,7 +207,7 @@ async function main() {
     assert.equal(creds.length, 1);
     await enrollPage.close();
     await mac.bringToFront();
-    await mac.waitForSelector("text=Sesame is ready");
+    await mac.waitForSelector("text=Pintu is ready");
     await shot(mac, "setup-done");
     ok("passkey created on this Mac; setup finished");
 
@@ -360,7 +360,7 @@ async function main() {
     await p4.waitForSelector("#done-title:text('Approved')");
     await shot(p4, "consent-phone-approved");
     await c2.waitForURL(/claude\.ai/, { timeout: 8000 });
-    assert.ok(!p4.url().includes("claude.ai"), "phone stays on Sesame");
+    assert.ok(!p4.url().includes("claude.ai"), "phone stays on Pintu");
     ok("approved on the phone; the computer's browser went back to Claude");
 
     // ---------- tools: the owner's MCP servers ----------
@@ -385,7 +385,7 @@ async function main() {
     assert.ok(post.inputSchema.required.includes("session_token"));
     ok("Claude sees the servers' tools by name; clashes are renamed; each needs session_token");
     await mac.click('.srv-main:has-text("Chat")');
-    await mac.waitForSelector("text=Exposed as chat__read_file to avoid a name clash with Sesame.");
+    await mac.waitForSelector("text=Exposed as chat__read_file to avoid a name clash with Pintu.");
     await shot(mac, "tools-server");
     // Turning a tool off takes it away from Claude.
     await mac.locator('.tool:has-text("Delete message") input').click();
@@ -415,30 +415,30 @@ async function main() {
     ok("added a server by pasting its command");
     // One that can't start: a clear error, and a way to save it anyway.
     await mac.click("text=Add server");
-    await mac.locator("dialog.sheet textarea").fill("sesame-no-such-mcp-xyz --stdio");
+    await mac.locator("dialog.sheet textarea").fill("pintu-no-such-mcp-xyz --stdio");
     await mac.locator("dialog.sheet textarea").dispatchEvent("paste");
     await mac.waitForSelector("text=Filled in from your pasted command.");
     await mac.click("dialog.sheet >> text=Test & add");
-    await mac.waitForSelector("text=Couldn't find “sesame-no-such-mcp-xyz”");
+    await mac.waitForSelector("text=Couldn't find “pintu-no-such-mcp-xyz”");
     assert.ok(await mac.locator("dialog.sheet >> text=Save anyway").isVisible());
     await shot(mac, "tools-add-failed");
     await mac.click("dialog.sheet >> text=Cancel");
     ok("a server that can't start says why");
-    // Claude hasn't fetched the new list yet: Sesame says so until it does.
+    // Claude hasn't fetched the new list yet: Pintu says so until it does.
     await mac.waitForSelector("text=Claude hasn't picked up your latest tool changes yet.");
     await shot(mac, "tools-stale");
     await claude.rpc("tools/list", {});
     await mac.waitForSelector("text=Claude hasn't picked up", { state: "detached", timeout: 8000 });
     ok("the refresh note goes away once Claude lists the tools");
     // Claude uses a routed tool in its session.
-    res = await claude.call("post_message", { session_token: token, channel: "sesame", text: "Deploy is done" });
-    assert.ok(!res.isError && res.text === "Posted to #sesame: Deploy is done", res.text);
+    res = await claude.call("post_message", { session_token: token, channel: "pintu", text: "Deploy is done" });
+    assert.ok(!res.isError && res.text === "Posted to #pintu: Deploy is done", res.text);
     res = await claude.call("list_channels", {});
     assert.ok(res.isError && /session_token/.test(res.text), "no token, no call: " + res.text);
     await mac.click('.navi:has-text("All activity")');
     await mac.click(".seg >> text=Tools");
     await mac.waitForSelector('.log-tbl .tr:has-text("Post message")');
-    assert.match(await mac.locator(".log-tbl .tr").first().textContent(), /Chat.*Post message.*channel="sesame"/);
+    assert.match(await mac.locator(".log-tbl .tr").first().textContent(), /Chat.*Post message.*channel="pintu"/);
     await shot(mac, "activity-tools");
     ok("a routed call runs in the session and shows in the activity log");
     await mac.click('.navi:has-text("Tools")');
@@ -455,10 +455,10 @@ async function main() {
     await mac.waitForSelector("text=Ways to approve");
     await shot(mac, "settings");
     await mac.fill("#settings-search", "passkey");
-    await mac.waitForFunction(() => !document.body.innerText.includes("Erase Sesame"));
+    await mac.waitForFunction(() => !document.body.innerText.includes("Erase Pintu"));
     await shot(mac, "settings-search");
     await mac.fill("#settings-search", "");
-    await mac.waitForSelector("text=Erase Sesame…");
+    await mac.waitForSelector("text=Erase Pintu…");
     ok("settings search");
     await mac.click('button:text-is("Set up")');
     await mac.waitForSelector(".row.inset .qr img");
@@ -477,7 +477,7 @@ async function main() {
     await mac.click("text=Advanced sign-in options");
     await mac.waitForSelector(".modes");
     await shot(mac, "settings-advanced");
-    await mac.click("text=Erase Sesame…");
+    await mac.click("text=Erase Pintu…");
     await mac.waitForSelector("dialog.ask");
     await shot(mac, "settings-erase-confirm", { full: false });
     await mac.click("dialog.ask >> text=Cancel");
@@ -500,12 +500,12 @@ async function main() {
     assert.equal(await mac.locator("dialog.sheet .route-opt").count(), 3);
     await shot(mac, "network-chooser");
     await mac.click('dialog.sheet .route-opt:has-text("Your own URL")');
-    await mac.waitForSelector("text=Move Sesame to a new address?");
+    await mac.waitForSelector("text=Move Pintu to a new address?");
     await shot(mac, "network-move-confirm", { full: false });
     await mac.click("dialog.ask button.primary");
     await mac.waitForSelector("text=Forward HTTPS traffic to this local address:");
     assert.match(await mac.locator(".urlbox code").first().textContent(), /^http:\/\/127\.0\.0\.1:8813$/);
-    await mac.locator(".url-in").fill("https://sesame.example.com/mcp");
+    await mac.locator(".url-in").fill("https://pintu.example.com/mcp");
     await mac.click("text=Verify & go online");
     await mac.waitForSelector("text=Use the domain root only");
     await mac.locator(".url-in").fill("https://down.example.com");
@@ -515,16 +515,16 @@ async function main() {
     await mac.click("text=Verify & go online");
     await mac.waitForSelector("text=The HTTPS certificate for badcert.example.com isn't valid.");
     await shot(mac, "network-proxy-error");
-    await mac.locator(".url-in").fill("https://sesame.example.com");
+    await mac.locator(".url-in").fill("https://pintu.example.com");
     await mac.click("text=Verify & go online");
-    await mac.waitForSelector("text=Reachable at sesame.example.com.");
+    await mac.waitForSelector("text=Reachable at pintu.example.com.");
     await shot(mac, "network-proxy-ready");
     ok("Your own URL: checks the address, says plainly what's wrong, goes online when it works");
     let st = await mac.evaluate(() => fetch("/api/state").then((r) => r.json()));
     assert.equal(st.network.route, "proxy");
     assert.equal(st.passkeys.length, 0, "passkeys removed after the move");
     assert.equal(st.connections.length, 0, "Claude disconnected after the move");
-    assert.ok(st.connector.url.startsWith("https://sesame.example.com/mcp/"));
+    assert.ok(st.connector.url.startsWith("https://pintu.example.com/mcp/"));
     ok("the move ended sessions, disconnected Claude and removed passkeys; the connector URL is new");
     // Cloudflare Tunnel, with a pasted install command.
     await mac.click(".navi.settings-row");
@@ -558,9 +558,9 @@ async function main() {
 
     // ---------- erase ----------
     console.log("\nErase");
-    // Pages on the other "devices" would see Sesame restart under them.
+    // Pages on the other "devices" would see Pintu restart under them.
     for (const pg of phone.pages()) await pg.close();
-    await mac.click("text=Erase Sesame…");
+    await mac.click("text=Erase Pintu…");
     await mac.click("dialog.ask >> text=Erase everything");
     await mac.waitForSelector(".erased");
     await shot(mac, "erased", { full: false });

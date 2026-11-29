@@ -16,7 +16,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/router"
 )
 
-// Router is the owner's MCP servers (package router), whose tools Sesame
+// Router is the owner's MCP servers (package router), whose tools Pintu
 // offers to Claude behind the same session approval.
 type Router interface {
 	Exposed() []router.Exposed
@@ -92,7 +92,7 @@ func routedTool(e router.Exposed) *mcp.Tool {
 	if desc != "" {
 		desc += "\n\n"
 	}
-	desc += fmt.Sprintf("From %s, on the user's computer, through Sesame. Needs session_token from start_session.", e.Server)
+	desc += fmt.Sprintf("From %s, on the user's computer, through Pintu. Needs session_token from start_session.", e.Server)
 
 	ann := &mcp.ToolAnnotations{Title: title}
 	if up.Annotations != nil {
@@ -134,9 +134,9 @@ func (s *Server) routedHandler(name string) mcp.ToolHandler {
 			entry.Detail["error"] = down.Detail
 			s.opts.Audit.Record(entry)
 			if down.HTTP {
-				return toolError("Can't reach the %s MCP server at %s. Ask the user to make sure it's running, or to check Tools → %s in Sesame.", down.Server, down.URL, down.Server), nil
+				return toolError("Can't reach the %s MCP server at %s. Ask the user to make sure it's running, or to check Tools → %s in Pintu.", down.Server, down.URL, down.Server), nil
 			}
-			return toolError("The %s MCP server isn't running (%s). Ask the user to check Tools → %s in Sesame. Do not retry automatically.", down.Server, strings.TrimSuffix(down.Detail, "."), down.Server), nil
+			return toolError("The %s MCP server isn't running (%s). Ask the user to check Tools → %s in Pintu. Do not retry automatically.", down.Server, strings.TrimSuffix(down.Detail, "."), down.Server), nil
 		case err != nil:
 			entry.Outcome = audit.OutcomeError
 			entry.Detail["error"] = err.Error()
@@ -160,7 +160,7 @@ func titleOf(e router.Exposed) string {
 }
 
 // argsSummary is a short, readable form of the arguments for the activity
-// log: `channel="sesame" text="Deploying now…"`.
+// log: `channel="pintu" text="Deploying now…"`.
 func argsSummary(args map[string]any) string {
 	if len(args) == 0 {
 		return ""
@@ -187,7 +187,7 @@ func resultText(r *mcp.CallToolResult, n int) string {
 	return ""
 }
 
-// tools/list: remember when Claude last asked, so Sesame can tell the owner
+// tools/list: remember when Claude last asked, so Pintu can tell the owner
 // whether Claude has seen the latest tools.
 func (s *Server) watchToolsList() {
 	s.mcp.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {

@@ -123,7 +123,7 @@ func (s *Server) startSession(ctx context.Context, req *mcp.CallToolRequest, in 
 // the code was for, for the audit log.
 func (s *Server) checkCode(code, src, label string) *mcp.CallToolResult {
 	if s.opts.TOTP == nil || !s.opts.TOTP.Enrolled() {
-		return toolError("Authenticator codes are not set up in Sesame. Call start_session without totp_code to ask the user to approve instead.")
+		return toolError("Authenticator codes are not set up in Pintu. Call start_session without totp_code to ask the user to approve instead.")
 	}
 	if ok, retry := s.totpLockout.Check("totp"); !ok {
 		return toolError("Too many wrong codes. Code entry is locked for %s. Call start_session without totp_code to ask the user to approve another way.", roundUp(retry))
@@ -183,7 +183,7 @@ func (s *Server) newRequest(reason, src string) *mcp.CallToolResult {
 	ap := s.approvers()
 	ways := s.approvalWays(ap)
 	if len(ways) == 0 {
-		return toolError("Sesame on the user's computer has no way to approve sessions yet. Ask the user to finish setting up Sesame (menu-bar icon → Open Sesame…). Do not retry automatically.")
+		return toolError("Pintu on the user's computer has no way to approve sessions yet. Ask the user to finish setting up Pintu (menu-bar icon → Open Pintu…). Do not retry automatically.")
 	}
 	if !s.startLimit.Allow("") {
 		return toolError("Too many session requests recently. Ask the user to approve or deny the ones already waiting, or try again later. Do not retry automatically.")
@@ -231,7 +231,7 @@ func (s *Server) approvalWays(ap Approvers) []string {
 		ways = append(ways, "by opening the link (on their phone or computer) and confirming with their passkey")
 	}
 	if ap.TouchID {
-		ways = append(ways, "with Touch ID on their computer, where Sesame shows the request")
+		ways = append(ways, "with Touch ID on their computer, where Pintu shows the request")
 	}
 	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
 		ways = append(ways, "by telling you the 6-digit code from their authenticator app")
@@ -318,7 +318,7 @@ func (s *Server) sessionStarted(res gate.ClaimResult, src string) *mcp.CallToolR
 
 session_token: %s
 
-Pass session_token to every other Sesame tool. The session ends after %s without use, %s after it started at the latest (%s), or when the user revokes it. Call end_session when you are done.`,
+Pass session_token to every other Pintu tool. The session ends after %s without use, %s after it started at the latest (%s), or when the user revokes it. Call end_session when you are done.`,
 		sess.ApprovedVia.Describe(), res.Token, humanDuration(cfg.IdleTimeout), humanDuration(cfg.MaxLifetime), sess.EndsAt.UTC().Format("2006-01-02 15:04 UTC"))
 }
 
@@ -381,7 +381,7 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 	s.opts.Audit.Record(entry)
 	out := formatCommand(res, s.opts.Tools.Config().OutputRetention)
 	if res.TimedOut && timeout < asked {
-		out += fmt.Sprintf("\nNote: Sesame is reached through Cloudflare, which ends any request at %d s, so commands here stop after %d s. Start longer work in the background with its output redirected to a file (nohup … > out.log 2>&1 &), then check the file.\n",
+		out += fmt.Sprintf("\nNote: Pintu is reached through Cloudflare, which ends any request at %d s, so commands here stop after %d s. Start longer work in the background with its output redirected to a file (nohup … > out.log 2>&1 &), then check the file.\n",
 			int(s.opts.RequestLimit()/time.Second), int(timeout/time.Second))
 	}
 	return text("%s", out), nil, nil

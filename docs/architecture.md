@@ -1,6 +1,6 @@
-# Sesame: architecture
+# Pintu: architecture
 
-Status: milestone 1. Sesame was called Session Gate; internal names (module
+Status: milestone 1. Pintu was called Session Gate; internal names (module
 path, data folder, keychain service) still use that name.
 
 ## 1. Goal and non-goals
@@ -66,7 +66,7 @@ An approved session has the same power as the owner's user account.
 | `webapp`    | request page, phone page and their API, WebAuthn ceremonies | **yes** |
 | `oauth`     | OAuth authorization server for the connector, consent page | **yes** |
 | `localauth` | macOS LocalAuthentication via cgo | **yes** |
-| `localui`   | Sesame's own page (window, tray panel, or loopback) | yes |
+| `localui`   | Pintu's own page (window, tray panel, or loopback) | yes |
 | `desktop`   | Wails shell: window, tray panel, single instance, open at login | no |
 | `tools`     | run_command / read_file / write_file | no: by design it has full power |
 | `audit`     | append-only, encrypted activity log | no |
@@ -77,7 +77,7 @@ The phone page is deliberately thin. It renders state and runs WebAuthn
 ceremonies. Every decision is made in Go: whether a request can be approved,
 whether an assertion is valid, whether a token grants access.
 
-### 2.1 How Sesame goes online
+### 2.1 How Pintu goes online
 
 Three routes, chosen in setup ("Other ways to go online…") or Settings →
 Network, and switched live (`netx.Switch`):
@@ -85,11 +85,11 @@ Network, and switched live (`netx.Switch`):
 | route | how | trade-offs |
 |-------|-----|------------|
 | **Tailscale Funnel** (default) | built in (tsnet); `<name>.<tailnet>.ts.net` | TLS ends on this computer; Tailscale only relays encrypted bytes |
-| **Your own URL** | Sesame listens on `127.0.0.1:<port>`; the owner's tunnel or reverse proxy (Caddy, zrok, frp, their own cloudflared…) forwards to it | encryption and limits are whatever the owner's setup gives |
-| **Cloudflare Tunnel** | Sesame runs `cloudflared tunnel run` with the owner's tunnel token (stored with the other secrets) and restarts it if it stops | Cloudflare terminates TLS (it can read the traffic); requests end after 100 s |
+| **Your own URL** | Pintu listens on `127.0.0.1:<port>`; the owner's tunnel or reverse proxy (Caddy, zrok, frp, their own cloudflared…) forwards to it | encryption and limits are whatever the owner's setup gives |
+| **Cloudflare Tunnel** | Pintu runs `cloudflared tunnel run` with the owner's tunnel token (stored with the other secrets) and restarts it if it stops | Cloudflare terminates TLS (it can read the traffic); requests end after 100 s |
 
-* **Reachability check.** For the last two, Sesame proves the public URL
-  reaches *this* process: it asks `https://<url>/.well-known/sesame-probe/
+* **Reachability check.** For the last two, Pintu proves the public URL
+  reaches *this* process: it asks `https://<url>/.well-known/pintu-probe/
   <one-time nonce>`, which only it can answer. Failures are told apart
   (DNS, nothing listening, certificate, a proxy error, something else
   answering such as a warning page) and explained. It checks again every 5
@@ -102,13 +102,13 @@ Network, and switched live (`netx.Switch`):
   the command line, so other users' `ps` can't see it, and the token is
   redacted from the tunnel log. When Cloudflare refuses the token
   (`Unauthorized: …`, a wrong secret or a deleted tunnel), cloudflared would
-  retry forever; Sesame stops it and says so.
+  retry forever; Pintu stops it and says so.
 * **Host check.** On a loopback listener (both of these routes), a request
-  must be addressed to `localhost` or to Sesame's own public host: a tunnel
+  must be addressed to `localhost` or to Pintu's own public host: a tunnel
   on this computer forwards the public name, a web page that rebinds some
   other name to 127.0.0.1 can't use it. (The MCP SDK's own check refuses
-  every forwarded request, so Sesame does it instead.)
-* **The address must be HTTPS, a host name, and the root** (no path; Sesame
+  every forwarded request, so Pintu does it instead.)
+* **The address must be HTTPS, a host name, and the root** (no path; Pintu
   serves OAuth discovery at the root, and WebAuthn needs a host name).
 * **Cloudflare's 100 s limit** (seen from the `cf-ray` header, or the route):
   `start_session` then waits 90 s instead of 2 min, and commands are capped
@@ -118,7 +118,7 @@ Network, and switched live (`netx.Switch`):
   comes from `CF-Connecting-IP` or the last `X-Forwarded-For` hop, trusted
   only from loopback.
 * **Moving.** Passkeys are bound to the address, and Claude's connector URL
-  contains it. When the network is ready at a new address, Sesame ends all
+  contains it. When the network is ready at a new address, Pintu ends all
   sessions, disconnects Claude and removes the passkeys (the owner confirmed
   this in a dialog before moving). Touch ID, the authenticator and MCP
   servers are unaffected. The Tailscale sign-in is kept, so moving back is
@@ -236,7 +236,7 @@ authorization spec.
     1. **On the consent page, with a passkey.** The WebAuthn assertion is bound
        to the request (action `authorize`). On a computer, the phone's passkey
        works through the browser's cross-device flow.
-    2. **With Touch ID on the computer**, in Sesame: inline in setup step 2,
+    2. **With Touch ID on the computer**, in Pintu: inline in setup step 2,
        in the tray panel, or on the dashboard.
        The consent page only waits and polls; it never triggers the prompt
        itself, so a stranger's browser can't make Touch ID prompts appear on
@@ -294,7 +294,7 @@ authorization spec.
   to the database at most every 30 s. After a crash a session can only look
   *more* idle, never less.
 * **Ending a session.** Claude can call `end_session`; the owner can end one
-  or all sessions from Sesame's window, the tray panel or the phone page.
+  or all sessions from Pintu's window, the tray panel or the phone page.
   - Ended sessions are remembered by token hash for 24 h. Claude then gets
     "session expired after being idle" rather than "invalid token".
   - Sessions survive a restart. Pending requests don't.
@@ -323,7 +323,7 @@ independently, so any combination can be active.
 
 ### 6.1 Passkeys: the request link, the phone page
 
-* **Enrolment.** Sesame mints a single-use link
+* **Enrolment.** Pintu mints a single-use link
   `https://<host>/app/<app-secret>/#enroll=<token>` and either opens it in the
   default browser ("Create a passkey on this Mac": the passkey is made with
   Touch ID and syncs through iCloud Keychain or a password manager) or shows
@@ -393,7 +393,7 @@ independently, so any combination can be active.
 
 ### 6.3 Touch ID on the computer
 
-When a request arrives and Sesame's window isn't in front, the **tray panel**
+When a request arrives and Pintu's window isn't in front, the **tray panel**
 opens by itself under the menu-bar icon: reason, code, *Approve with Touch
 ID*, *Deny*. It is a non-activating panel (an `NSPanel`): it never takes the
 keyboard from the app in use, has no default button, and closes once the
@@ -402,28 +402,28 @@ calls `LAContext evaluatePolicy:LAPolicyDeviceOwnerAuthentication` (Touch ID,
 Apple Watch or the account password); the prompt is dismissed if another
 method decides first.
 
-The same check protects these actions in Sesame's window:
+The same check protects these actions in Pintu's window:
 - adding a second (or later) passkey;
 - revealing the connector key;
 - changing how Claude signs in;
 - replacing the URL and key;
 - setting up or removing TOTP;
 - removing a passkey;
-- erasing Sesame.
+- erasing Pintu.
 
 There is no local approval on Linux or Windows yet (Windows Hello is next).
 There, the passkey step comes before *Connect Claude* in setup, the panel
 offers *Approve in browser* (the request link), and setup actions rely on the
 window's own access control.
 
-## 7. Sesame's window (desktop app)
+## 7. Pintu's window (desktop app)
 
 * **Desktop:** a Wails v3 app. The main window and the tray panel load
-  Sesame's page from the Wails asset server, which calls the page's handler in
+  Pintu's page from the Wails asset server, which calls the page's handler in
   process: there is **no network listener**, so no launch link or cookie is
   needed. Single instance per data folder; closing the window hides it;
   quitting asks first while sessions are active (Claude can't reach a closed
-  Sesame). "Open at login" is turned on when setup completes (never for test
+  Pintu). "Open at login" is turned on when setup completes (never for test
   or development instances), with a switch in Settings.
 * **Headless or no display:** the same page on `127.0.0.1` on a random port.
   - A **one-time launch link** (printed) sets an `HttpOnly; SameSite=Strict`
@@ -439,10 +439,10 @@ one-click enable link from `QueryFeature("funnel")` and a manual fallback),
 **Connect Claude** (URL, a sketch of Claude's dialog; the connection request
 appears inline with Touch ID approve), and an optional **passkey**. Then the
 dashboard (requests, sessions, activity) and Settings (Claude, ways to approve,
-network, Erase Sesame).
+network, Erase Pintu).
 
-**Erase Sesame** (Settings, or `sesame reset`) signs the machine out of
-Tailscale (which removes it from the tailnet), deletes Sesame's files in the
+**Erase Pintu** (Settings, or `pintu reset`) signs the machine out of
+Tailscale (which removes it from the tailnet), deletes Pintu's files in the
 data folder and its keychain items, and restarts into first run.
 
 ## 8. Storage
@@ -519,11 +519,11 @@ Output content is not logged. The newest 50,000 entries are kept.
 
 ### 9.2 The owner's own MCP servers (`internal/router`)
 
-Sesame can offer the tools of the owner's local MCP servers (a Discord
+Pintu can offer the tools of the owner's local MCP servers (a Discord
 bridge, Paseo, a notes app) through its one connector, behind the same
-session approval. Sesame is each server's MCP client:
+session approval. Pintu is each server's MCP client:
 
-* **stdio servers** are commands Sesame starts: found on the login shell's
+* **stdio servers** are commands Pintu starts: found on the login shell's
   PATH (an app opened from Finder only has `/usr/bin:/bin`), with their env
   vars, in their own process group (stopping one stops what it started).
   Their stderr is kept (last 200 lines) for the Tools page's log.
@@ -533,21 +533,21 @@ session approval. Sesame is each server's MCP client:
   from Claude Desktop, Claude Code (user-level servers) and Cursor. Their
   configs are only read. Every server is started and its tools listed before
   it's saved ("Save anyway" keeps one that fails).
-* **Names Claude sees:** a tool keeps its own name unless Sesame or an
+* **Names Claude sees:** a tool keeps its own name unless Pintu or an
   earlier server has it; then it is `<server>__<tool>`. Names are given out
   over every tool a server last listed (kept in its config), whether the
   tool or server is on or not, so switching something off never renames
   anything else. Titles are `<Server>: <Tool>`; the server's annotations
   (read-only, destructive) are kept, so Claude's per-tool "Always allow"
   works.
-* **Calls:** every routed tool gets a required `session_token`. Sesame checks
+* **Calls:** every routed tool gets a required `session_token`. Pintu checks
   it like its own tools' (§5), removes it, and forwards the call. A server
   that has stopped keeps its tools listed and is restarted once on the next
   call; if that fails, Claude gets a plain error that names the server.
 * **Audit:** each call is logged with the server, the tool, a short form of
   the arguments (300 characters at most) and the outcome. Results are not
   logged.
-* **Claude's tool list:** Claude.ai fetches it when a chat starts. Sesame
+* **Claude's tool list:** Claude.ai fetches it when a chat starts. Pintu
   remembers when Claude last called `tools/list` and when the routed tools
   last changed, and tells the owner when Claude hasn't seen the latest.
 * **Secrets:** env vars and headers live in the server's record, which is
@@ -563,7 +563,7 @@ session approval. Sesame is each server's MCP client:
 | Scanner finds the ts.net host name | secret paths (404); optional Anthropic IP allowlist |
 | Connector URL/key leaks | a session still needs owner approval; requests show a verification code; rotation in Settings |
 | OAuth endpoints are discoverable at the origin root | they need the owner's passkey or Touch ID to issue anything; codes go only to Claude's callback; tokens only work at the secret MCP path |
-| Someone tricks the owner into approving their connection request | the consent page and Sesame show a verification code to match; a connection still can't run anything without a per-session approval |
+| Someone tricks the owner into approving their connection request | the consent page and Pintu show a verification code to match; a connection still can't run anything without a per-session approval |
 | Metadata-document fetch used for SSRF | host allowlist, HTTPS only, no redirects, private/loopback addresses refused at connect time |
 | Stolen refresh token | rotation with reuse detection revokes the connection; expiry after 30 days idle and 90 days total; disconnect in Settings |
 | Prompt-injected Claude spams `start_session` | 3 pending at most, rate limit, deny button; requests show the reason and code |
@@ -578,7 +578,7 @@ session approval. Sesame is each server's MCP client:
 | Database tampering | AEAD detects modified, moved or renumbered rows; whoever can read the keychain can forge rows (below) |
 | Same-user local malware | **out of scope** (see below) |
 | Database rollback (resurrecting a removed passkey) | not mitigated in v1 |
-| A routed MCP server is called without approval | its tools need the session token like Sesame's own; the OAuth token alone never reaches them |
+| A routed MCP server is called without approval | its tools need the session token like Pintu's own; the OAuth token alone never reaches them |
 | A routed server misbehaves (prompt injection in results, crashes) | results go to Claude as the server returned them, as in any MCP client; crashes are contained to that server; the owner chose to add it |
 
 Same-user local malware can already do anything the owner can. In particular,

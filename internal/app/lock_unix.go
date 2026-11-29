@@ -9,13 +9,13 @@ import (
 	"syscall"
 )
 
-const lockName = "sesame.lock"
+const lockName = "pintu.lock"
 
-// errRunning means another Sesame is using the data folder.
-var errRunning = errors.New("Sesame is already running. Quit it from its menu-bar icon first")
+// errRunning means another Pintu is using the data folder.
+var errRunning = errors.New("Pintu is already running. Quit it from its menu-bar icon first")
 
 // lockDataDir takes an exclusive lock on the data folder, so that only one
-// Sesame uses it at a time. The lock is released when the process exits.
+// Pintu uses it at a time. The lock is released when the process exits.
 func lockDataDir(dir string) (unlock func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err

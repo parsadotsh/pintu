@@ -44,7 +44,7 @@ type owner struct {
 
 func (o *owner) WebAuthnID() []byte                         { return o.id }
 func (o *owner) WebAuthnName() string                       { return o.name }
-func (o *owner) WebAuthnDisplayName() string                { return "Sesame" }
+func (o *owner) WebAuthnDisplayName() string                { return "Pintu" }
 func (o *owner) WebAuthnCredentials() []webauthn.Credential { return o.creds }
 
 const settingOwnerID = "webauthn_owner_id"
@@ -66,7 +66,7 @@ func (a *App) loadOwner() (*owner, error) {
 	}
 	name := a.opts.ComputerName
 	if name == "" {
-		name = "Sesame"
+		name = "Pintu"
 	}
 	o := &owner{id: id, name: name}
 	for _, k := range keys {
@@ -218,7 +218,7 @@ func (a *App) beginAssertion(action, target string) (*protocol.CredentialAsserti
 	return opts, id, nil
 }
 
-var errNoPasskeys = errors.New("no passkey is registered yet; add one in Sesame on your computer")
+var errNoPasskeys = errors.New("no passkey is registered yet; add one in Pintu on your computer")
 
 // deviceName makes a short label from a User-Agent string.
 func deviceName(ua string) string {

@@ -1,4 +1,4 @@
-// Package icon draws Sesame's icons (a gold seed on a graphite tile) at
+// Package icon draws Pintu's icons (a gold seed on a graphite tile) at
 // any size, so the repository carries no binary image assets.
 package icon
 
@@ -19,7 +19,7 @@ var (
 	Foreground = color.NRGBA{0xe4, 0xb6, 0x5a, 0xff} // the seed
 )
 
-// The seed, in the 24-unit box of the Sesame mark: a pointed top at
+// The seed, in the 24-unit box of the Pintu mark: a pointed top at
 // (12, 5.4), sides along a cubic curve down to y = 13.9, and a round
 // bottom of radius 4.1 centred at (12, 13.9).
 var seedSide = [4][2]float64{{12, 5.4}, {14.9, 8}, {16.1, 11.5}, {16.1, 13.9}}

@@ -98,13 +98,13 @@ func (s *Server) apiTools(w http.ResponseWriter, r *http.Request, route string) 
 	post := r.Method == http.MethodPost
 	read := func(v any) bool {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {
-			writeError(w, http.StatusBadRequest, "Sesame couldn't read that request.")
+			writeError(w, http.StatusBadRequest, "Pintu couldn't read that request.")
 			return false
 		}
 		return true
 	}
 	record := func(summary string) {
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: summary})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu", Summary: summary})
 	}
 	id, action, _ := strings.Cut(strings.TrimPrefix(route, "servers/"), "/")
 

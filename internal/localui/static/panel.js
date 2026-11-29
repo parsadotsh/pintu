@@ -1,4 +1,4 @@
-// Sesame's tray panel: the everyday control centre. It opens by itself
+// Pintu's tray panel: the everyday control centre. It opens by itself
 // (without taking the keyboard) when Claude asks for something, shows the
 // request with its code, and closes itself once the request is decided.
 
@@ -110,7 +110,7 @@ function render() {
   if (n.phase === "ready") { tone = "ok"; text = n.local ? "Local mode" : "Online"; }
   else if (n.phase === "error") { tone = "err"; text = "Offline"; }
 
-  patch($("head"), tone + text, () => [mark(), h("b", {}, "Sesame"),
+  patch($("head"), tone + text, () => [mark(), h("b", {}, "Pintu"),
     h("span", { class: "status" }, h("span", { class: "dot " + tone }), text),
     h("button", { class: "btn quiet pp-close", type: "button", "aria-label": "Close", onclick: () => api("desktop/hide-panel", {}) }, icon("x"))]);
 
@@ -127,7 +127,7 @@ function render() {
       outcome === "Approved" || outcome === "Denied" ? outcome : "Done");
   } else if (!s.setup_done) {
     key = "setup";
-    body = () => h("div", { class: "mod pad" }, h("p", {}, "Sesame isn't set up yet."),
+    body = () => h("div", { class: "mod pad" }, h("p", {}, "Pintu isn't set up yet."),
       h("div", { class: "actions" }, h("button", { class: "btn primary small", type: "button", onclick: () => show() }, "Finish setting up")));
   } else {
     const minute = Math.floor(Date.now() / 20000);
@@ -147,7 +147,7 @@ function render() {
     items.push(h("button", { type: "button", onclick: async () => { try { await api("sessions/revoke-all", {}); } finally { refresh(); } } }, "End all sessions"));
   }
   if (items.length) items.push(h("div", { class: "sep" }));
-  items.push(h("button", { type: "button", onclick: () => show() }, "Open Sesame"));
+  items.push(h("button", { type: "button", onclick: () => show() }, "Open Pintu"));
   items.push(h("button", { type: "button", onclick: () => api("desktop/quit", {}) }, "Quit"));
   patch($("menu"), JSON.stringify([reqs.length > 0, sess.length]), () => items);
 
@@ -171,7 +171,7 @@ async function refresh() {
   render();
 }
 
-window.sesameRefresh = refresh;
+window.pintuRefresh = refresh;
 // The Wails runtime lets the app refresh this panel when a request arrives.
 import("/wails/runtime.js").catch(() => {});
 refresh();

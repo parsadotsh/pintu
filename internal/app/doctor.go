@@ -22,7 +22,7 @@ func Doctor(opts Options) int {
 	bad := func(name, detail string) { problems++; fmt.Printf("  ✗ %-20s %s\n", name, detail) }
 	info := func(name, detail string) { fmt.Printf("  · %-20s %s\n", name, detail) }
 
-	fmt.Printf("Sesame %s (%s/%s, %s)\n\n", opts.Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+	fmt.Printf("Pintu %s (%s/%s, %s)\n\n", opts.Version, runtime.GOOS, runtime.GOARCH, runtime.Version())
 	info("data folder", opts.DataDir)
 
 	cfgPath := filepath.Join(opts.DataDir, "config.json")
@@ -93,7 +93,7 @@ func Doctor(opts Options) int {
 	if desktopAvailable() {
 		ok("desktop", "available (window and "+map[bool]string{true: "menu bar", false: "system tray"}[runtime.GOOS == "darwin"]+")")
 	} else {
-		info("desktop", "no display: Sesame runs headless and prints a link to its page")
+		info("desktop", "no display: Pintu runs headless and prints a link to its page")
 	}
 	fmt.Println()
 	if problems > 0 {

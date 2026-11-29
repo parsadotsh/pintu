@@ -41,7 +41,7 @@ func TestCloudflare(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	tok := testToken()
-	c := &Cloudflare{Proxy: &Proxy{Addr: "127.0.0.1:0", URL: "https://sesame.example.com", Logger: slog.New(slog.DiscardHandler), Recheck: time.Hour}, Bin: bin, Token: tok}
+	c := &Cloudflare{Proxy: &Proxy{Addr: "127.0.0.1:0", URL: "https://pintu.example.com", Logger: slog.New(slog.DiscardHandler), Recheck: time.Hour}, Bin: bin, Token: tok}
 	c.Proxy.Client = &http.Client{Timeout: 3 * time.Second, Transport: lazyRewrite{c.Proxy}}
 	seen := make(chan Status, 50)
 	c.Watch(func(s Status) { seen <- s })
@@ -87,7 +87,7 @@ func TestCloudflareRefusedToken(t *testing.T) {
 	os.WriteFile(bin, []byte("#!/bin/sh\necho 'INF Starting tunnel tunnelID=x' >&2\necho '2026-11-29T22:58:44Z ERR Register tunnel error from server side error=\"Unauthorized: Invalid tunnel secret\" connIndex=0' >&2\nsleep 30\n"), 0o755)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c := &Cloudflare{Proxy: &Proxy{Addr: "127.0.0.1:0", URL: "https://sesame.example.com", Logger: slog.New(slog.DiscardHandler)}, Bin: bin, Token: testToken()}
+	c := &Cloudflare{Proxy: &Proxy{Addr: "127.0.0.1:0", URL: "https://pintu.example.com", Logger: slog.New(slog.DiscardHandler)}, Bin: bin, Token: testToken()}
 	seen := make(chan Status, 50)
 	c.Watch(func(s Status) { seen <- s })
 	go c.Run(ctx, http.NotFoundHandler())
@@ -117,7 +117,7 @@ func TestCloudflareRestarts(t *testing.T) {
 	os.WriteFile(bin, []byte("#!/bin/sh\necho 'ERR failed to dial to edge' >&2\nexit 1\n"), 0o755)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c := &Cloudflare{Proxy: &Proxy{Addr: "127.0.0.1:0", URL: "https://sesame.example.com", Logger: slog.New(slog.DiscardHandler)}, Bin: bin, Token: testToken()}
+	c := &Cloudflare{Proxy: &Proxy{Addr: "127.0.0.1:0", URL: "https://pintu.example.com", Logger: slog.New(slog.DiscardHandler)}, Bin: bin, Token: testToken()}
 	seen := make(chan Status, 50)
 	c.Watch(func(s Status) { seen <- s })
 	go c.Run(ctx, http.NotFoundHandler())

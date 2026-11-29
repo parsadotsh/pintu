@@ -1,9 +1,9 @@
 //go:build harness
 
-// The test harness: a build of Sesame (go build -tags harness) whose
+// The test harness: a build of Pintu (go build -tags harness) whose
 // Tailscale and Touch ID are simulated, so every page and state can be
 // driven from a browser and screenshotted. It is never part of a release
-// build. A control server (SESAME_HARNESS_CONTROL, e.g. 127.0.0.1:8790)
+// build. A control server (PINTU_HARNESS_CONTROL, e.g. 127.0.0.1:8790)
 // lets the test script move the fake network between states and decide
 // how the fake Touch ID answers.
 //
@@ -46,7 +46,7 @@ type fakeTouchID struct {
 var touch = &fakeTouchID{answer: "approve", delay: 600 * time.Millisecond}
 
 func init() {
-	control := os.Getenv("SESAME_HARNESS_CONTROL")
+	control := os.Getenv("PINTU_HARNESS_CONTROL")
 	if control == "" {
 		return
 	}
@@ -82,18 +82,18 @@ func init() {
 		}
 		return nil
 	}
-	// "Your own URL": checks of https://<anything> go straight to Sesame's
+	// "Your own URL": checks of https://<anything> go straight to Pintu's
 	// local listener; a few names stand for the usual failures.
 	harnessProbeClient = func(p *netx.Proxy) *http.Client {
 		return &http.Client{Timeout: 5 * time.Second, Transport: probeTransport{p}}
 	}
 	// A stand-in for cloudflared (Cloudflare Tunnel), if the test gives one.
-	harnessCloudflared = os.Getenv("SESAME_HARNESS_CLOUDFLARED")
+	harnessCloudflared = os.Getenv("PINTU_HARNESS_CLOUDFLARED")
 	// Other apps' MCP configs are read from here, not the real home folder.
-	if home := os.Getenv("SESAME_HARNESS_HOME"); home != "" {
+	if home := os.Getenv("PINTU_HARNESS_HOME"); home != "" {
 		router.Home = func() string { return home }
 	}
-	if os.Getenv("SESAME_HARNESS_QUIET") != "" {
+	if os.Getenv("PINTU_HARNESS_QUIET") != "" {
 		harnessQuiet = true
 		harnessBeforeShow = makeInvisible
 	}
@@ -138,7 +138,7 @@ func (f *fakeNetwork) set(st netx.Status) {
 	}
 }
 func (f *fakeNetwork) Logout(context.Context) error {
-	f.set(netx.Status{Phase: netx.PhaseNeedsLogin, LoginURL: "http://" + os.Getenv("SESAME_HARNESS_CONTROL") + "/login"})
+	f.set(netx.Status{Phase: netx.PhaseNeedsLogin, LoginURL: "http://" + os.Getenv("PINTU_HARNESS_CONTROL") + "/login"})
 	return nil
 }
 func (f *fakeNetwork) Run(ctx context.Context, h http.Handler) error {
@@ -271,10 +271,10 @@ func serveControl(addr string, fn *fakeNetwork) {
 
 var snapshotFunc = snapshot
 
-// probeTransport stands in for DNS, a tunnel and certificates when Sesame
+// probeTransport stands in for DNS, a tunnel and certificates when Pintu
 // checks its own public URL: down.* refuses, badcert.* has an untrusted
 // certificate, other.* is some other web server, cf.* is behind Cloudflare,
-// and everything else reaches this Sesame.
+// and everything else reaches this Pintu.
 type probeTransport struct{ p *netx.Proxy }
 
 func (t probeTransport) RoundTrip(r *http.Request) (*http.Response, error) {

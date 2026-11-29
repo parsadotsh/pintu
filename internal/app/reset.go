@@ -18,7 +18,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/store"
 )
 
-// dataFiles are the entries Sesame creates in its data folder. Reset
+// dataFiles are the entries Pintu creates in its data folder. Reset
 // removes only these (never the whole folder, which the user may have
 // pointed somewhere shared with --data-dir), then the folder if it is empty.
 var dataFiles = []string{
@@ -27,7 +27,7 @@ var dataFiles = []string{
 	"tailscale", "command-output", lockName,
 }
 
-// wipe deletes the keychain items and Sesame's files in the data folder.
+// wipe deletes the keychain items and Pintu's files in the data folder.
 func wipe(dataDir string, sec secrets.Store) error {
 	var errs []error
 	for _, name := range secrets.All {
@@ -44,11 +44,11 @@ func wipe(dataDir string, sec secrets.Store) error {
 	return errors.Join(errs...)
 }
 
-// reset is the setup page's "Erase Sesame and start over". It signs this
+// reset is the setup page's "Erase Pintu and start over". It signs this
 // machine out of Tailscale (which removes it from the tailnet), then, once
 // the page has its answer, wipes everything and restarts into first run.
 func (a *App) reset() error {
-	a.audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: "Sesame erased"})
+	a.audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu", Summary: "Pintu erased"})
 	a.gate.RevokeAll()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -62,7 +62,7 @@ func (a *App) reset() error {
 		a.servers.Close()
 		a.db.Close()
 		if err := wipe(a.opts.DataDir, a.secrets); err != nil {
-			a.logger.Error("erasing Sesame", "err", err)
+			a.logger.Error("erasing Pintu", "err", err)
 		}
 		restart()
 	}()
@@ -75,12 +75,12 @@ func restart() {
 	if err == nil {
 		err = syscall.Exec(exe, os.Args, os.Environ())
 	}
-	fmt.Fprintln(os.Stderr, "sesame: restarting after reset:", err)
+	fmt.Fprintln(os.Stderr, "pintu: restarting after reset:", err)
 	os.Exit(0)
 }
 
-// Reset is the command-line "sesame reset": the same as the setup page's,
-// for when Sesame isn't running (or won't start).
+// Reset is the command-line "pintu reset": the same as the setup page's,
+// for when Pintu isn't running (or won't start).
 func Reset(opts Options) error {
 	unlock, err := lockDataDir(opts.DataDir)
 	if err != nil {
@@ -110,7 +110,7 @@ func Reset(opts Options) error {
 	if err := wipe(opts.DataDir, sec); err != nil {
 		return err
 	}
-	fmt.Println("Sesame is erased. Open it again to set it up from the start.")
+	fmt.Println("Pintu is erased. Open it again to set it up from the start.")
 	fmt.Println("If you turned on Funnel for it, you can remove the \"funnel\" lines from your Tailscale policy:", netx.AdminPolicyURL)
 	return nil
 }

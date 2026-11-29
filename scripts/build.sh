@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproducible build of Sesame. See docs/reproducible-builds.md.
+# Reproducible build of Pintu. See docs/reproducible-builds.md.
 #
 #   ./scripts/build.sh                        # this machine's OS/arch
 #   GOOS=linux GOARCH=arm64 ./scripts/build.sh
@@ -46,7 +46,7 @@ if [[ "$GOOS" == windows ]]; then
   # cmd/session-gate/console_windows.go).
   ldflags_extra="-H=windowsgui"
 fi
-out="dist/sesame-${GOOS}-${GOARCH}${ext}"
+out="dist/pintu-${GOOS}-${GOARCH}${ext}"
 mkdir -p dist
 
 # Tailscale reads its version from the binary's VCS build info, which this
@@ -60,14 +60,14 @@ go build -tags "$tags" -ldflags "-s -w -buildid= -X main.version=${VERSION} ${ld
 
 if [[ "$GOOS" == darwin ]]; then
   # The macOS app bundle: the name and icon people see (Touch ID prompts say
-  # "Sesame is trying to …"), no Dock icon (LSUIElement), ad-hoc signed.
-  app="dist/Sesame-${GOARCH}.app"
+  # "Pintu is trying to …"), no Dock icon (LSUIElement), ad-hoc signed.
+  app="dist/Pintu-${GOARCH}.app"
   rm -rf "$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  cp "$out" "$app/Contents/MacOS/Sesame"
+  cp "$out" "$app/Contents/MacOS/Pintu"
   icons="$(mktemp -d)"
   GOOS= GOARCH= CGO_ENABLED=0 go run ./scripts/appicon "$icons"
-  iconutil -c icns "$icons/Sesame.iconset" -o "$app/Contents/Resources/Sesame.icns"
+  iconutil -c icns "$icons/Pintu.iconset" -o "$app/Contents/Resources/Pintu.icns"
   rm -rf "$icons"
   short="${VERSION#v}"; [[ "$short" =~ ^[0-9]+(\.[0-9]+)*$ ]] || short="0.0.0"
   cat > "$app/Contents/Info.plist" <<PLIST
@@ -75,11 +75,11 @@ if [[ "$GOOS" == darwin ]]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>dev.sesame.app</string>
-  <key>CFBundleName</key><string>Sesame</string>
-  <key>CFBundleDisplayName</key><string>Sesame</string>
-  <key>CFBundleExecutable</key><string>Sesame</string>
-  <key>CFBundleIconFile</key><string>Sesame</string>
+  <key>CFBundleIdentifier</key><string>computer.pintu.app</string>
+  <key>CFBundleName</key><string>Pintu</string>
+  <key>CFBundleDisplayName</key><string>Pintu</string>
+  <key>CFBundleExecutable</key><string>Pintu</string>
+  <key>CFBundleIconFile</key><string>Pintu</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${short}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>

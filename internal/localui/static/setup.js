@@ -1,4 +1,4 @@
-// Sesame's window (and, with --headless, its loopback page). First run is a
+// Pintu's window (and, with --headless, its loopback page). First run is a
 // setup assistant with a step rail; after that, a source list (requests,
 // sessions, settings) with the selected item on the right. Untrusted text
 // (reasons, commands, paths, device names) is only ever inserted as text.
@@ -35,8 +35,8 @@ const ui = {
   retryAt: 0, retryFrom: 0,
 };
 try {
-  ui.skipped = localStorage.getItem("sesame_skip_passkey") === "1";
-  ui.tryDismissed = localStorage.getItem("sesame_try_dismissed") === "1";
+  ui.skipped = localStorage.getItem("pintu_skip_passkey") === "1";
+  ui.tryDismissed = localStorage.getItem("pintu_try_dismissed") === "1";
 } catch { /* private mode */ }
 const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 
@@ -117,7 +117,7 @@ function sideFoot(s) {
   const st = status(s);
   const name = s.network.machine || (s.network.route && s.network.route !== "funnel" ? host(s) : "");
   return h("div", { class: "side-foot" }, h("span", { class: "dot " + st.tone }),
-    h("div", { class: "who" }, h("b", {}, st.text), name ? h("code", {}, name) : h("span", {}, "Sesame " + s.version)));
+    h("div", { class: "who" }, h("b", {}, st.text), name ? h("code", {}, name) : h("span", {}, "Pintu " + s.version)));
 }
 
 // ---------- setup: steps ----------
@@ -158,7 +158,7 @@ function setupSide(s, list) {
   const cur = currentStep(list), view = viewingStep(list);
   return [
     h("div", { class: "side-top" }),
-    h("div", { class: "brand" }, mark(), h("b", {}, "Set up Sesame")),
+    h("div", { class: "brand" }, mark(), h("b", {}, "Set up Pintu")),
     h("p", { class: "brand-lead" }, `Let Claude use ${W.computer} — only in sessions you approve.`),
     h("nav", { class: "rail", "aria-label": "Setup steps" }, list.map((x, i) => {
       const st = i < cur ? "done" : i === cur ? "cur" : "next";
@@ -196,7 +196,7 @@ function renderSetup() {
     : h("span", { class: "meta" }, icon("circleCheck"), `${list.length} of ${list.length} done`);
   // Back and Continue: only where they go somewhere.
   const back = view > 0 && step ? h("button", { class: "btn", type: "button", onclick: () => goStep(list[view - 1].id) }, "Back") : null;
-  // (Not while changing how Sesame goes online: that form's button is the
+  // (Not while changing how Pintu goes online: that form's button is the
   // action, and Continue would quietly keep the old route.)
   const next = revisit && !v.pending ? h("button", { class: "btn primary", type: "button", onclick: () => goStep(view + 1 < cur ? list[view + 1].id : null) }, "Continue", icon("arrowRight")) : null;
   // Revisiting a finished step, Continue is the one primary action.
@@ -282,9 +282,9 @@ function stepOnline(s) {
       return {
         key: [n.phase, n.checks, n.enable_url, n.enable_text, n.account, ui.funnelClicked, showManual, n.machine],
         pane: [
-          intro("globe", "Sesame needs a public HTTPS address from Tailscale so Claude can connect."),
+          intro("globe", "Pintu needs a public HTTPS address from Tailscale so Claude can connect."),
           sec("Tailscale", count, group,
-            n.enable_url ? h("p", { class: "foot" }, "“Turn on Funnel in Tailscale” opens Tailscale to enable everything in one click. Sesame updates on its own.")
+            n.enable_url ? h("p", { class: "foot" }, "“Turn on Funnel in Tailscale” opens Tailscale to enable everything in one click. Pintu updates on its own.")
               : n.enable_text ? h("div", { class: "callout warn mt-12" }, icon("info"), h("span", {}, n.enable_text)) : null),
           showManual ? manualFix(s) : h("p", { class: "foot" }, h("button", { class: "link", type: "button", onclick: () => {
             ui.manual = true; render(); const m = $("manual"); if (m) m.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -292,7 +292,7 @@ function stepOnline(s) {
           machineGroup(s),
         ],
         bbar: [
-          ui.funnelClicked ? waitingMsg("Waiting for Tailscale… Sesame updates on its own.") : h("span", { class: "msg" }),
+          ui.funnelClicked ? waitingMsg("Waiting for Tailscale… Pintu updates on its own.") : h("span", { class: "msg" }),
           n.enable_url ? Object.assign(ext(n.enable_url, "Turn on Funnel in Tailscale", "btn primary"), { onclick: () => { ui.funnelClicked = true; setTimeout(render, 0); } }) : null,
         ].filter(Boolean),
       };
@@ -305,7 +305,7 @@ function stepOnline(s) {
         pane: [
           h("div", { class: "status-card" + (slow ? " slow" : "") },
             h("div", { class: "top" }, slow ? icon("clock") : spinner(), h("b", {}, slow ? "Taking longer than usual" : "Getting the HTTPS certificate"), h("span", { class: "elapsed", id: "cert-elapsed" }, "")),
-            h("p", {}, slow ? ["Tailscale is still issuing the certificate for ", h("code", {}, host(s)), ". Sesame keeps trying on its own. You can leave this window open or close it; setup continues in the background."]
+            h("p", {}, slow ? ["Tailscale is still issuing the certificate for ", h("code", {}, host(s)), ". Pintu keeps trying on its own. You can leave this window open or close it; setup continues in the background."]
               : ["Tailscale is issuing a certificate for ", h("code", {}, host(s)), ". This usually takes under a minute."]),
             h("div", { class: "progress", id: "cert-progress" }, h("i")),
             slow ? h("div", { class: "actions" }, ext("https://status.tailscale.com", "Open Tailscale status", "btn small")) : null),
@@ -320,13 +320,13 @@ function stepOnline(s) {
       return {
         key: [n.phase, n.origin, n.account, n.local],
         pane: n.local ? [intro("globe", "Running in local development mode — reachable from this computer only."), sec(null, null, h("div", { class: "group" }, row(label("Address"), h("code", { class: "val" }, n.origin))))]
-          : [intro("globe", "Sesame is online. Claude reaches it at this address:"), sec("Tailscale", "4 of 4 on", group), machineGroup(s)],
+          : [intro("globe", "Pintu is online. Claude reaches it at this address:"), sec("Tailscale", "4 of 4 on", group), machineGroup(s)],
       };
     }
     case "error":
       return {
         key: [n.phase, n.detail],
-        pane: [h("div", { class: "callout err" }, icon("alert"), h("span", {}, "Couldn't connect to Tailscale. Check your internet connection, or quit and reopen Sesame.",
+        pane: [h("div", { class: "callout err" }, icon("alert"), h("span", {}, "Couldn't connect to Tailscale. Check your internet connection, or quit and reopen Pintu.",
           n.detail ? h("span", { class: "faint" }, " (" + n.detail + ")") : null))],
       };
     default:
@@ -347,7 +347,7 @@ function withOtherWays(s, v) {
 
 const ROUTES = [
   { mode: "funnel", route: "funnel", ic: "globe", title: "Tailscale Funnel", tag: "Recommended",
-    desc: () => `Free, no domain needed, and built into Sesame. Traffic stays end-to-end encrypted to ${W.computer}.` },
+    desc: () => `Free, no domain needed, and built into Pintu. Traffic stays end-to-end encrypted to ${W.computer}.` },
   { mode: "cloudflare", route: "cloudflare", ic: "cloud", title: "Cloudflare Tunnel",
     desc: () => "Use your own domain on Cloudflare. Cloudflare sees your traffic at its edge, and requests stop after 90 seconds." },
   { mode: "proxy", route: "proxy", ic: "link", title: "Your own URL",
@@ -371,8 +371,8 @@ async function chooseRoute(s, mode) {
   if (hasSetup(s)) {
     const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
     const ok = await ask({
-      title: "Move Sesame to a new address?",
-      body: ["Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Sesame in Claude and add your passkeys again.",
+      title: "Move Pintu to a new address?",
+      body: ["Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Pintu in Claude and add your passkeys again.",
         keeps + (from === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "")],
       ok: "Continue",
     });
@@ -392,7 +392,7 @@ function viewChooser(s) {
   return {
     pending: true,
     key: ["chooser", cur],
-    title: "Choose how Sesame goes online",
+    title: "Choose how Pintu goes online",
     pane: [
       h("p", { class: "lead-line" }, `Claude needs a stable public HTTPS address to reach ${W.computer}.`),
       h("div", { class: "group icons routes" }, ROUTES.map((r) => h("button", { class: "row rowbtn route-opt" + (r.route === cur ? " on" : ""), type: "button", onclick: () => chooseRoute(s, r.mode) },
@@ -404,10 +404,10 @@ function viewChooser(s) {
 }
 
 const EXAMPLES = (port) => [
-  ["Caddy", `sesame.example.com {\n  reverse_proxy 127.0.0.1:${port}\n}`],
-  ["Cloudflare Tunnel", `ingress:\n  - hostname: sesame.example.com\n    service: http://127.0.0.1:${port}\n  - service: http_status:404`],
-  ["zrok", `zrok reserve public 127.0.0.1:${port} --unique-name sesame\nzrok share reserved sesame`],
-  ["SSH reverse tunnel", `ssh -N -R 127.0.0.1:${port}:127.0.0.1:${port} you@your-vps\n# then proxy https://sesame.example.com to 127.0.0.1:${port} on the VPS`],
+  ["Caddy", `pintu.example.com {\n  reverse_proxy 127.0.0.1:${port}\n}`],
+  ["Cloudflare Tunnel", `ingress:\n  - hostname: pintu.example.com\n    service: http://127.0.0.1:${port}\n  - service: http_status:404`],
+  ["zrok", `zrok reserve public 127.0.0.1:${port} --unique-name pintu\nzrok share reserved pintu`],
+  ["SSH reverse tunnel", `ssh -N -R 127.0.0.1:${port}:127.0.0.1:${port} you@your-vps\n# then proxy https://pintu.example.com to 127.0.0.1:${port} on the VPS`],
 ];
 
 // probeMessage turns a reachability check into a sentence.
@@ -417,14 +417,14 @@ function probeMessage(res, host, target) {
     case "bad_url": {
       const d = res.detail || "";
       if (/https:\/\//.test(d)) return "Use an https:// address — Claude only connects over HTTPS.";
-      if (/path/.test(d)) return "Use the domain root only (for example https://sesame.example.com), without a path.";
+      if (/path/.test(d)) return "Use the domain root only (for example https://pintu.example.com), without a path.";
       if (/public address|IP address/.test(d)) return `That address only works on ${W.computer}. Enter a public domain Claude can reach.`;
-      return d ? d.charAt(0).toUpperCase() + d.slice(1) + "." : "Enter the address, like https://sesame.example.com.";
+      return d ? d.charAt(0).toUpperCase() + d.slice(1) + "." : "Enter the address, like https://pintu.example.com.";
     }
     case "tls": return `The HTTPS certificate for ${host} isn't valid. Claude requires a trusted certificate.`;
     case "elsewhere": return /ngrok/.test(res.detail || "")
-      ? `${host} returned a warning page instead of Sesame (such as ngrok's free interstitial). Claude and phone approval links need direct access.`
-      : `${host} answered, but it didn't reach this copy of Sesame. Check that your proxy points to ${target}.`;
+      ? `${host} returned a warning page instead of Pintu (such as ngrok's free interstitial). Claude and phone approval links need direct access.`
+      : `${host} answered, but it didn't reach this copy of Pintu. Check that your proxy points to ${target}.`;
     case "upstream": return `${host} returned HTTP ${res.status}. Check your tunnel or proxy configuration.`;
     case "port_in_use": return `Port ${target.split(":").pop()} is already in use on ${W.computer}. Choose another port.`;
     default: return `Couldn't reach ${host}. Check that your tunnel or proxy is running and forwarding to ${target}.`;
@@ -437,7 +437,7 @@ function viewProxy(s, { app = false } = {}) {
   const target = "http://" + listen;
   const port = listen.split(":").pop();
   const hostOfOrigin = (o) => (o || "").replace(/^https?:\/\//, "");
-  const input = h("input", { class: "mono-in url-in", value: ui.proxyURL ?? (n.origin || ""), placeholder: "https://sesame.example.com", spellcheck: "false", autocomplete: "off",
+  const input = h("input", { class: "mono-in url-in", value: ui.proxyURL ?? (n.origin || ""), placeholder: "https://pintu.example.com", spellcheck: "false", autocomplete: "off",
     "aria-label": "Public HTTPS address", oninput: (e) => { ui.proxyURL = e.target.value; } });
   const verify = h("button", { class: "btn primary", type: "button" }, "Verify & go online");
   const go = () => busy(verify, async () => {
@@ -485,7 +485,7 @@ function viewProxy(s, { app = false } = {}) {
     result = h("div", { class: "waiting" }, spinner(), `Checking ${hostOfOrigin(n.origin)}…`);
   } else if (n.phase === "ready") {
     result = h("div", { class: "group" }, row(okSt(), label(`Reachable at ${hostOfOrigin(n.origin)}.`,
-      n.cloudflare ? "Cloudflare is in front of this address. Because Cloudflare stops requests after 100 seconds, Sesame caps approval waits and commands at 90 seconds." : null)));
+      n.cloudflare ? "Cloudflare is in front of this address. Because Cloudflare stops requests after 100 seconds, Pintu caps approval waits and commands at 90 seconds." : null)));
   } else if (n.phase === "unreachable") {
     result = h("div", { class: "callout err" }, icon("alert"), h("span", {}, probeMessage({ code: n.probe, detail: n.detail }, hostOfOrigin(n.origin), target)));
   }
@@ -504,7 +504,7 @@ function viewProxy(s, { app = false } = {}) {
     title: app ? "Your own URL" : "Go online",
     tb: app ? [] : undefined,
     pane: [
-      intro("link", `Sesame listens on ${W.computer} only. Point your tunnel or reverse proxy at this local address, then enter the public URL.`),
+      intro("link", `Pintu listens on ${W.computer} only. Point your tunnel or reverse proxy at this local address, then enter the public URL.`),
       h("div", { class: "group numbered" },
         h("div", { class: "row top" }, h("span", { class: "n" }, "1"), h("span", { class: "label" }, "Forward HTTPS traffic to this local address:",
           urlbox(target),
@@ -514,7 +514,7 @@ function viewProxy(s, { app = false } = {}) {
               h("div", { class: "urlbox block" }, h("code", {}, code), copyButton(code)))))))),
         h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" }, "Enter your public HTTPS address:",
           h("div", { class: "url-row" }, input),
-          h("span", { class: "sub" }, "Must be HTTPS at the root of a domain (no path) — Sesame serves its sign-in and approval routes from the root.")))),
+          h("span", { class: "sub" }, "Must be HTTPS at the root of a domain (no path) — Pintu serves its sign-in and approval routes from the root.")))),
       result ? h("div", { class: "probe-result" }, result) : null,
     ],
     bbar: [app ? h("button", { class: "btn", type: "button", onclick: () => select("settings") }, "Back to Settings")
@@ -526,9 +526,9 @@ function viewProxy(s, { app = false } = {}) {
 // ---------- Cloudflare Tunnel ----------
 
 const CF_INSTALL = {
-  darwin: ["Sesame uses Cloudflare's cloudflared tool to run the tunnel. Install it with Homebrew, then click Check again.", "brew install cloudflared"],
-  windows: ["Sesame uses Cloudflare's cloudflared tool to run the tunnel. Install it with winget, then click Check again.", "winget install Cloudflare.cloudflared"],
-  linux: ["Sesame uses Cloudflare's cloudflared tool to run the tunnel. Install it from Cloudflare's packages, then click Check again.", ""],
+  darwin: ["Pintu uses Cloudflare's cloudflared tool to run the tunnel. Install it with Homebrew, then click Check again.", "brew install cloudflared"],
+  windows: ["Pintu uses Cloudflare's cloudflared tool to run the tunnel. Install it with winget, then click Check again.", "winget install Cloudflare.cloudflared"],
+  linux: ["Pintu uses Cloudflare's cloudflared tool to run the tunnel. Install it from Cloudflare's packages, then click Check again.", ""],
 };
 const CF_DOWNLOADS = "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/";
 
@@ -557,7 +557,7 @@ function viewCloudflare(s, { app = false } = {}) {
         status = h("div", { class: "waiting" }, spinner(), `Waiting for ${host} to come online…`); break;
       case "ready":
         status = h("div", { class: "group" }, row(okSt(), label(`Reachable at ${host}.`,
-          "Cloudflare stops requests after 100 seconds, so Sesame caps approval waits and commands at 90 seconds."))); break;
+          "Cloudflare stops requests after 100 seconds, so Pintu caps approval waits and commands at 90 seconds."))); break;
       case "tunnel_stopped":
         status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, n.probe === "bad_token"
           ? `Cloudflare didn't accept this tunnel token (${n.detail}). Copy it again from your tunnel's install screen, then use Change token or hostname.`
@@ -565,14 +565,14 @@ function viewCloudflare(s, { app = false } = {}) {
       case "error":
         status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, n.probe === "port_in_use" ? probeMessage({ code: "port_in_use" }, "", listen) : n.detail || "Something went wrong.")); break;
       default:
-        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, cfProblem(n, host, target), h("span", { class: "muted" }, " Sesame checks again every 30 seconds.")));
+        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, cfProblem(n, host, target), h("span", { class: "muted" }, " Pintu checks again every 30 seconds.")));
     }
     const log = ui.cfLog;
     return {
       ...base,
       key: ["cf-live", n, log, app],
       pane: [
-        intro("cloud", "Sesame runs your Cloudflare Tunnel and checks that it reaches this copy of Sesame."),
+        intro("cloud", "Pintu runs your Cloudflare Tunnel and checks that it reaches this copy of Pintu."),
         sec(null, null, h("div", { class: "group" },
           row(label("Public address"), h("code", { class: "val selectable" }, n.origin)),
           row(label("Cloudflare forwards to"), h("code", { class: "val selectable" }, target)))),
@@ -608,7 +608,7 @@ function viewCloudflare(s, { app = false } = {}) {
       ...base,
       key: ["cf-install", s.os],
       pane: [
-        intro("cloud", "Run a Cloudflare Tunnel on your own domain. Sesame starts and supervises cloudflared for you."),
+        intro("cloud", "Run a Cloudflare Tunnel on your own domain. Pintu starts and supervises cloudflared for you."),
         sec("Install cloudflared first", null, h("div", { class: "group" }, h("div", { class: "row top" }, h("span", { class: "label" }, body,
           cmd ? urlbox(cmd) : null,
           h("span", { class: "row-links" }, ext(CF_DOWNLOADS, "Cloudflare download guide", "link small")))))),
@@ -619,7 +619,7 @@ function viewCloudflare(s, { app = false } = {}) {
 
   // The guide and the form.
   const token = h("textarea", { class: "paste", rows: 2, spellcheck: "false", placeholder: "eyJ… or cloudflared service install eyJ…", "aria-label": "Tunnel token or install command" });
-  const hostIn = h("input", { class: "mono-in", value: live ? host : "", placeholder: "sesame.yourdomain.com", spellcheck: "false", autocomplete: "off", "aria-label": "Public hostname" });
+  const hostIn = h("input", { class: "mono-in", value: live ? host : "", placeholder: "pintu.yourdomain.com", spellcheck: "false", autocomplete: "off", "aria-label": "Public hostname" });
   const tokenNote = h("p", { class: "note" });
   token.addEventListener("input", () => {
     const v = token.value.trim();
@@ -631,8 +631,8 @@ function viewCloudflare(s, { app = false } = {}) {
   connect.onclick = () => busy(connect, async () => {
     if (hasSetup(s) && n.route !== "cloudflare") {
       const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
-      if (!await ask({ title: "Move Sesame to a new address?", ok: "Continue",
-        body: ["Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Sesame in Claude and add your passkeys again.",
+      if (!await ask({ title: "Move Pintu to a new address?", ok: "Continue",
+        body: ["Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Pintu in Claude and add your passkeys again.",
           keeps + (n.route === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "")] })) return;
     }
     try {
@@ -648,17 +648,17 @@ function viewCloudflare(s, { app = false } = {}) {
     pending: true,
     key: ["cf-form", live, listen],
     pane: [
-      intro("cloud", "Run a Cloudflare Tunnel on your own domain. Sesame starts and supervises cloudflared for you."),
-      h("div", { class: "callout mb-16" }, icon("info"), h("span", {}, "Cloudflare decrypts traffic at its edge and stops requests after 100 seconds, so Sesame caps approval waits and commands at 90 seconds.")),
+      intro("cloud", "Run a Cloudflare Tunnel on your own domain. Pintu starts and supervises cloudflared for you."),
+      h("div", { class: "callout mb-16" }, icon("info"), h("span", {}, "Cloudflare decrypts traffic at its edge and stops requests after 100 seconds, so Pintu caps approval waits and commands at 90 seconds.")),
       h("div", { class: "group numbered" },
         h("div", { class: "row top" }, h("span", { class: "n" }, "1"), h("span", { class: "label" },
-          "In Cloudflare Zero Trust, open ", h("strong", {}, "Networks → Connectors"), " (or ", h("strong", {}, "Tunnels"), "), click ", h("strong", {}, "Create a tunnel"), " (Cloudflared), and name it ", h("strong", {}, "Sesame"), ".",
+          "In Cloudflare Zero Trust, open ", h("strong", {}, "Networks → Connectors"), " (or ", h("strong", {}, "Tunnels"), "), click ", h("strong", {}, "Create a tunnel"), " (Cloudflared), and name it ", h("strong", {}, "Pintu"), ".",
           h("span", { class: "row-links" }, ext("https://one.dash.cloudflare.com/", "Open Cloudflare Zero Trust", "btn small")))),
         h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" },
           "On the install screen, copy the command (or just the tunnel token) and paste it below:",
           h("div", { class: "field mt-8" }, token, tokenNote, h("span", { class: "fh" }, `Stored encrypted on ${W.computer}.`)))),
         h("div", { class: "row top" }, h("span", { class: "n" }, "3"), h("span", { class: "label" },
-          "Click ", h("strong", {}, "Next"), " to ", h("strong", {}, "Published application routes"), " (or ", h("strong", {}, "Public Hostname"), "), pick your domain (e.g. ", h("code", {}, "sesame.yourdomain.com"), "), and point it to ", h("strong", {}, "HTTP"), ":",
+          "Click ", h("strong", {}, "Next"), " to ", h("strong", {}, "Published application routes"), " (or ", h("strong", {}, "Public Hostname"), "), pick your domain (e.g. ", h("code", {}, "pintu.yourdomain.com"), "), and point it to ", h("strong", {}, "HTTP"), ":",
           urlbox(target),
           h("label", { class: "field mt-12" }, h("span", { class: "fl" }, "Public hostname"), hostIn)))),
       result,
@@ -667,15 +667,15 @@ function viewCloudflare(s, { app = false } = {}) {
   };
 }
 
-// Why a running Cloudflare Tunnel doesn't reach Sesame, from the check.
+// Why a running Cloudflare Tunnel doesn't reach Pintu, from the check.
 function cfProblem(n, host, target) {
   const code = +((n.detail || "").match(/HTTP (\d+)/) || [])[1];
   switch (n.probe) {
     case "dns": return `${host} doesn't resolve yet. Add it under your tunnel's Published application routes (DNS can take a moment).`;
     case "elsewhere": return `${host} isn't routed to this tunnel. Check the hostname and make sure it's listed under Published application routes.`;
-    case "upstream": if (code === 502) return `Cloudflare reached your tunnel, but the tunnel couldn't reach Sesame. Check that the route for ${host} points to ${target}.`;
+    case "upstream": if (code === 502) return `Cloudflare reached your tunnel, but the tunnel couldn't reach Pintu. Check that the route for ${host} points to ${target}.`;
   }
-  return `cloudflared is running, but ${host} didn't reach Sesame yet. Check that the published application route points to ${target}.`;
+  return `cloudflared is running, but ${host} didn't reach Pintu yet. Check that the published application route points to ${target}.`;
 }
 
 // The tunnel log, newest lines in view (unless the owner scrolled up).
@@ -688,7 +688,7 @@ function logBox(lines) {
   return el;
 }
 
-// The certificate wait: count up while Sesame is asking Tailscale; between
+// The certificate wait: count up while Pintu is asking Tailscale; between
 // attempts, count down to the next one ("checking again in 8 s"), with the
 // bar draining to it.
 function tickCertificate() {
@@ -727,8 +727,8 @@ function stepClaude(s) {
     const r = reqs[0];
     return {
       key: ["req", r.id, r.code, s.touch_id.available],
-      pane: [intro("link", "Claude opened Sesame's sign-in page. Check the code, then approve the connection."), requestCard(r, "connect", s)],
-      bbar: desktop ? [msg(`You can also approve from the Sesame icon in the ${W.tray}.`, "bell")] : [],
+      pane: [intro("link", "Claude opened Pintu's sign-in page. Check the code, then approve the connection."), requestCard(r, "connect", s)],
+      bbar: desktop ? [msg(`You can also approve from the Pintu icon in the ${W.tray}.`, "bell")] : [],
     };
   }
   if (connected(s)) {
@@ -744,13 +744,13 @@ function stepClaude(s) {
   return {
     key: ["how", url, m],
     pane: [
-      intro("link", "Add Sesame as a custom connector in Claude:"),
+      intro("link", "Add Pintu as a custom connector in Claude:"),
       h("div", { class: "group numbered" },
         h("div", { class: "row top" }, h("span", { class: "n" }, "1"), label(["In Claude, open ", h("strong", {}, "Customize → Connectors → Add custom connector"), "."],
           "On a Team or Enterprise plan? Go to Settings → Connectors instead.")),
-        h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" }, "Name it ", h("strong", {}, "Sesame"), " and paste this URL:", urlbox(url))),
+        h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" }, "Name it ", h("strong", {}, "Pintu"), " and paste this URL:", urlbox(url))),
         h("div", { class: "row top" }, h("span", { class: "n" }, "3"), h("span", { class: "label" },
-          m === "oauth" ? ["Click ", h("strong", {}, "Add"), ". Claude opens a Sesame page to confirm the connection."]
+          m === "oauth" ? ["Click ", h("strong", {}, "Add"), ". Claude opens a Pintu page to confirm the connection."]
             : m === "key" ? ["Under ", h("strong", {}, "Request headers"), ", add the key from Settings → Claude, then click ", h("strong", {}, "Add"), "."]
               : ["Click ", h("strong", {}, "Add"), ". Nothing else to enter."]))),
       sketch(url),
@@ -770,7 +770,7 @@ function sketch(url) {
         h("div", { class: "shot-body" },
           h("div", { class: "shot-title" }, "Add custom connector"),
           h("div", { class: "shot-fields" },
-            h("div", { class: "shot-f" }, h("span", { class: "lbl" }, "Name"), h("span", { class: "in" }, "Sesame")),
+            h("div", { class: "shot-f" }, h("span", { class: "lbl" }, "Name"), h("span", { class: "in" }, "Pintu")),
             h("div", { class: "shot-f grow" }, h("span", { class: "lbl" }, "Remote MCP server URL"), h("span", { class: "in hl" }, url))),
           h("div", { class: "shot-foot" }, h("span"), h("span", { class: "shot-btn" }, "Add")))),
       h("span", { class: "pointer" }, icon("arrowLeft"), "Paste the URL here")));
@@ -875,7 +875,7 @@ function stepPasskey(s, step) {
       s.approval_page === "tailnet" ? h("p", { class: "foot" }, "Approval pages are limited to your Tailscale network. Your phone needs Tailscale connected to approve.") : null,
     ],
     bbar: touch ? [msg("You can add a passkey anytime in Settings."), h("button", { class: "btn", type: "button", onclick: () => {
-      ui.skipped = true; remember("sesame_skip_passkey", "1"); render();
+      ui.skipped = true; remember("pintu_skip_passkey", "1"); render();
     } }, "Skip for now")] : [],
   };
 }
@@ -908,7 +908,7 @@ async function startEnroll(how, where, note) {
 function stepDone(s, list) {
   const g = (s.connections || [])[0];
   const k = (s.passkeys || []);
-  const prompt = `Use Sesame to check what's on ${W.my}.`;
+  const prompt = `Use Pintu to check what's on ${W.my}.`;
   return {
     key: ["done", host(s), g && g.id, k.map((x) => x.id), desktop && desktop.autostart, s.totp.enrolled],
     title: "Setup complete",
@@ -916,7 +916,7 @@ function stepDone(s, list) {
     pane: [h("div", { class: "ready-grid" },
       h("div", { class: "ready-main" },
         h("div", { class: "appicon" }, mark(), h("span", { class: "st ok" }, icon("check"))),
-        h("h2", {}, "Sesame is ready"),
+        h("h2", {}, "Pintu is ready"),
         h("p", { class: "muted mt-4" }, "Open a Claude chat and try your first session:"),
         h("div", { class: "group prompt mt-12" }, h("q", { class: "selectable" }, prompt), copyButton(prompt, "Copy prompt")),
         h("p", { class: "foot" }, "Claude will ask you to approve a short code. Once you approve, you're live."),
@@ -928,20 +928,20 @@ function stepDone(s, list) {
           row(okSt(), label("Connected to Claude", g ? "Approved with " + (viaShort[g.approved_via] || g.approved_via) : "")),
           row(okSt(), k.length ? label("Passkey ready", k[k.length - 1].device) : label(`${W.local} on ${W.computer}`, "Add a passkey anytime in Settings"))),
         s.totp.enrolled ? null : h("p", { class: "tip" }, icon("info"), h("span", {}, "Use voice chats? Add an ", h("b", {}, "authenticator app"), " in Settings to approve by speaking a 6-digit code."))))],
-    bbar: [msg(desktop ? `Sesame stays in the ${W.tray}. Requests open automatically.` : ""),
+    bbar: [msg(desktop ? `Pintu stays in the ${W.tray}. Requests open automatically.` : ""),
       h("button", { class: "btn primary", type: "button", onclick: () => { mode = "app"; ui.sel = "all"; render(); } }, "Open Dashboard", icon("arrowRight"))],
   };
 }
 
-// "Open Sesame at login": on by default.
+// "Open Pintu at login": on by default.
 function autostartRow() {
-  const input = h("input", { type: "checkbox", role: "switch", checked: !!desktop.autostart, id: "autostart", "aria-label": "Open Sesame at login" });
+  const input = h("input", { type: "checkbox", role: "switch", checked: !!desktop.autostart, id: "autostart", "aria-label": "Open Pintu at login" });
   input.onchange = async () => {
     try { await api("desktop/autostart", { on: input.checked }); } catch (e) { toast(e.message, "err"); input.checked = !input.checked; }
     refresh();
   };
   return h("label", { class: "row", for: "autostart" }, tile("power"),
-    label("Open Sesame at login", `Claude can only reach ${W.computer} while Sesame is running.`),
+    label("Open Pintu at login", `Claude can only reach ${W.computer} while Pintu is running.`),
     h("span", { class: "switch" }, input, h("span", { class: "knob", "aria-hidden": "true" })));
 }
 
@@ -982,7 +982,7 @@ function appSide(s) {
   }, ind, h("span", { class: "two" }, h("span", { class: "t" }, t), sub ? h("span", { class: "s" + (subCls ? " " + subCls : "") }, sub) : null));
   return [
     h("div", { class: "side-top" }),
-    h("div", { class: "brand" }, mark(), h("b", {}, "Sesame")),
+    h("div", { class: "brand" }, mark(), h("b", {}, "Pintu")),
     h("button", { class: "navi" + (ui.sel === "all" ? " on" : ""), type: "button", onclick: () => select("all") }, icon("list"), h("span", { class: "t" }, "All activity")),
     wait.length ? [h("div", { class: "side-h" }, h("span", {}, "Waiting"), h("span", { class: "badge" }, String(wait.length))),
       wait.map((r) => navi("req:" + r.id, h("span", { class: "pend" }),
@@ -1145,7 +1145,7 @@ function viewAll(s) {
   const seg = h("div", { class: "seg", role: "tablist" }, [["all", "All"], ["commands", "Commands"], ["files", "Files"], ...(hist.some((x) => x.tools) || (tl.data && tl.data.servers.length) ? [["tools", "Tools"]] : []), ["approvals", "Approvals"]].map(([k, t]) =>
     h("button", { type: "button", role: "tab", class: ui.filter === k ? "on" : "", "aria-selected": ui.filter === k ? "true" : "false", onclick: () => { ui.filter = k; render(); } }, t)));
   const showTry = !ui.tryDismissed && !hist.length && !(s.sessions || []).length;
-  const prompt = `Use Sesame to check what's on ${W.my}.`;
+  const prompt = `Use Pintu to check what's on ${W.my}.`;
   return {
     key: ["all", ui.filter, ui.query, act.items.length, act.items[0] && act.items[0].seq, act.more, showTry, hist.map((x) => [x.id, x.reason])],
     tbKey: ["all", ui.filter],
@@ -1155,7 +1155,7 @@ function viewAll(s) {
     pane: [
       showTry ? h("div", { class: "try" }, h("div", { class: "group prompt" },
         h("span", { class: "label" }, h("span", { class: "sub" }, "Try your first session. Open Claude and say:"), h("q", { class: "selectable" }, prompt)),
-        copyButton(prompt), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.tryDismissed = true; remember("sesame_try_dismissed", "1"); render(); } }, "Dismiss"))) : null,
+        copyButton(prompt), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.tryDismissed = true; remember("pintu_try_dismissed", "1"); render(); } }, "Dismiss"))) : null,
       items.length ? h("div", { class: "log-tbl" }, table(items)) : h("p", { class: "log-empty" },
         act.items.length ? "No matching activity." : "No activity yet. Once Claude runs a session, every command and file access appears here."),
       act.more && !q && ui.filter === "all" ? h("div", { class: "more-row" }, h("button", { class: "btn small", type: "button", onclick: (ev) => busy(ev.currentTarget, () => loadActivity(true)) }, "Show older")) : null,
@@ -1272,7 +1272,7 @@ function viewSettings(s) {
     tb: [searchBox("Search settings", ui.settingsQuery, (v) => { ui.settingsQuery = v; render(); }, "settings-search")],
     paneClass: "settings",
     pane: [...(shown.length ? shown : [h("p", { class: "log-empty" }, `No settings match “${ui.settingsQuery.trim()}”.`)]),
-      h("p", { class: "foot center mt-20 selectable" }, `Sesame ${s.version} · ${s.mode} mode · ${s.data_dir}`)],
+      h("p", { class: "foot center mt-20 selectable" }, `Pintu ${s.version} · ${s.mode} mode · ${s.data_dir}`)],
   };
 }
 
@@ -1306,17 +1306,17 @@ function settingsClaude(s) {
         try { ui.keyShown = (await api("connector/key", {})).key; render(); } catch (e) { note._set(e.message, "err"); }
       } }, ui.keyShown ? "Hide" : "Show"))) : null,
     h("p", { class: "foot" }, "Whichever you choose, every session still needs your approval."),
-    h("div", { class: "rotate mt-12" }, h("span", { class: "label" }, "Replace URL and key", h("span", { class: "sub" }, "Use this if your URL or key may have leaked. Active sessions end immediately, Claude is signed out, and you'll need to re-add Sesame in Claude.")),
+    h("div", { class: "rotate mt-12" }, h("span", { class: "label" }, "Replace URL and key", h("span", { class: "sub" }, "Use this if your URL or key may have leaked. Active sessions end immediately, Claude is signed out, and you'll need to re-add Pintu in Claude.")),
       h("button", { class: "btn small danger", type: "button", onclick: async () => {
-        if (!await ask({ title: "Replace URL and key?", body: "All active sessions will end and you'll need to re-add Sesame in Claude.", ok: "Replace", danger: true })) return;
+        if (!await ask({ title: "Replace URL and key?", body: "All active sessions will end and you'll need to re-add Pintu in Claude.", ok: "Replace", danger: true })) return;
         try { await api("connector/rotate", {}); ui.keyShown = ""; note._set("URL and key replaced. Remove the old connector in Claude and add the new URL.", "ok"); } catch (e) { note._set(e.message, "err"); }
         refresh();
       } }, "Replace URL and key…")))) : null;
   return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Claude")),
     h("div", { class: "group icons" },
       h("div", { class: "row top" }, tile("link"), h("span", { class: "label" }, "Connector URL",
-        c.url ? urlbox(c.url) : h("span", { class: "sub" }, "Shown once Sesame is online."),
-        h("span", { class: "sub mt-4" }, "In Claude: Customize → Connectors → Add custom connector, named Sesame. (Team/Enterprise: Settings → Connectors.)"))),
+        c.url ? urlbox(c.url) : h("span", { class: "sub" }, "Shown once Pintu is online."),
+        h("span", { class: "sub mt-4" }, "In Claude: Customize → Connectors → Add custom connector, named Pintu. (Team/Enterprise: Settings → Connectors.)"))),
       conns.length ? conns.map((g) => row(tile("message"), label(g.client,
         `Connected with ${viaShort[g.approved_via] || g.approved_via} ${ago(g.created_at)} · last used ${ago(g.last_used_at)} · expires ${until(g.expires_at)} if unused`),
       h("button", { class: "btn small danger", type: "button", onclick: async () => {
@@ -1377,7 +1377,7 @@ function settingsMethods(s) {
   return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Ways to approve"), h("span", { class: "aside" }, "Whichever you use first approves the request.")),
     h("div", { class: "group icons" },
       W.local || tid.available ? row(tile("fingerprint"), label(`${W.local || "Approval"} on ${W.computer}`,
-        tid.available ? `Approve from the Sesame icon in the ${W.tray} or this window. Nothing to set up.` : tid.detail || "Not available on this computer."),
+        tid.available ? `Approve from the Pintu icon in the ${W.tray} or this window. Nothing to set up.` : tid.detail || "Not available on this computer."),
       on(tid.available, "Active", "Unavailable")) : null,
       ks.map((k) => row(tile(isPhone(k.device) ? "phone" : "laptop"), label(k.device || "Passkey", `Passkey · added ${ago(k.created_at)} · last used ${ago(k.last_used_at)}`),
         h("button", { class: "btn small", type: "button", onclick: async () => {
@@ -1435,19 +1435,19 @@ function settingsNetwork(s) {
         n.route === "proxy" ? h("button", { class: "btn small", type: "button", onclick: () => { ui.portEdit = true; select("network"); } }, "Change port…") : null) : null,
       n.route === "cloudflare" ? row(label("Tunnel", n.phase === "ready" ? "Running" : "Needs attention"),
         h("button", { class: "btn small" + (n.phase === "ready" ? "" : " primary"), type: "button", onclick: () => select("network") }, "Open")) : null,
-      n.route === "proxy" && (n.phase !== "ready") ? row(label("Set up", "Finish pointing your tunnel at Sesame and verify the address."),
+      n.route === "proxy" && (n.phase !== "ready") ? row(label("Set up", "Finish pointing your tunnel at Pintu and verify the address."),
         h("button", { class: "btn small primary", type: "button", onclick: () => select("network") }, "Open")) : null,
       n.machine && !proxy ? row(label("Machine name"), h("code", { class: "val selectable" }, n.machine)) : null,
       n.account && !proxy ? row(label("Tailscale account"), h("span", { class: "val selectable" }, n.account)) : null),
     n.cloudflare ? h("p", { class: "foot" }, "Cloudflare 90 s limit active (approval waits and commands cap at 90 seconds).") : null,
-    n.local || proxy ? null : h("p", { class: "foot" }, "HTTPS addresses appear in public certificate logs, so Sesame uses a generic machine name by default."));
+    n.local || proxy ? null : h("p", { class: "foot" }, "HTTPS addresses appear in public certificate logs, so Pintu uses a generic machine name by default."));
 }
 
 // The route chooser as a sheet (from Settings).
 function openChooser(s) {
   const cur = s.network.route || "funnel";
   const cancel = h("button", { class: "btn quiet", type: "button" }, "Cancel");
-  const { close } = sheet("Choose how Sesame goes online", [
+  const { close } = sheet("Choose how Pintu goes online", [
     h("p", { class: "muted" }, `Claude needs a stable public HTTPS address to reach ${W.computer}.`),
     h("div", { class: "group icons routes" }, ROUTES.map((r) => h("button", { class: "row rowbtn route-opt" + (r.route === cur ? " on" : ""), type: "button",
       onclick: () => { close(); chooseRoute(state, r.mode); } },
@@ -1463,27 +1463,27 @@ function settingsGeneral() {
 
 function settingsErase() {
   const note = noteFor("erase");
-  const btn = h("button", { class: "btn small danger", type: "button" }, "Erase Sesame…");
+  const btn = h("button", { class: "btn small danger", type: "button" }, "Erase Pintu…");
   btn.onclick = async () => {
-    if (!await ask({ title: "Erase Sesame and start over?", body: `This signs ${W.computer} out of Tailscale, deletes Sesame's data and ${W.keychain}, ends every session, and restarts setup.`, ok: "Erase everything", danger: true })) return;
+    if (!await ask({ title: "Erase Pintu and start over?", body: `This signs ${W.computer} out of Tailscale, deletes Pintu's data and ${W.keychain}, ends every session, and restarts setup.`, ok: "Erase everything", danger: true })) return;
     busy(btn, async () => {
       try { await api("reset", {}); clearInterval(timer); mode = "erased"; render(); } catch (e) { note._set(e.message, "err"); }
     }, "Erasing…");
   };
-  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Erase Sesame")),
-    h("div", { class: "group icons" }, row(tile("trash", "danger"), label("Erase Sesame", `Sign ${W.computer} out of Tailscale, delete Sesame's data and ${W.keychain}, and go through setup again.`), btn)), note);
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Erase Pintu")),
+    h("div", { class: "group icons" }, row(tile("trash", "danger"), label("Erase Pintu", `Sign ${W.computer} out of Tailscale, delete Pintu's data and ${W.keychain}, and go through setup again.`), btn)), note);
 }
 
 function renderErased() {
   const s = state;
-  $("side").replaceChildren(h("div", { class: "side-top" }), h("div", { class: "brand" }, mark(), h("b", {}, "Sesame")),
+  $("side").replaceChildren(h("div", { class: "side-top" }), h("div", { class: "brand" }, mark(), h("b", {}, "Pintu")),
     h("div", { class: "side-foot" }, h("span", { class: "dot gold pulse" }), h("div", { class: "who" }, h("b", {}, "Restarting"))));
   show({
     key: "erased", title: "", paneClass: "center-pane",
     pane: [h("div", { class: "erased" },
       h("div", { class: "seal" }, icon("check")),
-      h("h2", { class: "mt-16" }, "Sesame was erased"),
-      h("p", { class: "muted mt-8" }, desktop ? "Sesame is restarting and will open setup in a moment." : "Sesame is restarting now, and a new setup page will open in a moment. You can close this tab."),
+      h("h2", { class: "mt-16" }, "Pintu was erased"),
+      h("p", { class: "muted mt-8" }, desktop ? "Pintu is restarting and will open setup in a moment." : "Pintu is restarting now, and a new setup page will open in a moment. You can close this tab."),
       h("p", { class: "foot mt-16" }, "To finish cleaning up in Tailscale, remove the old machine and (if nothing else uses Funnel) the funnel lines in your policy."),
       h("div", { class: "actions center-row" }, ext(s.fix.machines_url, "Tailscale machines", "btn small"), ext(s.fix.policy_url, "Access controls", "btn small")))],
   });
@@ -1492,7 +1492,7 @@ function renderErased() {
 // ---------- app: tools (the owner's MCP servers) ----------
 
 const tl = { data: null, found: null, open: new Set(), logs: {}, dismissed: "" };
-try { tl.dismissed = localStorage.getItem("sesame_discover_dismissed") || ""; } catch { /* ignore */ }
+try { tl.dismissed = localStorage.getItem("pintu_discover_dismissed") || ""; } catch { /* ignore */ }
 
 async function loadTools() {
   try { tl.data = await api("tools"); } catch { /* keep the last */ }
@@ -1562,11 +1562,11 @@ function viewTools(s) {
       h("p", { class: "lead-line" }, "Everything Claude can use once you approve a session."),
       d && d.stale ? h("div", { class: "callout warn mb-16" }, icon("info"), h("span", {},
         h("b", {}, "Claude hasn't picked up your latest tool changes yet. "),
-        "Start a new chat in Claude — or if the new tools don't appear, toggle Sesame off and on in Customize → Connectors.")) : null,
+        "Start a new chat in Claude — or if the new tools don't appear, toggle Pintu off and on in Customize → Connectors.")) : null,
       showDiscover ? h("div", { class: "group icons discover" }, row(tile("download"),
         label(`Found ${plural(imp.length, "MCP server", "MCP servers")} on ${W.computer}`, "From " + serversPhrase(sources)),
         h("span", { class: "side" },
-          h("button", { class: "btn quiet small", type: "button", onclick: () => { tl.dismissed = discoverSig(); remember("sesame_discover_dismissed", tl.dismissed); render(); } }, "Dismiss"),
+          h("button", { class: "btn quiet small", type: "button", onclick: () => { tl.dismissed = discoverSig(); remember("pintu_discover_dismissed", tl.dismissed); render(); } }, "Dismiss"),
           h("button", { class: "btn primary small", type: "button", onclick: () => openImport() }, "Review & import…")))) : null,
       sec("Built-in", null, h("div", { class: "group icons" }, row(tile("laptop"),
         label(W.Computer, "Run shell commands, read files, and write files with your permissions."),
@@ -1576,7 +1576,7 @@ function viewTools(s) {
           : servers.length ? h("div", { class: "group servers" }, servers.map(serverRow))
             : h("div", { class: "group empty-servers" },
               h("div", { class: "empty-in" }, tile("plug"), h("b", {}, "No MCP servers added yet"),
-                h("p", {}, "Connect your local MCP servers (like Discord, Paseo, or Obsidian) so Claude can use their tools by name behind the same Sesame approval.")))),
+                h("p", {}, "Connect your local MCP servers (like Discord, Paseo, or Obsidian) so Claude can use their tools by name behind the same Pintu approval.")))),
     ],
   };
 }
@@ -1806,7 +1806,7 @@ async function openImport() {
     go.textContent = n === 1 ? "Import 1 server" : `Import ${n} servers`;
   };
   const body = found.length ? [
-    h("p", { class: "muted" }, `Choose servers already configured on ${W.computer}. Sesame copies their setup and stores any secrets encrypted. Your original configs aren't touched.`),
+    h("p", { class: "muted" }, `Choose servers already configured on ${W.computer}. Pintu copies their setup and stores any secrets encrypted. Your original configs aren't touched.`),
     groups.map((src) => sec("From " + src, null, h("div", { class: "group" }, found.filter((f) => f.source === src).map((f) => {
       const can = !f.already && !f.unsupported;
       const cb = h("input", { type: "checkbox", checked: can, disabled: !can, onchange: update });
@@ -1814,7 +1814,7 @@ async function openImport() {
       const sv = f.server;
       return h("label", { class: "row pick" + (can ? "" : " off") }, cb,
         h("span", { class: "label" }, sv.name, h("code", { class: "sub" }, sv.transport === "http" ? sv.url : commandLine(sv))),
-        f.already ? h("span", { class: "tag" }, "Already in Sesame") : f.unsupported ? h("span", { class: "val faint small" }, f.unsupported) : null);
+        f.already ? h("span", { class: "tag" }, "Already in Pintu") : f.unsupported ? h("span", { class: "val faint small" }, f.unsupported) : null);
     })))),
   ] : [h("p", { class: "muted" }, "No MCP servers were found in Claude Desktop, Claude Code, or Cursor.")];
   const cancel = h("button", { class: "btn quiet", type: "button" }, found.length ? "Cancel" : "Close");
@@ -1852,7 +1852,7 @@ function show(v) {
   $("bbar").hidden = !bb.length;
   document.body.classList.toggle("has-bbar", bb.length > 0);
   patch($("bbar"), key, () => bb);
-  document.title = mode === "app" && waitingList(state).length ? `(${waitingList(state).length}) Sesame` : "Sesame";
+  document.title = mode === "app" && waitingList(state).length ? `(${waitingList(state).length}) Pintu` : "Pintu";
 }
 
 function render() {
@@ -1865,7 +1865,7 @@ function render() {
 
 // The app opens views by name (the menu bar: ⌘, → Settings; the tray panel:
 // a session).
-window.sesameShow = (v) => {
+window.pintuShow = (v) => {
   if (mode !== "app") return;
   if (v === "settings") select("settings");
   else if (v === "dashboard") select("all");
@@ -1899,7 +1899,7 @@ async function refresh() {
   } catch {
     if (mode === "erased") return;
     $("offline").hidden = false;
-    $("offline").replaceChildren(icon("alert"), h("span", {}, "Sesame isn't running. Open Sesame again to reconnect."));
+    $("offline").replaceChildren(icon("alert"), h("span", {}, "Pintu isn't running. Open Pintu again to reconnect."));
     return;
   }
   if (mode === null) {
@@ -1938,4 +1938,4 @@ async function refresh() {
 refresh();
 const timer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
-window.sesameRefresh = refresh;
+window.pintuRefresh = refresh;

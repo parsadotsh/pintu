@@ -1,4 +1,4 @@
-// Sesame desktop smoke test: runs the real desktop app (harness build:
+// Pintu desktop smoke test: runs the real desktop app (harness build:
 // simulated Tailscale and Touch ID) and walks first run, the tray panel and
 // settings, saving snapshots of the real windows' WebKit content to
 // test/desktop/shots/. The app stays invisible and never takes focus (its
@@ -16,7 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const shots = join(root, "test", "desktop", "shots");
 rmSync(shots, { recursive: true, force: true });
 mkdirSync(shots, { recursive: true });
-const bin = join(root, "test", "desktop", ".sesame-desktop-harness");
+const bin = join(root, "test", "desktop", ".pintu-desktop-harness");
 const ctl = "http://127.0.0.1:8893";
 const port = 8831;
 let n = 0;
@@ -24,9 +24,9 @@ const problems = [];
 
 console.log("Building…");
 execFileSync("go", ["build", "-tags", "harness", "-ldflags", "-X main.version=v0.2.0", "-o", bin, "./cmd/session-gate"], { cwd: root, stdio: "inherit" });
-const dir = mkdtempSync(join(tmpdir(), "sesame-desktop-"));
+const dir = mkdtempSync(join(tmpdir(), "pintu-desktop-"));
 writeFileSync(join(dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:" + port }));
-const app = spawn(bin, ["--data-dir", dir, "--secrets", "file"], { env: { ...process.env, SESAME_HARNESS_CONTROL: "127.0.0.1:8893", ...(process.env.VISIBLE ? {} : { SESAME_HARNESS_QUIET: "1" }) }, stdio: "ignore" });
+const app = spawn(bin, ["--data-dir", dir, "--secrets", "file"], { env: { ...process.env, PINTU_HARNESS_CONTROL: "127.0.0.1:8893", ...(process.env.VISIBLE ? {} : { PINTU_HARNESS_QUIET: "1" }) }, stdio: "ignore" });
 
 const post = (path, body) => fetch(ctl + path, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
 const exec = (window, js) => post("/exec?window=" + window, js);

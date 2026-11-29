@@ -1,4 +1,4 @@
-// Helpers for Sesame's browser tests: start the harness build, act as
+// Helpers for Pintu's browser tests: start the harness build, act as
 // Claude (OAuth + MCP), compute authenticator codes, and check pages.
 
 import { spawn, execFileSync } from "node:child_process";
@@ -23,7 +23,7 @@ export function buildFakeMCP(out) {
 // fakeCloudflared writes a stand-in for cloudflared that "connects" and
 // waits, for the Cloudflare Tunnel flow.
 export function fakeCloudflared() {
-  const dir = mkdtempSync(join(tmpdir(), "sesame-cf-"));
+  const dir = mkdtempSync(join(tmpdir(), "pintu-cf-"));
   const bin = join(dir, "cloudflared");
   writeFileSync(bin, "#!/bin/sh\necho 'INF Starting tunnel tunnelID=4a1c2b3d' >&2\nsleep 1\necho 'INF Registered tunnel connection connIndex=0 location=lhr01 protocol=quic' >&2\nexec sleep 3600\n", { mode: 0o755 });
   return bin;
@@ -35,7 +35,7 @@ export const tunnelToken = Buffer.from(JSON.stringify({ a: "0123456789abcdef0123
 // fakeHome makes a home folder whose Claude Desktop and Claude Code configs
 // list MCP servers, for the import flow.
 export function fakeHome(fakemcp) {
-  const home = mkdtempSync(join(tmpdir(), "sesame-home-"));
+  const home = mkdtempSync(join(tmpdir(), "pintu-home-"));
   const desktop = process.platform === "darwin" ? join(home, "Library", "Application Support", "Claude") : join(home, ".config", "Claude");
   mkdirSync(desktop, { recursive: true });
   writeFileSync(join(desktop, "claude_desktop_config.json"), JSON.stringify({ mcpServers: {
@@ -48,7 +48,7 @@ export function fakeHome(fakemcp) {
   return home;
 }
 
-// Harness is a running Sesame (harness build) in a fresh data folder.
+// Harness is a running Pintu (harness build) in a fresh data folder.
 export class Harness {
   constructor(bin, { port, control, env = {} }) {
     this.bin = bin;
@@ -56,7 +56,7 @@ export class Harness {
     this.port = port;
     this.control = "http://" + control;
     this.controlAddr = control;
-    this.dir = mkdtempSync(join(tmpdir(), "sesame-e2e-"));
+    this.dir = mkdtempSync(join(tmpdir(), "pintu-e2e-"));
     writeFileSync(join(this.dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:" + port, proxy_addr: "127.0.0.1:" + (port + 2) }));
     this.out = "";
     this.launches = [];
@@ -64,12 +64,12 @@ export class Harness {
 
   start() {
     this.proc = spawn(this.bin, ["--headless", "--data-dir", this.dir, "--secrets", "file"], {
-      env: { ...process.env, ...this.env, SESAME_HARNESS_CONTROL: this.controlAddr },
+      env: { ...process.env, ...this.env, PINTU_HARNESS_CONTROL: this.controlAddr },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const onData = (d) => {
       this.out += d.toString();
-      for (const m of this.out.matchAll(/Open Sesame \(this computer only\): (\S+)/g)) {
+      for (const m of this.out.matchAll(/Open Pintu \(this computer only\): (\S+)/g)) {
         if (!this.launches.includes(m[1])) this.launches.push(m[1]);
       }
     };

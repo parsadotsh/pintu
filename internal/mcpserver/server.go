@@ -59,10 +59,10 @@ type Options struct {
 
 	// Router offers the owner's own MCP servers' tools; nil for none.
 	Router Router
-	// Origin is Sesame's public origin (for the loopback Host check).
+	// Origin is Pintu's public origin (for the loopback Host check).
 	Origin func() string
 	// RequestLimit is how long one request may take on the current route
-	// (0: no limit). Behind Cloudflare it is 100 s, so Sesame waits for
+	// (0: no limit). Behind Cloudflare it is 100 s, so Pintu waits for
 	// approvals and runs commands for less.
 	RequestLimit func() time.Duration
 
@@ -126,7 +126,7 @@ func (s *Server) LastSeen() time.Time {
 	return time.Time{}
 }
 
-const instructions = `Sesame runs commands and reads and writes files on the user's own computer, with the user's permissions.
+const instructions = `Pintu runs commands and reads and writes files on the user's own computer, with the user's permissions.
 
 Every tool except start_session needs a session_token. To get one, call start_session; the user must approve the session.
 
@@ -158,9 +158,9 @@ func New(opts Options) *Server {
 		startLimit: ratelimit.NewLimiter(10.0/3600, 5, opts.Now), // 5 at once, then 10 per hour
 	}
 	// The SDK logs every (stateless) connection at Info; keep only its
-	// warnings and errors in Sesame's log.
+	// warnings and errors in Pintu's log.
 	sdkLog := slog.New(minLevel{opts.Logger.Handler(), slog.LevelWarn})
-	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sesame", Title: "Sesame", Version: opts.Version},
+	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "pintu", Title: "Pintu", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: instructions, Logger: sdkLog})
 	s.addTools()
 	s.watchToolsList()
@@ -170,7 +170,7 @@ func New(opts Options) *Server {
 		// protocol is sessionless; nothing here depends on Mcp-Session-Id.
 		Stateless:    true,
 		JSONResponse: true,
-		// Sesame checks the Host itself (hostOK): the SDK's check refuses
+		// Pintu checks the Host itself (hostOK): the SDK's check refuses
 		// every request a tunnel on this computer forwards.
 		DisableLocalhostProtection: true,
 		Logger:                     sdkLog,

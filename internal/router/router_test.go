@@ -13,10 +13,10 @@ import (
 	"github.com/parsadotsh/session-gate/internal/store"
 )
 
-// The test binary doubles as an MCP server (stdio) when SESAME_FAKE_MCP is
-// set: tools echo, read_file (clashes with Sesame's) and crash.
+// The test binary doubles as an MCP server (stdio) when PINTU_FAKE_MCP is
+// set: tools echo, read_file (clashes with Pintu's) and crash.
 func TestMain(m *testing.M) {
-	if os.Getenv("SESAME_FAKE_MCP") != "" {
+	if os.Getenv("PINTU_FAKE_MCP") != "" {
 		fakeServer()
 		return
 	}
@@ -33,7 +33,7 @@ func fakeServer() {
 		func(_ context.Context, _ *mcp.CallToolRequest, in echoIn) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "echo: " + in.Text}}}, nil, nil
 		})
-	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Clashes with Sesame."},
+	mcp.AddTool(s, &mcp.Tool{Name: "read_file", Description: "Clashes with Pintu."},
 		func(_ context.Context, _ *mcp.CallToolRequest, in echoIn) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "fake read"}}}, nil, nil
 		})
@@ -60,7 +60,7 @@ func testDB(t *testing.T) *store.DB {
 
 func fake(name string) Server {
 	exe, _ := os.Executable()
-	return Server{Name: name, Transport: TransportStdio, Command: exe, Env: map[string]string{"SESAME_FAKE_MCP": "1"}}
+	return Server{Name: name, Transport: TransportStdio, Command: exe, Env: map[string]string{"PINTU_FAKE_MCP": "1"}}
 }
 
 func waitStatus(t *testing.T, r *Router, id string, want ...string) View {
@@ -96,10 +96,10 @@ func TestRouter(t *testing.T) {
 		t.Fatalf("id %q", a.ID)
 	}
 	v := waitStatus(t, r, "alpha", StatusReady)
-	if len(v.Tools) != 3 || v.EnvKeys[0] != "SESAME_FAKE_MCP" {
+	if len(v.Tools) != 3 || v.EnvKeys[0] != "PINTU_FAKE_MCP" {
 		t.Fatalf("view: %+v", v)
 	}
-	// read_file clashes with Sesame's own tool, so it gets a prefix.
+	// read_file clashes with Pintu's own tool, so it gets a prefix.
 	names := map[string]string{}
 	for _, e := range r.Exposed() {
 		names[e.Upstream] = e.Name
@@ -108,7 +108,7 @@ func TestRouter(t *testing.T) {
 		t.Fatalf("exposed names: %v", names)
 	}
 	for _, tv := range v.Tools {
-		if tv.Name == "read_file" && (tv.ClashWith != "Sesame" || tv.Exposed != "alpha__read_file") {
+		if tv.Name == "read_file" && (tv.ClashWith != "Pintu" || tv.Exposed != "alpha__read_file") {
 			t.Fatalf("clash note: %+v", tv)
 		}
 		if tv.Name == "echo" && (!tv.ReadOnly || tv.Description != "Echoes text." || tv.Title != "Echo") {
@@ -217,8 +217,8 @@ func TestRouter(t *testing.T) {
 func TestStartFailures(t *testing.T) {
 	r := New(Options{DB: testDB(t)})
 	defer r.Close()
-	_, _, err := r.Test(context.Background(), Server{Name: "X", Transport: TransportStdio, Command: "sesame-no-such-command-xyz"})
-	if err == nil || !strings.Contains(err.Error(), "Couldn't find “sesame-no-such-command-xyz”") {
+	_, _, err := r.Test(context.Background(), Server{Name: "X", Transport: TransportStdio, Command: "pintu-no-such-command-xyz"})
+	if err == nil || !strings.Contains(err.Error(), "Couldn't find “pintu-no-such-command-xyz”") {
 		t.Fatalf("not found: %v", err)
 	}
 	_, _, err = r.Test(context.Background(), Server{Name: "X", Transport: TransportHTTP, URL: "http://127.0.0.1:1/mcp"})

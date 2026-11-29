@@ -2,7 +2,7 @@
 
 ## Milestone 1 (done)
 
-The first real test's feedback: one name (Sesame), a guided first run with
+The first real test's feedback: one name (Pintu), a guided first run with
 Tailscale's one-click Funnel link, per-request approval links with a waiting
 `start_session`, no Web Push, Erase/reset, the Wails desktop app with a tray
 panel, and a real-browser test suite. OAuth for the connector was done
@@ -17,7 +17,7 @@ before that.
 * **Read-only command tool.** Shell commands under `sandbox-exec` with file
   writes denied (except a temp folder), optionally no network, so reads don't
   need the write window.
-* ~~**Sesame as an MCP gateway.**~~ Done: the Tools page (architecture §9.2).
+* ~~**Pintu as an MCP gateway.**~~ Done: the Tools page (architecture §9.2).
 * **On-screen overlay** showing each command and file access live.
 * **Windows Hello** for local approval; polkit on Linux.
 * Maybe: ntfy for phone notifications.

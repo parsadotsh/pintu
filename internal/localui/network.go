@@ -9,7 +9,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/netx"
 )
 
-// NetworkControl changes how Sesame goes online (Tailscale Funnel, or the
+// NetworkControl changes how Pintu goes online (Tailscale Funnel, or the
 // owner's own tunnel or proxy).
 type NetworkControl struct {
 	SetRoute     func(mode string) error
@@ -38,13 +38,13 @@ func (s *Server) apiNetwork(w http.ResponseWriter, r *http.Request, action strin
 	}
 	json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body)
 	record := func(summary string) {
-		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Sesame", Summary: summary})
+		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu", Summary: summary})
 	}
 	switch action {
 	case "route":
-		// Once Sesame is set up, changing the route takes it offline for
+		// Once Pintu is set up, changing the route takes it offline for
 		// Claude: confirm it's the owner.
-		if s.d.SetupDone() && !s.owner(w, r, "change how Sesame goes online", false) {
+		if s.d.SetupDone() && !s.owner(w, r, "change how Pintu goes online", false) {
 			return
 		}
 		if err := nc.SetRoute(body.Mode); err != nil {
@@ -61,7 +61,7 @@ func (s *Server) apiNetwork(w http.ResponseWriter, r *http.Request, action strin
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 	case "verify":
-		if s.d.SetupDone() && s.d.Network().Origin != "" && !s.owner(w, r, "change how Sesame goes online", false) {
+		if s.d.SetupDone() && s.d.Network().Origin != "" && !s.owner(w, r, "change how Pintu goes online", false) {
 			return
 		}
 		res, err := nc.VerifyURL(r.Context(), body.URL)
@@ -77,7 +77,7 @@ func (s *Server) apiNetwork(w http.ResponseWriter, r *http.Request, action strin
 	case "cloudflared":
 		writeJSON(w, map[string]bool{"found": nc.Cloudflared()})
 	case "cloudflare":
-		if s.d.SetupDone() && !s.owner(w, r, "change how Sesame goes online", false) {
+		if s.d.SetupDone() && !s.owner(w, r, "change how Pintu goes online", false) {
 			return
 		}
 		fromCommand, err := nc.SetCloudflare(body.Token, body.Host)

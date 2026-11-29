@@ -1,4 +1,4 @@
-// Sesame: the page for one approval request (/r/<id>), the link Claude
+// Pintu: the page for one approval request (/r/<id>), the link Claude
 // shows in the chat. It shows the request and runs a passkey ceremony; the
 // server decides.
 
@@ -31,7 +31,7 @@ function done(kind, title, text) {
   seal.replaceChildren(icon(kind === "ok" ? "check" : kind === "bad" ? "x" : "info"));
   $("d-title").textContent = title;
   $("d-text").textContent = text;
-  document.title = title + " · Sesame";
+  document.title = title + " · Pintu";
 }
 
 function render() {
@@ -51,7 +51,7 @@ function render() {
     ((r.tool_servers || []).length ? `Claude can run commands, read or write files, and use ${serversPhrase(r.tool_servers)} with your permissions.` : "Claude can run commands and read or write files with your permissions.") +
     ` Ends after ${duration(r.idle_seconds)} idle, or ${duration(r.max_seconds)} at most. You can end it anytime.`));
   if (!$("p-approve").childNodes.length) $("p-approve").replaceChildren(icon("key"), "Approve with passkey");
-  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, r.code), " with Touch ID from the Sesame icon in the menu bar.");
+  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, r.code), " with Touch ID from the Pintu icon in the menu bar.");
   const reason = $("p-reason");
   reason.textContent = r.reason ? "“" + r.reason + "”" : "";
   reason.hidden = !r.reason;
@@ -72,7 +72,7 @@ function render() {
   $("ways").hidden = !open;
   $("other-link").hidden = !others || open;
   $("p-deny").className = canPasskey ? "btn large" : "btn";
-  if (!canPasskey && !others) say($("p-note"), "No way to approve is set up yet. Finish setting up Sesame on your computer.", "err");
+  if (!canPasskey && !others) say($("p-note"), "No way to approve is set up yet. Finish setting up Pintu on your computer.", "err");
   // Without a passkey here, the other ways come first and Deny goes last.
   if (canPasskey) $("p-note").before($("p-actions")); else $("ways").after($("p-actions"));
 }

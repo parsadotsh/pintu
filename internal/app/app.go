@@ -109,7 +109,7 @@ type network interface {
 	Logout(context.Context) error
 }
 
-// Run starts Sesame and blocks until ctx is cancelled or the user
+// Run starts Pintu and blocks until ctx is cancelled or the user
 // quits from the tray.
 func Run(ctx context.Context, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -143,7 +143,7 @@ func Run(ctx context.Context, opts Options) error {
 			return err
 		}
 		defer setup.Close()
-		fmt.Printf("\nSesame %s is running (%s mode).\nOpen Sesame (this computer only): %s\n\n", opts.Version, a.cfg.Mode, setup.LaunchURL())
+		fmt.Printf("\nPintu %s is running (%s mode).\nOpen Pintu (this computer only): %s\n\n", opts.Version, a.cfg.Mode, setup.LaunchURL())
 		select {
 		case <-ctx.Done():
 		case err := <-errc:
@@ -174,7 +174,7 @@ func Run(ctx context.Context, opts Options) error {
 		ShowMain:    a.needsSetup(),
 		ConfirmQuit: a.confirmQuit,
 		OnQuit:      cancel,
-		InstanceID:  "dev.sesame.app" + a.instanceSuffix(),
+		InstanceID:  "computer.pintu.app" + a.instanceSuffix(),
 		AutostartID: a.autostartID(),
 		Quiet:       harnessQuiet,
 		BeforeShow:  harnessBeforeShow,
@@ -209,11 +209,11 @@ func (a *App) autostartID() string {
 	if a.instanceSuffix() != "" || harnessNetwork != nil {
 		return ""
 	}
-	return "dev.sesame.app"
+	return "computer.pintu.app"
 }
 
 // confirmQuit asks before quitting while Claude is using the computer:
-// with Sesame closed, Claude can't reach it.
+// with Pintu closed, Claude can't reach it.
 func (a *App) confirmQuit() (title, message, ok string) {
 	n := len(a.gate.Sessions())
 	if n == 0 {
@@ -227,16 +227,16 @@ func (a *App) confirmQuit() (title, message, ok string) {
 	if n > 1 {
 		sessions = fmt.Sprintf("%d active sessions", n)
 	}
-	return "Quit Sesame?", fmt.Sprintf("Claude has %s on %s. Until you reopen Sesame, Claude won't be able to reach it.", sessions, computer), "Quit"
+	return "Quit Pintu?", fmt.Sprintf("Claude has %s on %s. Until you reopen Pintu, Claude won't be able to reach it.", sessions, computer), "Quit"
 }
 
-// uiDeps are what Sesame's own page works with.
+// uiDeps are what Pintu's own page works with.
 func (a *App) uiDeps() localui.Deps {
 	gcfg := a.gate.Config()
 	return localui.Deps{
 		Gate: a.gate, Audit: a.audit, App: a.web, TOTP: a.totp, Connector: a.conn,
 		Network: a.network.Status, Owner: func(ctx context.Context, reason string) error { return ownerCheck(ctx, reason) },
-		ApproveLocal: a.approveLocal, Deny: func(id string) (localui.Result, error) { return a.deny(id, "Sesame") },
+		ApproveLocal: a.approveLocal, Deny: func(id string) (localui.Result, error) { return a.deny(id, "Pintu") },
 		OAuth:             a.oauth,
 		TouchID:           touchIDStatus,
 		SetupDone:         func() bool { return !a.needsSetup() },
@@ -356,7 +356,7 @@ func build(opts Options) (*App, error) {
 	allow, _ := cfg.AllowedPrefixes()
 	a.tools = tools.New(tcfg)
 	a.pruneOutputs() // remove leftovers from sessions that ended while we were not running
-	// The owner's own MCP servers: their tools are offered through Sesame,
+	// The owner's own MCP servers: their tools are offered through Pintu,
 	// behind the same session approval.
 	a.servers = router.New(router.Options{DB: db, Logger: logger, Version: opts.Version, OnChange: func() {
 		if a.mcp != nil {
@@ -370,7 +370,7 @@ func build(opts Options) (*App, error) {
 		Origin: func() string { return a.network.Status().Origin },
 	})
 
-	logger.Info("Sesame started", "version", opts.Version, "mode", cfg.Mode, "data", opts.DataDir,
+	logger.Info("Pintu started", "version", opts.Version, "mode", cfg.Mode, "data", opts.DataDir,
 		"secrets", sec.Describe(), "restored_sessions", len(recs))
 	return a, nil
 }
@@ -430,7 +430,7 @@ func (a *App) onNetwork(st netx.Status) {
 		a.noteOrigin(st.Origin)
 	}
 	if a.opts.Headless && st.LoginURL != "" {
-		fmt.Printf("\nSign in to Tailscale to put Sesame online:\n  %s\n\n", st.LoginURL)
+		fmt.Printf("\nSign in to Tailscale to put Pintu online:\n  %s\n\n", st.LoginURL)
 	}
 	a.updateTray()
 }
@@ -501,7 +501,7 @@ var (
 	harnessBeforeShow func()
 )
 
-// shellForHarness and appForHarness let the test harness drive Sesame.
+// shellForHarness and appForHarness let the test harness drive Pintu.
 var (
 	shellForHarness *desktop.App
 	appForHarness   *App
@@ -553,7 +553,7 @@ func (a *App) approveLocal(ctx context.Context, id string) (localui.Result, erro
 			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, ok && r.Status == oauth.StatusPending
 		}
 		r, _ := a.oauth.Authorization(id)
-		reason = fmt.Sprintf("connect Claude to Sesame (code %s)", r.Code)
+		reason = fmt.Sprintf("connect Claude to Pintu (code %s)", r.Code)
 		approve = func() (localui.Result, error) {
 			r, err := a.oauth.Approve(id, oauth.ViaLocal)
 			if err != nil {
@@ -647,7 +647,7 @@ func (v oauthVerifier) Challenge(invalid bool) string { return v.s.Challenge(inv
 // ---- tray / setup page ----
 
 // needsSetup reports whether first-run setup is unfinished. Setup is done
-// once Sesame has been online and Claude has connected, with at least one
+// once Pintu has been online and Claude has connected, with at least one
 // way to approve sessions; that is remembered, so a later restart (still
 // connecting) doesn't count as unfinished.
 func (a *App) needsSetup() bool {
@@ -682,7 +682,7 @@ const (
 )
 
 // defaultAutostart turns on "Open at login" when setup completes, unless
-// the owner has already chosen. Sesame has to be running for Claude to
+// the owner has already chosen. Pintu has to be running for Claude to
 // reach this computer, so on is the right default; the switch is on the
 // ready screen and in Settings.
 func (a *App) defaultAutostart() {
