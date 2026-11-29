@@ -552,13 +552,18 @@ func newLogger(opts Options) *slog.Logger {
 	if opts.Verbose {
 		level = slog.LevelDebug
 	}
-	var w io.Writer = os.Stderr
+	var ws []io.Writer
 	logPath := filepath.Join(opts.DataDir, "session-gate.log")
 	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 10<<20 {
 		os.Rename(logPath, logPath+".1")
 	}
 	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-		w = io.MultiWriter(os.Stderr, f)
+		ws = append(ws, f)
 	}
-	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}))
+	// A GUI-subsystem Windows build has no stderr. io.MultiWriter stops at
+	// the first failing writer, so only include stderr when it is usable.
+	if _, err := os.Stderr.Stat(); err == nil {
+		ws = append(ws, os.Stderr)
+	}
+	return slog.New(slog.NewTextHandler(io.MultiWriter(ws...), &slog.HandlerOptions{Level: level}))
 }

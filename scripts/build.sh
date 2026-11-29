@@ -33,11 +33,18 @@ else
 fi
 
 ext=""
-[[ "$GOOS" == windows ]] && ext=".exe"
+ldflags_extra=""
+if [[ "$GOOS" == windows ]]; then
+  ext=".exe"
+  # GUI subsystem: no console window when started normally. The binary
+  # re-attaches to the terminal it was started from, if any (see
+  # cmd/session-gate/console_windows.go).
+  ldflags_extra="-H=windowsgui"
+fi
 out="dist/session-gate-${GOOS}-${GOARCH}${ext}"
 mkdir -p dist
 
-go build -ldflags "-s -w -buildid= -X main.version=${VERSION}" -o "$out" ./cmd/session-gate
+go build -ldflags "-s -w -buildid= -X main.version=${VERSION} ${ldflags_extra}" -o "$out" ./cmd/session-gate
 
 {
   echo "version:   ${VERSION}"

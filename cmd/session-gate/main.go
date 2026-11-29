@@ -24,6 +24,7 @@ func init() {
 }
 
 func main() {
+	attachConsole()
 	var opts app.Options
 	flag.StringVar(&opts.DataDir, "data-dir", app.DefaultDataDir(), "where Session Gate keeps its database, config and logs")
 	flag.StringVar(&opts.Mode, "mode", "", `"funnel" (public HTTPS via Tailscale) or "local" (http://localhost, development); overrides config.json`)
