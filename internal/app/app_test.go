@@ -1,0 +1,277 @@
+package app
+
+import (
+	"context"
+	"encoding/base32"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/parsadotsh/session-gate/internal/netx"
+	"github.com/parsadotsh/session-gate/internal/totp"
+)
+
+// TestEndToEnd runs the real wiring in local mode (no Tailscale, no
+// keychain, Touch ID stubbed) and walks through onboarding and a session.
+func TestEndToEnd(t *testing.T) {
+	var ownerReasons []string
+	touchIDAvailable = func() bool { return true }
+	ownerCheck = func(ctx context.Context, reason string) error {
+		ownerReasons = append(ownerReasons, reason)
+		return nil
+	}
+
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"mode": "local", "local_addr": "localhost:0"}`), 0o600)
+	opts := Options{DataDir: dir, Secrets: "file", Headless: true, Version: "test"}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	a := start(t, opts)
+
+	// ---- setup page ----
+	jar, _ := cookiejar.New(nil)
+	setup := &http.Client{Jar: jar}
+	launch := a.setup.LaunchURL()
+	base := launch[:strings.Index(launch, "/launch/")]
+	if resp, err := setup.Get(launch); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("launch: %v %v", resp, err)
+	}
+	var state struct {
+		Network   netx.Status `json:"network"`
+		Connector struct {
+			URL         string `json:"url"`
+			KeyRequired bool   `json:"key_required"`
+		} `json:"connector"`
+		TOTP struct {
+			Enrolled bool `json:"enrolled"`
+		} `json:"totp"`
+		Pending []struct {
+			ID string `json:"id"`
+		} `json:"pending"`
+	}
+	getJSON(t, setup, base+"/api/state", &state)
+	if state.Network.Phase != netx.PhaseReady || !strings.HasPrefix(state.Connector.URL, "http://localhost:") || !state.Connector.KeyRequired {
+		t.Fatalf("state: %+v", state)
+	}
+
+	// Enrol an authenticator app. Confirm with the previous step's code so
+	// that the current step's code is still fresh for start_session.
+	waitForStepMiddle()
+	var begin struct {
+		URI string `json:"uri"`
+	}
+	postJSON(t, setup, base+"/api/totp/begin", nil, &begin)
+	u, _ := url.Parse(begin.URI)
+	secret, err := decodeSecret(u.Query().Get("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := totp.StepAt(time.Now())
+	postJSON(t, setup, base+"/api/totp/confirm", map[string]string{"code": totp.CodeAt(secret, now-1)}, nil)
+	getJSON(t, setup, base+"/api/state", &state)
+	if !state.TOTP.Enrolled {
+		t.Fatal("TOTP not enrolled")
+	}
+
+	// ---- Claude: pre-emptive code ----
+	key := readSecretsFile(t, dir)["connector-key"]
+	cs := connect(t, state.Connector.URL, key)
+	out := callTool(t, cs, "start_session", map[string]any{"reason": "e2e", "totp_code": totp.CodeAt(secret, now)})
+	tok := regexp.MustCompile(`session_token: (sgs_\w+)`).FindStringSubmatch(out)
+	if tok == nil {
+		t.Fatalf("pre-emptive code: %s", out)
+	}
+	out = callTool(t, cs, "write_file", map[string]any{"session_token": tok[1], "path": "e2e.txt", "content": "hi from claude"})
+	if !strings.Contains(out, "Wrote 14 bytes") {
+		t.Fatal(out)
+	}
+	out = callTool(t, cs, "run_command", map[string]any{"session_token": tok[1], "command": "cat e2e.txt"})
+	if !strings.Contains(out, "Exit code 0") || !strings.Contains(out, "hi from claude") {
+		t.Fatal(out)
+	}
+
+	// ---- Claude: pending request approved with (stubbed) Touch ID ----
+	out = callTool(t, cs, "start_session", map[string]any{"reason": "second"})
+	reqID := regexp.MustCompile(`request_id: (req_\w+)`).FindStringSubmatch(out)
+	if reqID == nil || !strings.Contains(out, "Touch ID") || !strings.Contains(out, "authenticator app") {
+		t.Fatalf("pending request: %s", out)
+	}
+	getJSON(t, setup, base+"/api/state", &state)
+	if len(state.Pending) != 1 || state.Pending[0].ID != reqID[1] {
+		t.Fatalf("setup page doesn't show the request: %+v", state.Pending)
+	}
+	postJSON(t, setup, base+"/api/requests/"+reqID[1]+"/approve", nil, nil)
+	out = callTool(t, cs, "start_session", map[string]any{"request_id": reqID[1]})
+	tok2 := regexp.MustCompile(`session_token: (sgs_\w+)`).FindStringSubmatch(out)
+	if tok2 == nil || !strings.Contains(out, "Touch ID") {
+		t.Fatalf("claim after Touch ID: %s", out)
+	}
+	if len(ownerReasons) < 2 || !strings.Contains(ownerReasons[len(ownerReasons)-1], "approve Claude session") {
+		t.Fatalf("owner prompts: %q", ownerReasons)
+	}
+
+	// ---- restart: sessions survive, nothing else needed ----
+	a.stop()
+	a = start(t, opts)
+	if _, err := a.gate.Authorize(tok[1]); err != nil {
+		t.Fatalf("session lost across restart: %v", err)
+	}
+	if !a.totp.Enrolled() {
+		t.Fatal("TOTP enrolment lost across restart")
+	}
+	items, _ := a.audit.Page(0, 100)
+	var calls int
+	for _, it := range items {
+		if it.Event == "tool_call" {
+			calls++
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("audit has %d tool calls, want 2", calls)
+	}
+}
+
+// ---- helpers ----
+
+type running struct {
+	*App
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (r *running) stop() {
+	r.cancel()
+	<-r.done
+	r.setup.Close()
+	r.db.Close()
+}
+
+func start(t *testing.T, opts Options) *running {
+	t.Helper()
+	a, err := build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &running{App: a, cancel: cancel, done: make(chan struct{})}
+	go func() { a.network.Run(ctx, a.router()); close(r.done) }()
+	t.Cleanup(func() {
+		select {
+		case <-r.done:
+		default:
+			r.stop()
+		}
+	})
+	for i := 0; i < 100 && a.network.Status().Phase != netx.PhaseReady; i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if a.network.Status().Phase != netx.PhaseReady {
+		t.Fatalf("network: %+v", a.network.Status())
+	}
+	return r
+}
+
+func getJSON(t *testing.T, c *http.Client, u string, v any) {
+	t.Helper()
+	resp, err := c.Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("GET %s: %d %s", u, resp.StatusCode, b)
+	}
+	json.NewDecoder(resp.Body).Decode(v)
+}
+
+func postJSON(t *testing.T, c *http.Client, u string, body, v any) {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	resp, err := c.Post(u, "application/json", strings.NewReader(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		rb, _ := io.ReadAll(resp.Body)
+		t.Fatalf("POST %s: %d %s", u, resp.StatusCode, rb)
+	}
+	if v != nil {
+		json.NewDecoder(resp.Body).Decode(v)
+	}
+}
+
+func readSecretsFile(t *testing.T, dir string) map[string]string {
+	b, err := os.ReadFile(filepath.Join(dir, "secrets.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]string{}
+	json.Unmarshal(b, &m)
+	return m
+}
+
+type keyRT struct{ key string }
+
+func (k keyRT) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+k.key)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func connect(t *testing.T, endpoint, key string) *mcp.ClientSession {
+	t.Helper()
+	c := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "1"}, nil)
+	cs, err := c.Connect(context.Background(), &mcp.StreamableClientTransport{
+		Endpoint: endpoint, HTTPClient: &http.Client{Transport: keyRT{key}}, MaxRetries: -1,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return cs
+}
+
+func callTool(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) string {
+	t.Helper()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
+
+// waitForStepMiddle avoids starting near a TOTP step boundary.
+func waitForStepMiddle() {
+	for {
+		into := time.Now().Unix() % int64(totp.Step/time.Second)
+		if into >= 2 && into <= 25 {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func decodeSecret(s string) ([]byte, error) {
+	return b32NoPad.DecodeString(s)
+}
+
+var b32NoPad = base32.StdEncoding.WithPadding(base32.NoPadding)
