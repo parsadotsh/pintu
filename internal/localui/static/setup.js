@@ -1180,8 +1180,7 @@ function viewTools(s) {
           : servers.length ? h("div", { class: "group servers" }, servers.map(serverRow))
             : h("div", { class: "group empty-servers" },
               h("div", { class: "empty-in" }, tile("plug"), h("b", {}, "No MCP servers added yet"),
-                h("p", {}, "Connect your local MCP servers (like Discord, Paseo, or Obsidian) so Claude can use their tools by name behind the same Sesame approval."),
-                h("div", { class: "actions center-row" }, importBtn("btn"), addBtn("btn primary"))))),
+                h("p", {}, "Connect your local MCP servers (like Discord, Paseo, or Obsidian) so Claude can use their tools by name behind the same Sesame approval.")))),
     ],
   };
 }
@@ -1455,6 +1454,7 @@ function show(v) {
   pane._where = where;
   const bb = (v.bbar || []).filter(Boolean);
   $("bbar").hidden = !bb.length;
+  document.body.classList.toggle("has-bbar", bb.length > 0);
   patch($("bbar"), key, () => bb);
   document.title = mode === "app" && waitingList(state).length ? `(${waitingList(state).length}) Sesame` : "Sesame";
 }
