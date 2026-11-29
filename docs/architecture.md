@@ -35,6 +35,7 @@ An approved session has the same power as the owner's user account.
              │                       IP allowlist → secret path → rate limit →    │
              │                       connector key → session token (per tool)     │
              │ /app/<app-secret>/…   approval PWA + JSON API (passkeys, push)     │
+             │ /.well-known/…, /oauth/…  OAuth for the connector (oauth mode only) │
              │ anything else         404                                          │
              └────────────────────────────────────────────────────────────────────┘
                       │                          │
@@ -57,6 +58,7 @@ An approved session has the same power as the owner's user account.
 | `secrets`   | keychain (zalando/go-keyring), plus file (development) and memory (test) backends | **yes** |
 | `mcpserver` | MCP tools, HTTP auth chain | **yes** |
 | `webapp`    | approval page API, WebAuthn ceremonies, embedded PWA | **yes** |
+| `oauth`     | OAuth authorization server for the connector, consent page | **yes** |
 | `localauth` | macOS LocalAuthentication via cgo | **yes** |
 | `localui`   | loopback setup page | yes |
 | `tools`     | run_command / read_file / write_file | no: by design it has full power |
@@ -98,10 +100,10 @@ The cheapest and least revealing checks run first:
    logs, so the path is what keeps scanners out.
 3. **Rate limits.** 5 req/s per source IP (burst 40) and 20 req/s overall,
    otherwise 429.
-4. **Connector key** in `Authorization: Bearer <key>` or `X-API-Key: <key>`.
+4. **Connector authentication**, depending on the mode (§4.1): an OAuth
+   access token, a static key, or nothing beyond the path.
    - Failures count towards a lockout per IP and globally (10 in 10 min, then
      1 min, doubling up to 1 h).
-   - We answer **403, not 401**: a 401 makes Claude.ai start OAuth discovery.
 5. **MCP**, through the official go-sdk with
    `StreamableHTTPHandler{Stateless, JSONResponse}`. Nothing depends on
    `Mcp-Session-Id`: Claude.ai's session behaviour is undocumented, and the
@@ -116,22 +118,93 @@ The MCP endpoint also answers devices on the owner's tailnet, with the same
 checks. With the IP allowlist on, tailnet addresses (100.64.0.0/10) are not in
 it and get 404.
 
-### 4.1 Connector credentials and Claude.ai
+### 4.1 Connector authentication
 
-Claude.ai's *Request headers* for custom connectors is a beta for a limited set
-of organisations (checked Nov 2026). The allowed header names include
-`authorization`, `x-api-key` and `x-auth-token`. So:
+The secret path is always required. On top of it, the owner picks one mode
+on the setup page (changing it asks for Touch ID):
 
-* **Key header required (default).** Claude must use both the secret path and the key.
-* **URL only.** If the *Request headers* section is missing, the owner ticks a box on
-  the setup page (behind Touch ID). The 256-bit secret path is then the only
-  connector credential.
-* **Rotation.** *Replace URL and key* on the setup page creates a new path
-  and key and ends all sessions, without a restart.
-* **OAuth (next on the roadmap).** Claude.ai supports CIMD, DCR or a client of
-  your own. The binary would be its own authorization server, with a passkey
-  assertion as the consent step. See [roadmap.md](roadmap.md) §1. Until then,
-  URL-only mode is the expected setup for most accounts.
+* **`oauth` (default).** Claude signs in with OAuth, and the owner consents
+  once with a passkey or Touch ID. See §4.2.
+* **`key`, for quick testing.** A static `Authorization: Bearer <key>` or
+  `X-API-Key` header. Claude.ai's *Request headers* are a beta for a limited
+  set of organisations (checked Nov 2026). A missing or wrong key gets **403**
+  rather than 401, so that Claude.ai doesn't start an OAuth sign-in that can't
+  succeed.
+* **`url`.** The 256-bit secret path is the only connector credential.
+
+*Replace URL and key* on the setup page does four things, without a restart:
+- creates a new secret path and key;
+- ends all sessions;
+- signs out every OAuth connection;
+- cancels pending connection requests.
+
+Whatever the mode, **every session still needs the owner's approval** (§5).
+
+### 4.2 OAuth (`internal/oauth`)
+
+Session Gate is its own OAuth 2.1 authorization server, following the MCP
+authorization spec.
+
+* **Discovery.**
+  - In `oauth` mode, an MCP request without a token gets `401` plus
+    `WWW-Authenticate: Bearer resource_metadata="…", scope="mcp"`. This is
+    not counted as a failure: it is how Claude learns to sign in.
+  - Protected resource metadata (RFC 9728) is served **only** at
+    `/.well-known/oauth-protected-resource/mcp/<secret>`.
+  - Authorization server metadata (RFC 8414) is at
+    `/.well-known/oauth-authorization-server`, with endpoints under `/oauth/`.
+* **Where things live.** The issuer is the origin root, which the older MCP
+  spec and most clients expect. So the OAuth endpoints are discoverable (see
+  §10), while the MCP endpoint stays behind its secret path. In `key` and `url`
+  modes every OAuth path answers 404.
+* **Clients.**
+  - Client ID Metadata Documents come first, then DCR (RFC 7591).
+  - Metadata documents are fetched only from `claude.ai`, `claude.com` or
+    `anthropic.com` (and their subdomains). The fetch is HTTPS only, takes at
+    most 5 s and 64 KB, follows no redirects, and refuses private or loopback
+    addresses at connect time.
+  - Fetched documents are cached for 10 minutes. The document's `client_id`
+    must equal its URL.
+  - DCR registers public clients, or confidential ones with a hashed secret.
+    It is rate limited, and at most 50 clients are stored.
+  - **The only redirect URI accepted is
+    `https://claude.ai/api/mcp/auth_callback`**, so an authorization code can
+    only ever go to Claude.
+* **Authorization.**
+  - The flow is the authorization code flow with **PKCE S256** (required; no
+    other method is accepted) and the resource parameter (RFC 8707), which
+    must equal the MCP URL if sent.
+  - An unknown client or redirect URI gets an error page and is never
+    redirected.
+  - At most 5 connection requests can be pending, and they expire after
+    10 minutes. Responses carry `iss` (RFC 9207).
+* **Consent.**
+  - Each connection request gets a verification code. The owner approves it
+    in one of two ways:
+    1. **On the consent page, with a passkey.** The WebAuthn assertion is bound
+       to the request (action `authorize`). On a computer, the phone's passkey
+       works through the browser's cross-device flow.
+    2. **With Touch ID on the computer**, from the menu bar or the setup page.
+       The consent page only waits and polls; it never triggers the prompt
+       itself, so a stranger's browser can't make Touch ID prompts appear on
+       the owner's Mac.
+  - The first decision wins, as for sessions (§6.0), and the browser is sent
+    back to Claude.
+* **Tokens.**
+  - Authorization codes are single use and last 60 s. Replaying a code
+    revokes the connection it created.
+  - Access tokens (`sga_…`) are opaque, last 1 h, are kept **in memory only**,
+    and are bound to the MCP URL.
+  - Refresh tokens (`sgr_…`) rotate on every use and are stored only as
+    SHA-256 hashes.
+  - **Reusing an old refresh token revokes the connection.** The one exception
+    is a single retry within 60 s, which covers a lost response.
+  - A connection expires after 30 days unused, or 90 days after consent
+    (`oauth` in `config.json`).
+  - Revocation (RFC 7009) is supported. The setup page lists connected apps,
+    and each can be disconnected.
+* **Unchanged.** `start_session`, `session_token` and per-session approval
+  don't change.
 
 ## 5. Sessions (`internal/gate`)
 
@@ -314,6 +387,9 @@ It then shows requests and sessions, and the activity log.
   sealed with the separate Tailscale state key. tsnet still writes its TLS
   certificate/key and log buffers under `<data>/tailscale/` in plaintext,
   mode 0700.
+* **OAuth.** Connections (grants) store refresh-token hashes; DCR clients
+  store secret hashes. Both are sealed rows. Access tokens, authorization
+  codes and pending connection requests live in memory only.
 * **Keychain items** use the service `session-gate`. A non-default `--data-dir`
   gets its own `session-gate (<hash>)`, so development runs never touch the
   real items. The items are `master-key`, `tailscale-state-key`,
@@ -372,6 +448,10 @@ Output content is not logged. The newest 50,000 entries are kept.
 |--------|------------|
 | Scanner finds the ts.net host name | secret paths (404); optional Anthropic IP allowlist |
 | Connector URL/key leaks | a session still needs owner approval; requests show a verification code; rotation on the setup page |
+| OAuth endpoints are discoverable at the origin root | they need the owner's passkey or Touch ID to issue anything; codes go only to Claude's callback; tokens only work at the secret MCP path |
+| Someone tricks the owner into approving their connection request | the consent page and menu bar show a verification code to match; a connection still can't run anything without a per-session approval |
+| Metadata-document fetch used for SSRF | host allowlist, HTTPS only, no redirects, private/loopback addresses refused at connect time |
+| Stolen refresh token | rotation with reuse detection revokes the connection; expiry after 30 days idle and 90 days total; disconnect on the setup page |
 | Prompt-injected Claude spams `start_session` | 3 pending at most, rate limit, deny button; requests show the reason and code |
 | Owner approves the wrong request | verification code shown in Claude and on the phone |
 | Guessing TOTP codes | global lockout, 3 attempts per request, replay protection, no future steps |
@@ -411,6 +491,13 @@ Verified:
   checkout paths and with a cold build cache.
 
 Unverified:
+* **OAuth with the real Claude.ai.** The flow is tested end to end against
+  our own client implementation, not against Claude. Open points:
+  - which client Claude.ai uses: the host of its "published identity" (CIMD)
+    document is assumed to be claude.ai, claude.com or anthropic.com;
+  - whether Claude sends the `resource` parameter, and which token endpoint
+    authentication its DCR registration asks for;
+  - whether it accepts protected resource metadata at a path-inserted URL.
 * The Touch ID **prompt** itself, and its "<app> is trying to …" wording for an
   unbundled binary.
 * iOS PWA push: it needs iOS 16.4+, Home Screen install, and a user gesture.

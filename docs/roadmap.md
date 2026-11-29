@@ -2,45 +2,16 @@
 
 ## Next
 
-### 1. OAuth for the connector, with a passkey as consent
+### ✓ OAuth for the connector (done in v1)
 
-**Why first.** Claude.ai's *Request headers* is a limited beta, so most owners
-run in URL-only mode today: the secret path is then the only connector
-credential. URL-only mode remains acceptable until OAuth lands.
+Implemented as sketched: CIMD first with a DCR fallback, PKCE S256, redirect
+limited to Claude's callback, passkey or Touch ID consent, 1 h in-memory
+access tokens, and rotating hashed refresh tokens with reuse detection,
+listed and revocable on the setup page. See
+[architecture.md](architecture.md) §4.2. Still to do: verify the flow
+against the real Claude.ai.
 
-**Sketch.** Session Gate becomes its own authorization server. It follows the
-MCP authorization spec that Claude.ai implements (2025-06-18 / 2025-11-25):
-
-* **Discovery.**
-  - The MCP endpoint answers unauthenticated requests with
-    `401` + `WWW-Authenticate: Bearer resource_metadata=…`. Today we answer 403
-    precisely to *avoid* starting this flow.
-  - It publishes protected resource metadata (RFC 9728) and authorization
-    server metadata (RFC 8414).
-* **Clients.**
-  - Client ID Metadata Documents first (Claude's "published identity",
-    its recommended default), Dynamic Client Registration as a fallback.
-  - Redirect URIs are limited to `https://claude.ai/api/mcp/auth_callback`.
-  - PKCE (S256) is required.
-* **Consent = passkey.** The authorize page runs in whichever browser the owner
-  uses Claude in. It shows which client is asking and requires a WebAuthn
-  assertion bound to that authorization request. It reuses the approval page's
-  RP ID, so on a desktop the phone's passkey works through the cross-device
-  (hybrid / QR) flow. On macOS, Touch ID on the computer is an alternative.
-* **Tokens.**
-  - Access tokens are short-lived (about 1 h) and bound to the MCP resource.
-  - Refresh tokens rotate, are stored hashed, and can be listed and revoked on
-    the setup page.
-  - Discovery, registration and token endpoints must answer within 10 s
-    (refresh: 30 s), Claude's limits.
-* **Unchanged.**
-  - OAuth replaces only the connector key.
-  - Every *session* still needs its own approval, and `session_token` stays.
-  - The secret path stays as defence in depth.
-* **Implementation.** go-sdk's `auth.RequireBearerToken` and `oauthex`
-  helpers, with the tokens in the encrypted store.
-
-### 2. Keychain through Security.framework (after signing)
+### 1. Keychain through Security.framework (after signing)
 
 `zalando/go-keyring` drives the macOS keychain through `/usr/bin/security`.
 The items' access list therefore trusts that tool, and any process running as
@@ -55,10 +26,10 @@ Once binaries are signed:
 * Consider requiring user presence for revealing the connector key, as the
   setup page already does with Touch ID.
 
-### 3. Signed, notarised releases and an app bundle
+### 2. Signed, notarised releases and an app bundle
 
 * macOS: a `.app` with `LSUIElement`, Developer ID signing and notarisation.
-  This is the prerequisite for item 2. It also gives the Touch ID prompt the
+  This is the prerequisite for item 1. It also gives the Touch ID prompt the
   app's name and lets macOS notifications show pending requests on the
   computer.
 * Windows: Authenticode.
@@ -66,6 +37,8 @@ Once binaries are signed:
 
 ## Later (from the original plan)
 
+* Connection requests (OAuth consent) as push notifications on the phone.
+  Today the owner consents on the consent page (passkey) or with Touch ID.
 * Long-running and background commands: start, check, stream output, stop.
 * A single front door: proxy other MCP servers behind the same session
   approval.

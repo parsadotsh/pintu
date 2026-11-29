@@ -35,10 +35,11 @@ push service, encrypted end to end.
    then use *Share → Add to Home Screen*, open Session Gate from the Home
    Screen, unlock it and turn on notifications.
 4. **Add to Claude.** In Claude, go to Settings → Connectors → Add custom
-   connector and paste the URL.
-   - If you see *Request headers*, add `Authorization: Bearer <key>`. The setup
-     page shows the key after Touch ID.
-   - If not, tick *My Claude account doesn't show a Request headers section*.
+   connector and paste the URL from the setup page. Claude opens a Session
+   Gate page. Check that its code matches the one in the menu bar, then allow
+   the connection with your passkey or Touch ID. That's a one-time sign-in.
+   For quick testing you can switch to a static key header (if your account
+   has *Request headers*) or to URL-only on the setup page.
 5. *(Optional)* Set up an authenticator app.
 
 In a chat, ask Claude to use your computer. Claude calls `start_session`,
