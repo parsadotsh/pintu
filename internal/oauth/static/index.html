@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Connect Claude · Session Gate</title>
+<link rel="icon" type="image/png" href="/oauth/icon.png">
+<link rel="stylesheet" href="/oauth/app.css">
+<script type="module" src="/oauth/consent.js"></script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><img src="/oauth/icon.png" alt="" width="28" height="28"><span>Session Gate</span></div>
+</header>
+<main>
+  <section id="view-loading" class="view"><p class="muted center">Loading…</p></section>
+
+  <section id="view-consent" class="view" hidden>
+    <p class="eyebrow">Connection request</p>
+    <h1 class="center">Connect Claude to this computer?</h1>
+    <div class="code" id="code">–––-–––</div>
+    <p class="hint">The same code is shown in Session Gate on your computer.</p>
+    <dl class="facts">
+      <dt>App</dt><dd id="client">—</dd>
+      <dt>Returns to</dt><dd id="redirect-host">—</dd>
+      <dt>Computer</dt><dd id="host">—</dd>
+    </dl>
+    <p class="muted">Claude will be able to <em>ask</em> for sessions on this computer. Every session still needs your approval, and you can disconnect Claude at any time on Session Gate's setup page.</p>
+    <div class="actions stack" id="actions">
+      <button id="allow" class="primary">Allow with passkey</button>
+      <button id="deny" class="danger-ghost">Deny</button>
+    </div>
+    <p class="muted small" id="touch-hint" hidden>Or, on the computer running Session Gate, approve connection request <strong id="touch-code"></strong> from the menu-bar icon or the setup page (Touch&nbsp;ID). This page continues by itself.</p>
+    <p class="muted" id="no-method" hidden>No approval method is set up yet. On the computer running Session Gate, open the setup page and connect your phone first.</p>
+    <p class="msg" id="msg" role="status"></p>
+  </section>
+
+  <section id="view-done" class="view" hidden>
+    <h1 id="done-title">Done</h1>
+    <p id="done-text" class="muted"></p>
+  </section>
+</main>
+</body>
+</html>
