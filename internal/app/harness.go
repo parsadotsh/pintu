@@ -78,6 +78,10 @@ func init() {
 		}
 		return nil
 	}
+	if os.Getenv("SESAME_HARNESS_QUIET") != "" {
+		harnessQuiet = true
+		harnessBeforeShow = makeInvisible
+	}
 	go serveControl(control, fn)
 }
 

@@ -37,6 +37,11 @@ type Options struct {
 	// AutostartID registers "open at login"; empty disables it (development
 	// and test instances must never add themselves to the login items).
 	AutostartID string
+	// Quiet never activates the app or focuses its windows, and runs
+	// BeforeShow (on the main thread) before anything is shown. Tests use it
+	// to keep the app out of the way of whoever is using the computer.
+	Quiet      bool
+	BeforeShow func()
 }
 
 // App is the running shell.
@@ -94,7 +99,7 @@ func New(opts Options) *App {
 		MinWidth:  560,
 		MinHeight: 560,
 		URL:       "/",
-		Hidden:    !opts.ShowMain,
+		Hidden:    true, // shown once the app has started (see ShowMain)
 		Mac: application.MacWindow{
 			TitleBar:                application.MacTitleBarHiddenInsetUnified,
 			InvisibleTitleBarHeight: 52,
@@ -163,13 +168,16 @@ func New(opts Options) *App {
 	menu.AddSeparator()
 	menu.Add("Quit Sesame").OnClick(func(*application.Context) { d.Quit() })
 	d.tray.SetMenu(menu)
-	if opts.ShowMain {
-		// First run: bring the window forward even when Sesame wasn't
-		// launched by a click (a tray app isn't activated by default).
-		d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+	d.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		if opts.BeforeShow != nil {
+			opts.BeforeShow()
+		}
+		if opts.ShowMain {
+			// First run: bring the window forward even when Sesame wasn't
+			// launched by a click (a tray app isn't activated by default).
 			d.ShowMain("")
-		})
-	}
+		}
+	})
 	if runtime.GOOS == "linux" {
 		// Attached windows aren't reliable on Linux trays: left click opens
 		// the menu there.
@@ -191,6 +199,10 @@ func (d *App) ShowMain(view string) {
 		d.panel.Hide()
 		if view != "" {
 			d.main.ExecJS(fmt.Sprintf("window.sesameShow && window.sesameShow(%q)", view))
+		}
+		if d.opts.Quiet {
+			d.main.Show()
+			return
 		}
 		d.app.Show()
 		d.main.Show()

@@ -169,6 +169,8 @@ func Run(ctx context.Context, opts Options) error {
 		OnQuit:      cancel,
 		InstanceID:  "dev.sesame.app" + a.instanceSuffix(),
 		AutostartID: a.autostartID(),
+		Quiet:       harnessQuiet,
+		BeforeShow:  harnessBeforeShow,
 	})
 	shellForHarness = a.shell
 	go func() {
@@ -472,6 +474,13 @@ func (a *App) pruneOutputs() {
 }
 
 // ---- approvals from this computer ----
+
+// harnessQuiet and harnessBeforeShow keep a test app invisible (harness
+// builds only).
+var (
+	harnessQuiet      bool
+	harnessBeforeShow func()
+)
 
 // shellForHarness and appForHarness let the test harness drive Sesame.
 var (

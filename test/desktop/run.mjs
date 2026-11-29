@@ -1,7 +1,8 @@
 // Sesame desktop smoke test: runs the real desktop app (harness build:
 // simulated Tailscale and Touch ID) and walks first run, the tray panel and
 // settings, saving snapshots of the real windows' WebKit content to
-// test/desktop/shots/. Windows briefly appear on screen while it runs.
+// test/desktop/shots/. The app stays invisible and never takes focus (its
+// windows are transparent and click-through); VISIBLE=1 shows them.
 //
 //   node test/desktop/run.mjs
 import { execFileSync, spawn } from "node:child_process";
@@ -25,14 +26,14 @@ console.log("Building…");
 execFileSync("go", ["build", "-tags", "harness", "-ldflags", "-X main.version=v0.2.0", "-o", bin, "./cmd/session-gate"], { cwd: root, stdio: "inherit" });
 const dir = mkdtempSync(join(tmpdir(), "sesame-desktop-"));
 writeFileSync(join(dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:" + port }));
-const app = spawn(bin, ["--data-dir", dir, "--secrets", "file"], { env: { ...process.env, SESAME_HARNESS_CONTROL: "127.0.0.1:8893" }, stdio: "ignore" });
+const app = spawn(bin, ["--data-dir", dir, "--secrets", "file"], { env: { ...process.env, SESAME_HARNESS_CONTROL: "127.0.0.1:8893", ...(process.env.VISIBLE ? {} : { SESAME_HARNESS_QUIET: "1" }) }, stdio: "ignore" });
 
 const post = (path, body) => fetch(ctl + path, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
 const exec = (window, js) => post("/exec?window=" + window, js);
 // Clicks the element once it exists (the page polls every couple of seconds).
 const click = (window, selector) => exec(window, `(function f(n){const b=document.querySelector(${JSON.stringify(selector)}); if (b) b.click(); else if (n < 50) setTimeout(() => f(n+1), 200)})(0)`);
-async function snap(window, name) {
-  await sleep(700);
+async function snap(window, name, wait = 700) {
+  await sleep(wait);
   const r = await fetch(`${ctl}/snapshot?window=${window}`);
   if (!r.ok) { problems.push(`${name}: no ${window} window on screen`); console.log("  ✗ " + name); return; }
   const file = join(shots, `${String(++n).padStart(2, "0")}-${name}.png`);
@@ -85,8 +86,7 @@ try {
   await post("/show?what=panel");
   await snap("panel", "panel-request");
   await click("panel", ".pp-req .btn.primary");
-  await sleep(900);
-  await snap("panel", "panel-approved");
+  await snap("panel", "panel-approved", 750); // the panel closes itself ~1.4 s after the decision
   await post("/show?what=main&view=settings");
   await snap("main", "settings");
 } catch (e) {

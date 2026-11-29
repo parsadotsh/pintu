@@ -482,6 +482,9 @@ func (s *Server) apiDesktop(w http.ResponseWriter, r *http.Request, action strin
 	var err error
 	switch action {
 	case "open":
+		if s.d.Logger != nil {
+			s.d.Logger.Info("opening a link in the browser", "url", body.URL)
+		}
 		// Links the page shows: Tailscale's pages, the passkey page.
 		u, perr := url.Parse(body.URL)
 		if perr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {

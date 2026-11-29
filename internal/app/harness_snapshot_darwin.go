@@ -17,6 +17,27 @@ static WKWebView *findWebView(NSView *v) {
 	return nil;
 }
 
+// makeInvisible makes every window of this app fully transparent and
+// click-through. WebKit keeps rendering them (they are on screen), so
+// snapshots still work, but the person at the computer sees nothing.
+static void makeInvisible(void) {
+	void (^apply)(void) = ^{
+		for (NSWindow *w in [NSApp windows]) {
+			w.alphaValue = 0;
+			w.ignoresMouseEvents = YES;
+			w.hasShadow = NO;
+			// An invisible window counts as occluded, and WebKit would then
+			// pause its timers and painting. Keep it running (WebKit SPI).
+			WKWebView *web = findWebView(w.contentView);
+			SEL sel = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
+			if (web && [web respondsToSelector:sel]) {
+				((void (*)(id, SEL, BOOL))[web methodForSelector:sel])(web, sel, NO);
+			}
+		}
+	};
+	if ([NSThread isMainThread]) apply(); else dispatch_sync(dispatch_get_main_queue(), apply);
+}
+
 // snapshotWindow renders the web content of one of this app's windows
 // (the main window, or the tray panel) as PNG, through WebKit itself.
 // Called from a background thread; WebKit works on the main thread.
@@ -52,6 +73,8 @@ static int snapshotWindow(int panel, void **out, int *outLen) {
 import "C"
 
 import "unsafe"
+
+func makeInvisible() { C.makeInvisible() }
 
 // snapshot returns a PNG of the main window's or the tray panel's content.
 func snapshot(panel bool) []byte {
