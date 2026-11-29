@@ -2,7 +2,8 @@
 // (without taking the keyboard) when Claude asks for something, shows the
 // request with its code, and closes itself once the request is decided.
 
-import { $, h, icon, client, ago, until, clock, words, via, spinner } from "/assets/ui.js";
+import { $, h, icon, client, ago, until, clock, words, spinner } from "/assets/ui.js";
+const via = { passkey: "passkey", totp: "authenticator", local: "Touch ID" };
 
 const api = client("/api/");
 let state = null;

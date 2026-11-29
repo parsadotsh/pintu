@@ -41,8 +41,10 @@ async function assertPasskey(action, target = "") {
 function enroll(token) {
   show("enroll");
   if (!isMobile) {
-    $("enroll-title").textContent = "Create a passkey on this computer";
-    $("enroll-body").textContent = "You'll approve Claude's sessions with Touch ID. If your passkeys sync (iCloud Keychain or a password manager), your phone can approve too.";
+    const mac = /Mac/.test(navigator.platform);
+    $("enroll-title").textContent = mac ? "Create a passkey on this Mac" : "Create a passkey on this computer";
+    $("enroll-body").textContent = (mac ? "You'll approve Claude's sessions with Touch ID." : "You'll approve Claude's sessions with this computer's passkey.") +
+      " If your passkeys sync (iCloud Keychain or a password manager), your phone can approve too.";
   }
   if (!passkeysSupported()) {
     $("enroll-btn").disabled = true;
@@ -72,6 +74,7 @@ function created() {
     $("created-body").textContent = "This computer can now approve Claude's sessions. You can close this tab and go back to Sesame.";
     $("created-tip").hidden = true;
     $("created-actions").hidden = true;
+    $("lock").hidden = true;
     return;
   }
   $("created-open").onclick = () => dashboard();

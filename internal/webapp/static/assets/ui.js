@@ -109,7 +109,7 @@ export function copyButton(getText, label = "Copy") {
       if (copier) await copier(text); else await navigator.clipboard.writeText(text);
       btn.replaceChildren(icon("check"), "Copied");
     } catch {
-      btn.replaceChildren("Press ⌘C to copy");
+      btn.replaceChildren(/Mac/.test(navigator.platform) ? "Press ⌘C to copy" : "Press Ctrl+C to copy");
     }
     clearTimeout(btn._t);
     btn._t = setTimeout(() => btn.replaceChildren(icon("copy"), label), 1600);

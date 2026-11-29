@@ -273,7 +273,8 @@ body.narrow .top { max-width: 460px; }
   padding: 5px 5px 5px 12px; min-width: 0;
 }
 .copy code { flex: 1; min-width: 0; font-size: .82rem; overflow-wrap: anywhere; word-break: break-all; padding: 4px 0; background: none; }
-.copy.block { align-items: flex-start; padding-top: 8px; padding-bottom: 8px; }
+.copy.block { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 10px 10px 14px; }
+.copy.block .btn { align-self: flex-end; }
 .copy.block code { white-space: pre; word-break: normal; overflow-wrap: normal; overflow-x: auto; line-height: 1.55; }
 
 .qr { display: flex; gap: 22px; align-items: center; }
@@ -320,7 +321,7 @@ ul.checks li .label .faint { font-size: .85rem; }
 ul.checks li:not(.ok) .label { color: var(--ink-2); }
 
 /* tags (non-interactive) */
-.tag { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; color: var(--ink-2); white-space: nowrap; }
+.tag { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; font-weight: 500; color: var(--ink-2); white-space: pre; word-spacing: .05em; }
 .tag .dot { width: 6px; height: 6px; box-shadow: none; }
 
 @media (max-width: 520px) {

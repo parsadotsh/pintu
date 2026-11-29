@@ -210,10 +210,15 @@ func (a *App) confirmQuit() (title, message, ok string) {
 	if n == 0 {
 		return "", "", ""
 	}
-	if n == 1 {
-		return "Quit Sesame?", "Claude is using this computer in an active session. While Sesame is closed, Claude can't reach it.", "Quit"
+	computer := map[string]string{"darwin": "this Mac", "windows": "this PC"}[runtime.GOOS]
+	if computer == "" {
+		computer = "this computer"
 	}
-	return "Quit Sesame?", fmt.Sprintf("Claude is using this computer in %d active sessions. While Sesame is closed, Claude can't reach it.", n), "Quit"
+	sessions := "an active session"
+	if n > 1 {
+		sessions = fmt.Sprintf("%d active sessions", n)
+	}
+	return "Quit Sesame?", fmt.Sprintf("Claude has %s on %s. Until you reopen Sesame, Claude won't be able to reach it.", sessions, computer), "Quit"
 }
 
 // uiDeps are what Sesame's own page works with.

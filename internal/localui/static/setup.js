@@ -180,8 +180,8 @@ function onlineBody(s) {
         if (n.enable_url) {
           out.push(h("div", { class: "actions" },
             Object.assign(ext(n.enable_url, "Turn on Funnel in Tailscale", "btn primary"), { onclick: () => { ui.funnelClicked = true; setTimeout(render, 0); } })));
-          out.push(ui.funnelClicked ? waiting("Waiting for Tailscale… this page updates by itself.")
-            : h("p", { class: "faint small mt-12" }, "Opens Tailscale, where one click turns on everything above. This page updates by itself."));
+          out.push(ui.funnelClicked ? waiting(`Waiting for Tailscale… ${desktop ? "Sesame" : "this page"} updates by itself.`)
+            : h("p", { class: "faint small mt-12" }, `Opens Tailscale, where one click turns on everything above. ${desktop ? "Sesame" : "This page"} updates by itself.`));
         } else if (n.enable_text) {
           out.push(h("div", { class: "callout warn mt-16" }, icon("info"), h("span", {}, n.enable_text)));
         }
@@ -252,7 +252,7 @@ function sketch(url) {
 
 function incoming(r, s) {
   const note = h("p", { class: "note", role: "status" });
-  const approve = h("button", { class: "btn primary", type: "button", disabled: !s.touch_id.available }, icon("touch"), "Approve with Touch ID");
+  const approve = h("button", { class: "btn primary", type: "button", hidden: !s.touch_id.available }, icon("touch"), "Approve with " + W.local);
   const deny = h("button", { class: "btn quiet", type: "button" }, "Deny");
   approve.onclick = () => decide(r.id, true, approve, deny, note, "Connected. Claude is finishing up.");
   deny.onclick = () => decide(r.id, false, approve, deny, note);
@@ -260,19 +260,20 @@ function incoming(r, s) {
     h("p", { class: "eyebrow" }, "Connection request"),
     h("p", { class: "mt-8" }, h("strong", {}, (r.client_name || "Claude") + " wants to connect."), " Check that the page Claude opened in your browser shows the same code, then approve."),
     h("div", { class: "code-tray" }, h("div", { class: "label" }, "Verification code"), h("div", { class: "code" }, r.code)),
+    s.touch_id.available ? null : h("p", { class: "muted small mt-12" }, "Approve it with your passkey on the page Claude opened."),
     h("div", { class: "actions" }, approve, deny), note);
 }
 
 async function decide(id, approve, approveBtn, denyBtn, note, okText) {
   approveBtn.disabled = denyBtn.disabled = true;
-  say(note, approve ? "Confirm with Touch ID…" : "");
+  say(note, approve ? `Confirm with ${W.local}…` : "");
   try {
     await api(`requests/${encodeURIComponent(id)}/${approve ? "approve" : "deny"}`, {});
     say(note, "");
     toast(approve ? okText : "Denied.");
   } catch (e) {
     say(note, e.message, "err");
-    approveBtn.disabled = !state.touch_id.available;
+    approveBtn.disabled = false;
     denyBtn.disabled = false;
   }
   setTimeout(refresh, 600);
@@ -385,9 +386,17 @@ function renderDashboard() {
 
 function pendingCard(r, s) {
   const note = h("p", { class: "note", role: "status" });
-  const approve = h("button", { class: "btn primary", type: "button", disabled: !s.touch_id.available }, icon("touch"), "Approve with Touch ID");
+  const local = s.touch_id.available;
+  const link = r.kind === "session" && s.request_base ? s.request_base + r.id : "";
+  // Without local approval, sessions are approved with a passkey on the
+  // request page; connection requests on the page Claude opened.
+  const approve = local
+    ? h("button", { class: "btn primary", type: "button" }, icon("touch"), "Approve with " + W.local)
+    : h("button", { class: "btn primary", type: "button", hidden: !link }, "Approve in browser", icon("external"));
   const deny = h("button", { class: "btn quiet", type: "button" }, "Deny");
-  approve.onclick = () => decide(r.id, true, approve, deny, note, r.kind === "connect" ? "Approved. Claude is now connected." : "Approved. Claude carries on by itself.");
+  approve.onclick = () => local
+    ? decide(r.id, true, approve, deny, note, r.kind === "connect" ? "Approved. Claude is now connected." : "Approved. Claude carries on by itself.")
+    : openLink(link);
   deny.onclick = () => decide(r.id, false, approve, deny, note);
   return h("div", { class: "panel pending-card" },
     h("div", { class: "head" }, h("p", { class: "eyebrow" }, r.kind === "connect" ? "Connection request" : "Session request"), h("span", { class: "faint small" }, ago(r.created_at))),
@@ -600,7 +609,7 @@ function settingsMethods(s, note) {
       h("div", { class: "actions" }, addMac, addPhone), enrollPanel)),
     h("div", { class: "set-row" }, h("div", { class: "main" },
       h("div", { class: "title" }, "Authenticator app", status(t.enrolled, "On", "Not set up")),
-      h("p", { class: "desc" }, "Give Claude a 6-digit code and the session starts straight away, as in “connect to my Mac, 603501”. Handy in voice chats."),
+      h("p", { class: "desc" }, `Give Claude a 6-digit code and the session starts straight away, as in “connect to ${W.computer.replace("this", "my")}, 603501”. Handy in voice chats.`),
       totpBody || h("div", { class: "actions" }, totpBtn, t.enrolled ? totpRemove : null))),
   ];
 }
@@ -645,6 +654,11 @@ function go(v) {
   for (const t of document.querySelectorAll(".tab")) t.setAttribute("aria-current", t.dataset.view === v ? "page" : "false");
   if (v === "erased") {
     $("erased-seal").replaceChildren(icon("check"));
+    $("status-dot").className = "dot warn pulse";
+    $("status-text").textContent = "Restarting";
+    $("erased-text").textContent = desktop
+      ? "Sesame is restarting and will open setup in a moment."
+      : "Sesame is restarting, and a new setup page will open in a moment. You can close this tab.";
     $("erased-links").replaceChildren(ext(state.fix.machines_url, "Tailscale machines", "btn small"), ext(state.fix.policy_url, "Access controls", "btn small"));
     $("footer").textContent = "";
     return;
@@ -682,7 +696,7 @@ async function refresh() {
   } catch {
     if (view === "erased") return;
     $("offline").hidden = false;
-    $("offline").replaceChildren(icon("alert"), h("span", {}, "Sesame isn't responding. If you quit it, open it again from Applications or the Terminal."));
+    $("offline").replaceChildren(icon("alert"), h("span", {}, "Sesame isn't running. Open Sesame again to reconnect."));
     $("status-dot").className = "dot err";
     $("status-text").textContent = "Not running";
     return;

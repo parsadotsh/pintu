@@ -157,7 +157,7 @@ func New(opts Options) *App {
 	}
 	d.tray.SetTooltip("Sesame")
 	menu := d.app.NewMenu()
-	menu.Add("Open Sesame…").OnClick(func(*application.Context) { d.ShowMain("") })
+	menu.Add("Open Sesame").OnClick(func(*application.Context) { d.ShowMain("") })
 	menu.AddSeparator()
 	menu.Add("Quit Sesame").OnClick(func(*application.Context) { d.Quit() })
 	d.tray.SetMenu(menu)
