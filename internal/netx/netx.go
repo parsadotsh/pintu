@@ -77,6 +77,17 @@ type Status struct {
 	// when the next one starts, in Unix seconds. 0 means a request is out.
 	CertAttempt int   `json:"cert_attempt,omitempty"`
 	CertRetryAt int64 `json:"cert_retry_at,omitempty"`
+
+	// Route is how Sesame is reachable (RouteFunnel, RouteProxy, …).
+	Route string `json:"route,omitempty"`
+	// The proxy routes: the local address the tunnel forwards to, the
+	// result of the last check of the public URL, and when it ran.
+	Listen    string `json:"listen,omitempty"`
+	Probe     string `json:"probe,omitempty"`
+	CheckedAt int64  `json:"checked_at,omitempty"`
+	// Cloudflare is in front: requests longer than 100 seconds fail, so
+	// Sesame waits and runs commands for less.
+	Cloudflare bool `json:"cloudflare,omitempty"`
 }
 
 // Manual fix-up links, for when the one-click link isn't available.
@@ -93,10 +104,14 @@ type tracker struct {
 	mu     sync.Mutex
 	st     Status
 	notify Watcher
+	route  string // filled into statuses that don't say
 }
 
 func (t *tracker) set(st Status) {
 	t.mu.Lock()
+	if st.Route == "" {
+		st.Route = t.route
+	}
 	changed := t.st != st
 	t.st = st
 	t.mu.Unlock()
@@ -150,6 +165,7 @@ func (l *Local) Logout(context.Context) error { return nil }
 
 // Run serves until ctx is done.
 func (l *Local) Run(ctx context.Context, h http.Handler) error {
+	l.t.route = RouteLocal
 	ln, err := net.Listen("tcp", l.Addr)
 	if err != nil {
 		l.t.set(Status{Phase: PhaseError, Local: true, Detail: err.Error()})
@@ -247,6 +263,7 @@ func (f *Funnel) Run(ctx context.Context, h http.Handler) error {
 	if !f.LogUpload {
 		logtail.Disable()
 	}
+	f.t.route = RouteFunnel
 	f.t.set(Status{Phase: PhaseStarting})
 	srv := &tsnet.Server{
 		Hostname: f.Hostname,

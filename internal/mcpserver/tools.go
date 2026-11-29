@@ -213,7 +213,7 @@ func (s *Server) newRequest(reason, src string) *mcp.CallToolResult {
 		fmt.Fprintf(&b, "In your reply, tell the user the code %s and ask them to approve %s. ", r.Code, joinOr(ways))
 	}
 	fmt.Fprintf(&b, "Then call start_session with request_id%s: it waits up to %s for their decision.\nThe request expires in %s.",
-		totpHint(s), humanDuration(s.opts.ApprovalWait), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
+		totpHint(s), humanDuration(s.approvalWait()), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
 	return text("%s", b.String())
 }
 
@@ -289,8 +289,8 @@ func (s *Server) approveWithCode(id, code, src string) *mcp.CallToolResult {
 }
 
 func (s *Server) claim(ctx context.Context, id, src string) *mcp.CallToolResult {
-	if r, ok := s.opts.Gate.Request(id); ok && r.State == gate.StatePending && s.opts.ApprovalWait > 0 {
-		wctx, cancel := context.WithTimeout(ctx, s.opts.ApprovalWait)
+	if r, ok := s.opts.Gate.Request(id); ok && r.State == gate.StatePending && s.approvalWait() > 0 {
+		wctx, cancel := context.WithTimeout(ctx, s.approvalWait())
 		s.opts.Gate.Wait(wctx, id)
 		cancel()
 	}
@@ -346,7 +346,11 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 		return deny, nil, nil
 	}
 	start := time.Now()
-	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, time.Duration(in.TimeoutSeconds)*time.Second, sess.ID)
+	timeout := time.Duration(in.TimeoutSeconds) * time.Second
+	if capped := s.capTimeout(timeout); capped != timeout {
+		timeout = capped
+	}
+	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, timeout, sess.ID)
 	entry := audit.Entry{
 		Event: audit.EventToolCall, Tool: "run_command", SessionID: sess.ID, Source: source(req),
 		Summary:    truncate(in.Command, 300),
@@ -507,4 +511,36 @@ func orDefault(s, d string) string {
 		return d
 	}
 	return s
+}
+
+// approvalWait is how long start_session(request_id) waits: ApprovalWait,
+// or less where the route ends long requests (Cloudflare: 100 s).
+func (s *Server) approvalWait() time.Duration {
+	w := s.opts.ApprovalWait
+	if s.opts.RequestLimit != nil {
+		if l := s.opts.RequestLimit(); l > 0 && w > l-10*time.Second {
+			w = l - 10*time.Second
+		}
+	}
+	return w
+}
+
+// capTimeout keeps a command within the route's request limit (0 means
+// the default timeout).
+func (s *Server) capTimeout(t time.Duration) time.Duration {
+	if s.opts.RequestLimit == nil {
+		return t
+	}
+	l := s.opts.RequestLimit()
+	if l <= 0 {
+		return t
+	}
+	max := l - 10*time.Second
+	if t == 0 {
+		t = s.opts.Tools.Config().DefaultTimeout
+	}
+	if t > max {
+		return max
+	}
+	return t
 }

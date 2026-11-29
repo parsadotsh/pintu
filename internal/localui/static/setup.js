@@ -185,7 +185,10 @@ function renderSetup() {
 
   let v;
   if (!step) v = stepDone(s, list);
-  else if (step.id === "online") v = stepOnline(s);
+  else if (step.id === "online" && ui.chooser) v = viewChooser(s);
+  else if (step.id === "online" && (s.network.route === "cloudflare" || ui.cfSetup)) v = viewCloudflare(s);
+  else if (step.id === "online" && s.network.route === "proxy") v = viewProxy(s);
+  else if (step.id === "online") v = withOtherWays(s, stepOnline(s));
   else if (step.id === "claude") v = stepClaude(s);
   else v = stepPasskey(s, step);
 
@@ -194,6 +197,8 @@ function renderSetup() {
   // Back and Continue: only where they go somewhere.
   const back = view > 0 && step ? h("button", { class: "btn", type: "button", onclick: () => goStep(list[view - 1].id) }, "Back") : null;
   const next = revisit ? h("button", { class: "btn primary", type: "button", onclick: () => goStep(view + 1 < cur ? list[view + 1].id : null) }, "Continue", icon("arrowRight")) : null;
+  // Revisiting a finished step, Continue is the one primary action.
+  if (next) for (const b of v.bbar || []) if (b && b.classList) b.classList.remove("primary");
   let bbar = [back, ...(v.bbar || []), next].filter(Boolean);
   // A bar with nothing in it isn't shown.
   if (!bbar.some((n) => !n.classList.contains("msg") || n.textContent.trim())) bbar = [];
@@ -279,13 +284,12 @@ function stepOnline(s) {
           sec("Tailscale", count, group,
             n.enable_url ? h("p", { class: "foot" }, "“Turn on Funnel in Tailscale” opens Tailscale to enable everything in one click. Sesame updates on its own.")
               : n.enable_text ? h("div", { class: "callout warn mt-12" }, icon("info"), h("span", {}, n.enable_text)) : null),
-          showManual ? manualFix(s) : null,
+          showManual ? manualFix(s) : h("p", { class: "foot" }, h("button", { class: "link", type: "button", onclick: () => {
+            ui.manual = true; render(); const m = $("manual"); if (m) m.scrollIntoView({ behavior: "smooth", block: "center" });
+          } }, "Set it up yourself")),
           machineGroup(s),
         ],
         bbar: [
-          n.enable_url && !ui.manual ? h("button", { class: "btn quiet", type: "button", onclick: () => {
-            ui.manual = true; render(); const m = $("manual"); if (m) m.scrollIntoView({ behavior: "smooth", block: "center" });
-          } }, "Set it up yourself", icon("chevronRight")) : null,
           ui.funnelClicked ? waitingMsg("Waiting for Tailscale… Sesame updates on its own.") : h("span", { class: "msg" }),
           n.enable_url ? Object.assign(ext(n.enable_url, "Turn on Funnel in Tailscale", "btn primary"), { onclick: () => { ui.funnelClicked = true; setTimeout(render, 0); } }) : null,
         ].filter(Boolean),
@@ -326,6 +330,316 @@ function stepOnline(s) {
     default:
       return { key: n.phase, pane: [h("div", { class: "waiting" }, spinner(), "Starting…")] };
   }
+}
+
+// ---------- other ways to go online ----------
+
+// withOtherWays adds the quiet "Other ways to go online…" link to a
+// Tailscale step (not in local development mode).
+function withOtherWays(s, v) {
+  if (s.network.local || s.network.phase === "ready") return v;
+  const link = h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; render(); } }, "Other ways to go online…");
+  const bb = (v.bbar || []).filter(Boolean);
+  return { ...v, bbar: [link, ...(bb.length ? bb : [h("span", { class: "msg" })])] };
+}
+
+const ROUTES = [
+  { mode: "funnel", route: "funnel", ic: "globe", title: "Tailscale Funnel", tag: "Recommended",
+    desc: () => `Free, no domain needed, and built into Sesame. Traffic stays end-to-end encrypted to ${W.computer}.` },
+  { mode: "cloudflare", route: "cloudflare", ic: "cloud", title: "Cloudflare Tunnel",
+    desc: () => "Use your own domain on Cloudflare. Cloudflare sees your traffic at its edge, and requests stop after 90 seconds." },
+  { mode: "proxy", route: "proxy", ic: "link", title: "Your own URL",
+    desc: () => "Bring any tunnel or reverse proxy (Caddy, Pangolin, zrok, frp, self-managed cloudflared, or a VPS). You control encryption and limits." },
+];
+const routeName = (r) => ({ funnel: "Tailscale Funnel", proxy: "Your own URL", cloudflare: "Cloudflare Tunnel", local: "Local mode" })[r] || r;
+
+// Moving needs a word first once anything depends on the address.
+const hasSetup = (s) => s.setup_done || (s.passkeys || []).length > 0 || (s.connections || []).length > 0;
+
+async function chooseRoute(s, mode) {
+  const from = s.network.route || "funnel";
+  if (mode === from) { ui.chooser = false; ui.cfSetup = false; render(); return; }
+  // Cloudflare needs its token first: show the form; connecting moves.
+  if (mode === "cloudflare") {
+    ui.chooser = false; ui.cfSetup = true; ui.cfFound = undefined;
+    if (state.setup_done) select("network"); else render();
+    return;
+  }
+  ui.cfSetup = false;
+  if (hasSetup(s)) {
+    const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
+    const ok = await ask({
+      title: "Move Sesame to a new address?",
+      body: "Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Sesame in Claude and add your passkeys again. " +
+        keeps + (from === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : ""),
+      ok: "Continue",
+    });
+    if (!ok) return;
+  }
+  try {
+    await api("network/route", { mode });
+    ui.chooser = false;
+    ui.probe = null;
+    await refresh();
+    if (mode === "proxy" && state.setup_done) select("network");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+function viewChooser(s) {
+  const cur = s.network.route || "funnel";
+  return {
+    key: ["chooser", cur],
+    title: "Choose how Sesame goes online",
+    pane: [
+      h("p", { class: "lead-line" }, `Claude needs a stable public HTTPS address to reach ${W.computer}.`),
+      h("div", { class: "group icons routes" }, ROUTES.map((r) => h("button", { class: "row rowbtn route-opt" + (r.route === cur ? " on" : ""), type: "button", onclick: () => chooseRoute(s, r.mode) },
+        tile(r.ic), h("span", { class: "label" }, h("span", { class: "rt" }, r.title, r.tag ? h("span", { class: "tag ok" }, r.tag) : null), h("span", { class: "sub" }, r.desc())),
+        r.route === cur ? h("span", { class: "val faint" }, "In use") : icon("chevronRight")))),
+    ],
+    bbar: [h("button", { class: "btn", type: "button", onclick: () => { ui.chooser = false; render(); } }, "Back"), h("span", { class: "msg" })],
+  };
+}
+
+const EXAMPLES = (port) => [
+  ["Caddy", `sesame.example.com {\n  reverse_proxy 127.0.0.1:${port}\n}`],
+  ["Cloudflare Tunnel", `ingress:\n  - hostname: sesame.example.com\n    service: http://127.0.0.1:${port}\n  - service: http_status:404`],
+  ["zrok", `zrok reserve public 127.0.0.1:${port} --unique-name sesame\nzrok share reserved sesame`],
+  ["SSH reverse tunnel", `ssh -N -R 127.0.0.1:${port}:127.0.0.1:${port} you@your-vps\n# then proxy https://sesame.example.com to 127.0.0.1:${port} on the VPS`],
+];
+
+// probeMessage turns a reachability check into a sentence.
+function probeMessage(res, host, target) {
+  switch (res.code) {
+    case "ok": return "";
+    case "bad_url": {
+      const d = res.detail || "";
+      if (/https:\/\//.test(d)) return "Use an https:// address — Claude only connects over HTTPS.";
+      if (/path/.test(d)) return "Use the domain root only (for example https://sesame.example.com), without a path.";
+      if (/public address|IP address/.test(d)) return `That address only works on ${W.computer}. Enter a public domain Claude can reach.`;
+      return d ? d.charAt(0).toUpperCase() + d.slice(1) + "." : "Enter the address, like https://sesame.example.com.";
+    }
+    case "tls": return `The HTTPS certificate for ${host} isn't valid. Claude requires a trusted certificate.`;
+    case "elsewhere": return /ngrok/.test(res.detail || "")
+      ? `${host} returned a warning page instead of Sesame (such as ngrok's free interstitial). Claude and phone approval links need direct access.`
+      : `${host} answered, but it didn't reach this copy of Sesame. Check that your proxy points to ${target}.`;
+    case "upstream": return `${host} returned HTTP ${res.status}. Check your tunnel or proxy configuration.`;
+    case "port_in_use": return `Port ${target.split(":").pop()} is already in use on ${W.computer}. Choose another port.`;
+    default: return `Couldn't reach ${host}. Check that your tunnel or proxy is running and forwarding to ${target}.`;
+  }
+}
+
+function viewProxy(s, { app = false } = {}) {
+  const n = s.network;
+  const listen = n.listen || "127.0.0.1:8787";
+  const target = "http://" + listen;
+  const port = listen.split(":").pop();
+  const hostOfOrigin = (o) => (o || "").replace(/^https?:\/\//, "");
+  const input = h("input", { class: "mono-in url-in", value: ui.proxyURL ?? (n.origin || ""), placeholder: "https://sesame.example.com", spellcheck: "false", autocomplete: "off",
+    "aria-label": "Public HTTPS address", oninput: (e) => { ui.proxyURL = e.target.value; } });
+  const verify = h("button", { class: "btn primary", type: "button" }, "Verify & go online");
+  const go = () => busy(verify, async () => {
+    const url = input.value.trim();
+    ui.proxyURL = url;
+    try {
+      ui.probe = { ...(await api("network/verify", { url })), host: hostOfOrigin(url.includes("://") ? url : "https://" + url) };
+      if (ui.probe.code === "ok") {
+        toast(ui.probe.cloudflare ? `Online at ${ui.probe.host}. Cloudflare is in front, so approval waits and commands are capped at 90 seconds.` : `Online at ${ui.probe.host}.`);
+        ui.proxyURL = undefined;
+      }
+    } catch (e) { ui.probe = { code: "error", message: e.message }; }
+    await refresh();
+  }, "Checking…");
+  verify.onclick = go;
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+
+  // What to say: a fresh check, or the running status.
+  let result = null;
+  const p = ui.probe;
+  if (n.phase === "error" && n.probe === "port_in_use") {
+    result = h("div", { class: "callout err" }, icon("alert"), h("span", {}, probeMessage({ code: "port_in_use" }, "", listen)));
+  } else if (p && p.code !== "ok") {
+    result = h("div", { class: "callout err" }, icon("alert"), h("span", {}, p.message || probeMessage(p, p.host, target)));
+  } else if (n.phase === "verifying") {
+    result = h("div", { class: "waiting" }, spinner(), `Checking ${hostOfOrigin(n.origin)}…`);
+  } else if (n.phase === "ready") {
+    result = h("div", { class: "group" }, row(okSt(), label(`Reachable at ${hostOfOrigin(n.origin)}.`,
+      n.cloudflare ? "Cloudflare is in front of this address. Because Cloudflare stops requests after 100 seconds, Sesame caps approval waits and commands at 90 seconds." : null)));
+  } else if (n.phase === "unreachable") {
+    result = h("div", { class: "callout err" }, icon("alert"), h("span", {}, probeMessage({ code: n.probe, detail: n.detail }, hostOfOrigin(n.origin), target)));
+  }
+
+  const portForm = ui.portEdit ? h("div", { class: "inline-form port-form" },
+    h("input", { value: port, inputmode: "numeric", maxlength: 5, "aria-label": "Local port", id: "port-in" }),
+    h("button", { class: "btn primary", type: "button", onclick: (ev) => busy(ev.currentTarget, async () => {
+      try { await api("network/port", { port: Number($("port-in").value) }); ui.portEdit = false; toast(`Local port updated to ${$("port-in").value}.`); } catch (e) { toast(e.message, "err"); }
+      await refresh();
+    }) }, "Save"),
+    h("button", { class: "btn quiet", type: "button", onclick: () => { ui.portEdit = false; render(); } }, "Cancel")) : null;
+
+  return {
+    key: ["proxy", n, ui.probe, ui.portEdit, app],
+    where: "proxy",
+    title: app ? "Your own URL" : "Go online",
+    tb: app ? [] : undefined,
+    pane: [
+      intro("link", `Sesame listens on ${W.computer} only. Point your tunnel or reverse proxy at this local address, then enter the public URL.`),
+      h("div", { class: "group numbered" },
+        h("div", { class: "row top" }, h("span", { class: "n" }, "1"), h("span", { class: "label" }, "Forward HTTPS traffic to this local address:",
+          urlbox(target),
+          portForm || h("span", { class: "row-links" }, h("button", { class: "link small", type: "button", onclick: () => { ui.portEdit = true; render(); } }, "Change port")),
+          h("details", { class: "more examples" }, h("summary", {}, "Show proxy examples"), h("div", { class: "body" },
+            EXAMPLES(port).map(([name, code]) => h("div", { class: "example" }, h("span", { class: "fl" }, name),
+              h("div", { class: "urlbox block" }, h("code", {}, code), copyButton(code)))))))),
+        h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" }, "Enter your public HTTPS address:",
+          h("div", { class: "url-row" }, input),
+          h("span", { class: "sub" }, "Must be HTTPS at the root of a domain (no path) — Sesame serves its sign-in and approval routes from the root.")))),
+      result ? h("div", { class: "probe-result" }, result) : null,
+    ],
+    bbar: [app ? h("button", { class: "btn", type: "button", onclick: () => select("settings") }, "Back to Settings")
+      : h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; render(); } }, "Other ways to go online…"),
+    h("span", { class: "msg" }), verify],
+  };
+}
+
+// ---------- Cloudflare Tunnel ----------
+
+const CF_INSTALL = {
+  darwin: ["Sesame uses Cloudflare's cloudflared tool to run the tunnel. Install it with Homebrew, then click Check again.", "brew install cloudflared"],
+  windows: ["Sesame uses Cloudflare's cloudflared tool to run the tunnel. Install it with winget, then click Check again.", "winget install Cloudflare.cloudflared"],
+  linux: ["Sesame uses Cloudflare's cloudflared tool to run the tunnel. Install it from Cloudflare's packages, then click Check again.", ""],
+};
+const CF_DOWNLOADS = "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/";
+
+async function checkCloudflared() {
+  try { ui.cfFound = (await api("network/cloudflared", {})).found; } catch { ui.cfFound = false; }
+  render();
+}
+
+function viewCloudflare(s, { app = false } = {}) {
+  const n = s.network;
+  const listen = n.listen || "127.0.0.1:8787";
+  const target = "http://" + listen;
+  const live = n.route === "cloudflare";
+  const host = (n.origin || "").replace(/^https?:\/\//, "");
+  const back = app ? h("button", { class: "btn", type: "button", onclick: () => { ui.cfSetup = false; ui.cfEdit = false; select("settings"); } }, "Back to Settings")
+    : h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; render(); } }, "Other ways to go online…");
+  const base = { where: "cloudflare", title: app ? "Cloudflare Tunnel" : "Go online", tb: app ? [] : undefined };
+
+  // Running: say how the tunnel is doing.
+  if (live && !ui.cfEdit) {
+    let status;
+    switch (n.phase) {
+      case "tunnel_starting":
+        status = h("div", { class: "waiting" }, spinner(), "Starting cloudflared…"); break;
+      case "verifying":
+        status = h("div", { class: "waiting" }, spinner(), `Waiting for ${host} to come online…`); break;
+      case "ready":
+        status = h("div", { class: "group" }, row(okSt(), label(`Reachable at ${host}.`,
+          "Cloudflare stops requests after 100 seconds, so Sesame caps approval waits and commands at 90 seconds."))); break;
+      case "tunnel_stopped":
+        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, `cloudflared stopped (${n.detail || "no details"}). Check the tunnel log or make sure the token is valid.`)); break;
+      case "error":
+        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, n.probe === "port_in_use" ? probeMessage({ code: "port_in_use" }, "", listen) : n.detail || "Something went wrong.")); break;
+      default:
+        status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, `cloudflared is running, but ${host} didn't reach Sesame yet. Check that the Public Hostname points to ${target}.`));
+    }
+    const log = ui.cfLog;
+    return {
+      ...base,
+      key: ["cf-live", n, log, app],
+      pane: [
+        intro("cloud", "Sesame runs your Cloudflare Tunnel and checks that it reaches this copy of Sesame."),
+        sec(null, null, h("div", { class: "group" },
+          row(label("Public address"), h("code", { class: "val selectable" }, n.origin)),
+          row(label("Cloudflare forwards to"), h("code", { class: "val selectable" }, target)))),
+        h("div", { class: "probe-result" }, status),
+        h("div", { class: "srv-actions mt-12" },
+          h("button", { class: "btn small", type: "button", onclick: async (ev) => busy(ev.currentTarget, async () => {
+            if (log) ui.cfLog = null; else ui.cfLog = (await api("network/log", {})).lines;
+            render();
+          }) }, icon("scroll"), log ? "Hide tunnel log" : "View tunnel log"),
+          h("button", { class: "btn small", type: "button", onclick: (ev) => busy(ev.currentTarget, async () => {
+            try { await api("network/route", { mode: "cloudflare" }); toast("Tunnel restarted."); } catch (e) { toast(e.message, "err"); }
+            await refresh();
+          }) }, icon("rotate"), "Restart tunnel"),
+          h("button", { class: "btn small", type: "button", onclick: () => { ui.cfEdit = true; ui.cfFound = undefined; render(); } }, icon("pencil"), "Change token or hostname")),
+        log ? h("pre", { class: "log-box selectable mt-12" }, log.length ? log.join("\n") : "No log output yet.") : null,
+      ],
+      bbar: [back, h("span", { class: "msg" })],
+    };
+  }
+
+  // Not installed yet.
+  if (ui.cfFound === undefined) {
+    checkCloudflared();
+    return { ...base, key: ["cf-check"], pane: [h("div", { class: "waiting" }, spinner(), "Looking for cloudflared…")], bbar: [back, h("span", { class: "msg" })] };
+  }
+  if (!ui.cfFound) {
+    const [body, cmd] = CF_INSTALL[s.os] || CF_INSTALL.linux;
+    const again = h("button", { class: "btn primary", type: "button", onclick: (ev) => busy(ev.currentTarget, async () => {
+      await checkCloudflared();
+      if (!ui.cfFound) toast("Still couldn't find cloudflared in your shell PATH.", "err");
+    }, "Checking…") }, "Check again");
+    return {
+      ...base,
+      key: ["cf-install", s.os],
+      pane: [
+        intro("cloud", "Run a Cloudflare Tunnel on your own domain. Sesame starts and supervises cloudflared for you."),
+        sec("Install cloudflared first", null, h("div", { class: "group" }, h("div", { class: "row top" }, h("span", { class: "label" }, body,
+          cmd ? urlbox(cmd) : null,
+          h("span", { class: "row-links" }, ext(CF_DOWNLOADS, "Cloudflare download guide", "link small")))))),
+      ],
+      bbar: [back, h("span", { class: "msg" }), again],
+    };
+  }
+
+  // The guide and the form.
+  const token = h("textarea", { class: "paste", rows: 2, spellcheck: "false", placeholder: "eyJ… or cloudflared service install eyJ…", "aria-label": "Tunnel token or install command" });
+  const hostIn = h("input", { class: "mono-in", value: live ? host : "", placeholder: "sesame.yourdomain.com", spellcheck: "false", autocomplete: "off", "aria-label": "Public hostname" });
+  const tokenNote = h("p", { class: "note" });
+  token.addEventListener("input", () => {
+    const v = token.value.trim();
+    const m = v.match(/eyJ[A-Za-z0-9_\-+/=]{40,}/);
+    if (m && m[0] !== v) say(tokenNote, "Token extracted from your pasted command.", "ok"); else say(tokenNote, "");
+  });
+  const result = h("div", { class: "probe-result" });
+  const connect = h("button", { class: "btn primary", type: "button" }, "Connect & verify");
+  connect.onclick = () => busy(connect, async () => {
+    if (hasSetup(s) && n.route !== "cloudflare") {
+      const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
+      if (!await ask({ title: "Move Sesame to a new address?", ok: "Continue",
+        body: "Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Sesame in Claude and add your passkeys again. " + keeps +
+          (n.route === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "") })) return;
+    }
+    try {
+      await api("network/cloudflare", { token: token.value, host: hostIn.value });
+      ui.cfEdit = false; ui.cfSetup = false;
+      await refresh();
+    } catch (e) {
+      result.replaceChildren(h("div", { class: "callout err" }, icon("alert"), h("span", {}, e.message)));
+    }
+  }, "Connecting…");
+  return {
+    ...base,
+    key: ["cf-form", live, listen],
+    pane: [
+      intro("cloud", "Run a Cloudflare Tunnel on your own domain. Sesame starts and supervises cloudflared for you."),
+      h("div", { class: "callout mb-16" }, icon("info"), h("span", {}, "Cloudflare decrypts traffic at its edge and stops requests after 100 seconds, so Sesame caps approval waits and commands at 90 seconds.")),
+      h("div", { class: "group numbered" },
+        h("div", { class: "row top" }, h("span", { class: "n" }, "1"), h("span", { class: "label" },
+          "In Cloudflare Zero Trust, open ", h("strong", {}, "Networks → Tunnels → Create a tunnel"), " (Cloudflared) and name it ", h("strong", {}, "Sesame"), ".",
+          h("span", { class: "row-links" }, ext("https://one.dash.cloudflare.com/", "Open Cloudflare Zero Trust", "btn small")))),
+        h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" },
+          "Under ", h("strong", {}, "Public Hostname"), ", pick your domain (e.g. ", h("code", {}, "sesame.yourdomain.com"), ") and point it to ", h("strong", {}, "HTTP"), ":",
+          urlbox(target))),
+        h("div", { class: "row top" }, h("span", { class: "n" }, "3"), h("span", { class: "label" },
+          "Copy the tunnel token — or the whole ", h("code", {}, "cloudflared service install …"), " command — and paste it below:",
+          h("div", { class: "field mt-8" }, token, tokenNote, h("span", { class: "fh" }, `Stored encrypted on ${W.computer}.`)),
+          h("label", { class: "field mt-12" }, h("span", { class: "fl" }, "Public hostname"), hostIn)))),
+      result,
+    ],
+    bbar: [ui.cfEdit ? h("button", { class: "btn", type: "button", onclick: () => { ui.cfEdit = false; render(); } }, "Cancel") : back, h("span", { class: "msg" }), connect],
+  };
 }
 
 // The certificate wait: count up while Sesame is asking Tailscale; between
@@ -666,6 +980,8 @@ function renderApp() {
 
   let v;
   if (ui.sel === "settings") v = viewSettings(s);
+  else if (ui.sel === "network") v = s.network.route === "cloudflare" || ui.cfSetup ? viewCloudflare(s, { app: true })
+    : s.network.route === "proxy" ? viewProxy(s, { app: true }) : viewSettings(s);
   else if (ui.sel === "tools") v = viewTools(s);
   else if (ui.sel.startsWith("req:")) v = viewRequest(s, wait.find((r) => "req:" + r.id === ui.sel));
   else if (ui.sel.startsWith("sess:")) v = viewSession(s, ui.sel.slice(5));
@@ -1052,13 +1368,47 @@ async function endAll() {
 function settingsNetwork(s) {
   const n = s.network;
   const statusText = n.phase === "ready" ? (n.local ? "Local mode" : "Online") : status(s).text;
+  const proxy = n.route === "proxy" || n.route === "cloudflare";
+  const check = h("button", { class: "btn small", type: "button" }, "Check connection");
+  check.onclick = () => busy(check, async () => {
+    try {
+      const r = await api("network/check", {});
+      if (r.code === "ok") toast("Reachable.");
+      else toast(probeMessage(r, (n.origin || "").replace(/^https:\/\//, ""), "http://" + n.listen), "err");
+    } catch (e) { toast(e.message, "err"); }
+    await refresh();
+  }, "Checking…");
   return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Network")),
     h("div", { class: "group" },
-      row(label("Status"), h("span", { class: "val" }, h("span", { class: "dot " + status(s).tone }), " ", statusText)),
+      n.local ? null : row(label("Route"), h("span", { class: "val" }, routeName(n.route || "funnel")),
+        h("button", { class: "btn small", type: "button", onclick: () => openChooser(s) }, "Change…")),
+      row(label("Status"), h("span", { class: "val" }, h("span", { class: "dot " + status(s).tone }), " ", statusText),
+        proxy && n.origin ? check : null),
       n.origin ? row(label("Address"), h("code", { class: "val selectable" }, n.origin)) : null,
-      n.machine ? row(label("Machine name"), h("code", { class: "val selectable" }, n.machine)) : null,
-      n.account ? row(label("Tailscale account"), h("span", { class: "val selectable" }, n.account)) : null),
-    n.local ? null : h("p", { class: "foot" }, "HTTPS addresses appear in public certificate logs, so Sesame uses a generic machine name by default."));
+      proxy ? row(label("Local address"), h("code", { class: "val selectable" }, n.listen),
+        n.route === "proxy" ? h("button", { class: "btn small", type: "button", onclick: () => { ui.portEdit = true; select("network"); } }, "Change port…") : null) : null,
+      n.route === "cloudflare" ? row(label("Tunnel", n.phase === "ready" ? "Running" : "Needs attention"),
+        h("button", { class: "btn small" + (n.phase === "ready" ? "" : " primary"), type: "button", onclick: () => select("network") }, "Open")) : null,
+      n.route === "proxy" && (n.phase !== "ready") ? row(label("Set up", "Finish pointing your tunnel at Sesame and verify the address."),
+        h("button", { class: "btn small primary", type: "button", onclick: () => select("network") }, "Open")) : null,
+      n.machine && !proxy ? row(label("Machine name"), h("code", { class: "val selectable" }, n.machine)) : null,
+      n.account && !proxy ? row(label("Tailscale account"), h("span", { class: "val selectable" }, n.account)) : null),
+    n.cloudflare ? h("p", { class: "foot" }, "Cloudflare 90 s limit active (approval waits and commands cap at 90 seconds).") : null,
+    n.local || proxy ? null : h("p", { class: "foot" }, "HTTPS addresses appear in public certificate logs, so Sesame uses a generic machine name by default."));
+}
+
+// The route chooser as a sheet (from Settings).
+function openChooser(s) {
+  const cur = s.network.route || "funnel";
+  const cancel = h("button", { class: "btn quiet", type: "button" }, "Cancel");
+  const { close } = sheet("Choose how Sesame goes online", [
+    h("p", { class: "muted" }, `Claude needs a stable public HTTPS address to reach ${W.computer}.`),
+    h("div", { class: "group icons routes" }, ROUTES.map((r) => h("button", { class: "row rowbtn route-opt" + (r.route === cur ? " on" : ""), type: "button",
+      onclick: () => { close(); chooseRoute(state, r.mode); } },
+    tile(r.ic), h("span", { class: "label" }, h("span", { class: "rt" }, r.title, r.tag ? h("span", { class: "tag ok" }, r.tag) : null), h("span", { class: "sub" }, r.desc())),
+    r.route === cur ? h("span", { class: "val faint" }, "In use") : icon("chevronRight")))),
+  ], [h("span", { class: "grow" }), cancel], { wide: true });
+  cancel.onclick = close;
 }
 
 function settingsGeneral() {

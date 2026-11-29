@@ -11,7 +11,7 @@ import { chromium, webkit } from "playwright";
 import { join } from "node:path";
 import { rmSync } from "node:fs";
 import assert from "node:assert/strict";
-import { Harness, build, buildFakeMCP, fakeHome, sleep, registerClient, authorizeURL, exchangeCode, MCP, totp, audit, ensureDir, root } from "./lib.mjs";
+import { Harness, build, buildFakeMCP, fakeHome, fakeCloudflared, tunnelToken, sleep, registerClient, authorizeURL, exchangeCode, MCP, totp, audit, ensureDir, root } from "./lib.mjs";
 
 const shots = ensureDir(join(root, "test", "e2e", "shots"));
 for (const f of ["light", "dark"]) rmSync(join(shots, f), { recursive: true, force: true });
@@ -60,7 +60,7 @@ async function main() {
   const fakemcp = join(root, "test", "e2e", ".fakemcp");
   buildFakeMCP(fakemcp);
   // Other apps' MCP configs (for the import flow) come from a made-up home.
-  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891", env: { SESAME_HARNESS_HOME: fakeHome(fakemcp) } });
+  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891", env: { SESAME_HARNESS_HOME: fakeHome(fakemcp), SESAME_HARNESS_CLOUDFLARED: fakeCloudflared() } });
   const launch = await hs.start();
   // Microsoft Edge (Chromium) if Playwright's own Chromium isn't installed.
   const browser = await chromium.launch(process.env.CHANNEL === "chromium" ? {} : { channel: process.env.CHANNEL || "msedge" });
@@ -486,6 +486,75 @@ async function main() {
     await mac.click("text=Connect a phone");
     await mac.waitForSelector(".row.inset .qr img");
     await shot(mac, "settings-add-phone");
+
+    // ---------- other ways to go online ----------
+    // (Last before Erase: moving to a new address ends sessions, disconnects
+    // Claude and removes passkeys, as it should.)
+    console.log("\nOther ways to go online");
+    // Pages on the old address would lose their server.
+    for (const pg of phone.pages()) await pg.close();
+    await mac.bringToFront();
+    await mac.click(".navi.settings-row");
+    await mac.click('.row:has-text("Route") >> text=Change…');
+    await mac.waitForSelector("dialog.sheet .route-opt");
+    assert.equal(await mac.locator("dialog.sheet .route-opt").count(), 3);
+    await shot(mac, "network-chooser");
+    await mac.click('dialog.sheet .route-opt:has-text("Your own URL")');
+    await mac.waitForSelector("text=Move Sesame to a new address?");
+    await shot(mac, "network-move-confirm", { full: false });
+    await mac.click("dialog.ask button.primary");
+    await mac.waitForSelector("text=Forward HTTPS traffic to this local address:");
+    assert.match(await mac.locator(".urlbox code").first().textContent(), /^http:\/\/127\.0\.0\.1:8813$/);
+    await mac.locator(".url-in").fill("https://sesame.example.com/mcp");
+    await mac.click("text=Verify & go online");
+    await mac.waitForSelector("text=Use the domain root only");
+    await mac.locator(".url-in").fill("https://down.example.com");
+    await mac.click("text=Verify & go online");
+    await mac.waitForSelector("text=Couldn't reach down.example.com. Check that your tunnel or proxy is running and forwarding to http://127.0.0.1:8813.");
+    await mac.locator(".url-in").fill("https://badcert.example.com");
+    await mac.click("text=Verify & go online");
+    await mac.waitForSelector("text=The HTTPS certificate for badcert.example.com isn't valid.");
+    await shot(mac, "network-proxy-error");
+    await mac.locator(".url-in").fill("https://sesame.example.com");
+    await mac.click("text=Verify & go online");
+    await mac.waitForSelector("text=Reachable at sesame.example.com.");
+    await shot(mac, "network-proxy-ready");
+    ok("Your own URL: checks the address, says plainly what's wrong, goes online when it works");
+    let st = await mac.evaluate(() => fetch("/api/state").then((r) => r.json()));
+    assert.equal(st.network.route, "proxy");
+    assert.equal(st.passkeys.length, 0, "passkeys removed after the move");
+    assert.equal(st.connections.length, 0, "Claude disconnected after the move");
+    assert.ok(st.connector.url.startsWith("https://sesame.example.com/mcp/"));
+    ok("the move ended sessions, disconnected Claude and removed passkeys; the connector URL is new");
+    // Cloudflare Tunnel, with a pasted install command.
+    await mac.click(".navi.settings-row");
+    await mac.click('.row:has-text("Route") >> text=Change…');
+    await mac.click('dialog.sheet .route-opt:has-text("Cloudflare Tunnel")');
+    await mac.waitForSelector("text=Connect & verify");
+    await mac.locator("textarea.paste").fill("sudo cloudflared service install " + tunnelToken);
+    await mac.locator("textarea.paste").dispatchEvent("input");
+    await mac.waitForSelector("text=Token extracted from your pasted command.");
+    await mac.locator('input[aria-label="Public hostname"]').fill("tunnel.example.com");
+    await shot(mac, "network-cloudflare-form");
+    await mac.click("text=Connect & verify");
+    await mac.click("dialog.ask button.primary");
+    await mac.waitForSelector("text=Reachable at tunnel.example.com.", { timeout: 20000 });
+    await mac.click("text=View tunnel log");
+    await mac.waitForSelector(".log-box:has-text('Registered tunnel connection')");
+    assert.ok(!(await mac.locator(".log-box").textContent()).includes(tunnelToken), "no token in the log");
+    await shot(mac, "network-cloudflare-ready");
+    st = await mac.evaluate(() => fetch("/api/state").then((r) => r.json()));
+    assert.ok(st.network.route === "cloudflare" && st.network.cloudflare);
+    ok("Cloudflare Tunnel: token from a pasted command, cloudflared supervised, address verified, 90 s limits on");
+    // And back to Tailscale.
+    await mac.click("text=Back to Settings");
+    await mac.click('.row:has-text("Route") >> text=Change…');
+    await mac.click('dialog.sheet .route-opt:has-text("Tailscale Funnel")');
+    await mac.click("dialog.ask button.primary");
+    await mac.waitForFunction(() => document.body.innerText.includes("Tailscale Funnel"));
+    st = await mac.evaluate(() => fetch("/api/state").then((r) => r.json()));
+    assert.equal(st.network.route, "funnel");
+    ok("back on Tailscale Funnel");
 
     // ---------- erase ----------
     console.log("\nErase");

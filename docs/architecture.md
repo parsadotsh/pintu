@@ -77,6 +77,38 @@ The phone page is deliberately thin. It renders state and runs WebAuthn
 ceremonies. Every decision is made in Go: whether a request can be approved,
 whether an assertion is valid, whether a token grants access.
 
+### 2.1 How Sesame goes online
+
+Three routes, chosen in setup ("Other ways to go online…") or Settings →
+Network, and switched live (`netx.Switch`):
+
+| route | how | trade-offs |
+|-------|-----|------------|
+| **Tailscale Funnel** (default) | built in (tsnet); `<name>.<tailnet>.ts.net` | TLS ends on this computer; Tailscale only relays encrypted bytes |
+| **Your own URL** | Sesame listens on `127.0.0.1:<port>`; the owner's tunnel or reverse proxy (Caddy, zrok, frp, their own cloudflared…) forwards to it | encryption and limits are whatever the owner's setup gives |
+| **Cloudflare Tunnel** | Sesame runs `cloudflared tunnel run` with the owner's tunnel token (stored with the other secrets) and restarts it if it stops | Cloudflare terminates TLS (it can read the traffic); requests end after 100 s |
+
+* **Reachability check.** For the last two, Sesame proves the public URL
+  reaches *this* process: it asks `https://<url>/.well-known/sesame-probe/
+  <one-time nonce>`, which only it can answer. Failures are told apart
+  (DNS, nothing listening, certificate, a proxy error, something else
+  answering such as a warning page) and explained. It checks again every 5
+  minutes (30 s while failing).
+* **The address must be HTTPS, a host name, and the root** (no path; Sesame
+  serves OAuth discovery at the root, and WebAuthn needs a host name).
+* **Cloudflare's 100 s limit** (seen from the `cf-ray` header, or the route):
+  `start_session` then waits 90 s instead of 2 min, and commands are capped
+  at 90 s.
+* **Client address.** Behind a proxy on this computer, the client address
+  comes from `CF-Connecting-IP` or the last `X-Forwarded-For` hop, trusted
+  only from loopback.
+* **Moving.** Passkeys are bound to the address, and Claude's connector URL
+  contains it. When the network is ready at a new address, Sesame ends all
+  sessions, disconnects Claude and removes the passkeys (the owner confirmed
+  this in a dialog before moving). Touch ID, the authenticator and MCP
+  servers are unaffected. The Tailscale sign-in is kept, so moving back is
+  quick.
+
 ## 3. Trust model
 
 | actor | trusted for | not trusted for |

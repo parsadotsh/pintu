@@ -59,6 +59,10 @@ type Options struct {
 
 	// Router offers the owner's own MCP servers' tools; nil for none.
 	Router Router
+	// RequestLimit is how long one request may take on the current route
+	// (0: no limit). Behind Cloudflare it is 100 s, so Sesame waits for
+	// approvals and runs commands for less.
+	RequestLimit func() time.Duration
 
 	Version string
 	Now     func() time.Time

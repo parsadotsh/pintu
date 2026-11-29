@@ -24,6 +24,7 @@ const (
 	RouteLocal   Route = "local"   // local development listener (default)
 	RouteFunnel  Route = "funnel"  // from the public internet via Tailscale Funnel
 	RouteTailnet Route = "tailnet" // from a device on the owner's tailnet
+	RoutePublic  Route = "public"  // from the internet via the owner's own tunnel or proxy
 )
 
 // WithRoute returns ctx carrying the connection's route.

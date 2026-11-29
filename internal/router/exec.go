@@ -75,6 +75,9 @@ func withPath(env []string, path string) []string {
 	return append(out, "PATH="+path)
 }
 
+// LookPath finds a command on the login shell's PATH.
+func LookPath(name string) (string, error) { return lookPath(name, LoginPath()) }
+
 func lookPath(name, path string) (string, error) {
 	if strings.ContainsRune(name, os.PathSeparator) || (runtime.GOOS == "windows" && strings.ContainsRune(name, '/')) {
 		if isExec(name) {

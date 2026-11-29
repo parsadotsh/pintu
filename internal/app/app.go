@@ -76,6 +76,7 @@ func SecretStore(opts Options) (secrets.Store, error) {
 // App is a running Session Gate.
 type App struct {
 	opts    Options
+	cfgMu   sync.Mutex
 	cfg     config.Config
 	logger  *slog.Logger
 	secrets secrets.Store
@@ -90,7 +91,7 @@ type App struct {
 	conn    *connector
 	tools   *tools.Tools
 	totp    *totp.Authenticator
-	network network
+	network *netx.Switch
 	servers *router.Router // the owner's MCP servers
 
 	shell       *desktop.App // nil when headless
@@ -245,6 +246,9 @@ func (a *App) uiDeps() localui.Deps {
 		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
 		OnChanged: a.updateTray,
 		Router:    a.servers, ToolsListedAt: a.mcp.ToolsListedAt,
+		NetworkControl: &localui.NetworkControl{SetRoute: a.setRoute, SetProxyPort: a.setProxyPort,
+			VerifyURL: a.verifyURL, CheckNow: a.checkNow, SetCloudflare: a.setCloudflare, TunnelLog: a.tunnelLog,
+			Cloudflared: func() bool { _, err := cloudflaredPath(); return err == nil }},
 	}
 }
 
@@ -314,15 +318,7 @@ func build(opts Options) (*App, error) {
 		}})
 	a.web.OnEnrolled(a.updateTray)
 
-	switch {
-	case harnessNetwork != nil: // test builds only (go build -tags harness)
-		a.network = harnessNetwork(cfg, logger)
-	case cfg.Mode == config.ModeLocal:
-		a.network = &netx.Local{Addr: cfg.LocalAddr, Logger: logger}
-	default:
-		a.network = &netx.Funnel{Hostname: cfg.Hostname, Dir: filepath.Join(opts.DataDir, "tailscale"), DB: db,
-			Logger: logger, LogUpload: cfg.TailscaleLogUpload}
-	}
+	a.network = netx.NewSwitch(a.makeNetwork(cfg))
 	a.network.Watch(a.onNetwork)
 
 	if a.conn, err = loadConnector(db, sec, func() string { return a.network.Status().Origin }); err != nil {
@@ -370,7 +366,7 @@ func build(opts Options) (*App, error) {
 	a.mcp = mcpserver.New(mcpserver.Options{
 		Gate: a.gate, Tools: a.tools, Audit: a.audit, TOTP: a.totp, Logger: logger,
 		Credentials: a.conn.Credentials, OAuth: oauthVerifier{a.oauth}, Allowlist: allow, Approvers: a.approvers,
-		RequestURL: a.web.RequestURL, Version: opts.Version, Router: a.servers,
+		RequestURL: a.web.RequestURL, Version: opts.Version, Router: a.servers, RequestLimit: a.requestLimit,
 	})
 
 	logger.Info("Sesame started", "version", opts.Version, "mode", cfg.Mode, "data", opts.DataDir,
@@ -428,6 +424,9 @@ func (a *App) onNetwork(st netx.Status) {
 		if err := a.web.SetOrigin(st.Origin); err != nil {
 			a.logger.Error("approval page origin", "err", err)
 		}
+	}
+	if st.Phase == netx.PhaseReady {
+		a.noteOrigin(st.Origin)
 	}
 	if a.opts.Headless && st.LoginURL != "" {
 		fmt.Printf("\nSign in to Tailscale to put Sesame online:\n  %s\n\n", st.LoginURL)
@@ -506,6 +505,13 @@ var (
 	shellForHarness *desktop.App
 	appForHarness   *App
 )
+
+// harnessProbeClient lets test builds check a public URL without DNS or
+// certificates (see harness.go).
+var harnessProbeClient func(*netx.Proxy) *http.Client
+
+// harnessCloudflared replaces the cloudflared binary in test builds.
+var harnessCloudflared string
 
 // harnessNetwork replaces the network in test builds (see harness.go). It
 // is always nil in normal builds.

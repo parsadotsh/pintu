@@ -26,7 +26,10 @@ and you can end them at any time. Everything Claude does is in the activity
 log.
 
 There is no Sesame server. Tailscale Funnel gives your computer a stable
-public HTTPS address; Claude connects to it directly.
+public HTTPS address; Claude connects to it directly. If you'd rather not
+use Tailscale, Sesame can also run your **Cloudflare Tunnel**, or sit behind
+**your own URL** (any tunnel or reverse proxy); "Other ways to go online…"
+in setup or Settings → Network.
 
 > **Status:** milestone 1, not yet audited. Read
 > [`docs/architecture.md`](docs/architecture.md), especially *Threats* and

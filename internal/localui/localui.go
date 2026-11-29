@@ -105,6 +105,8 @@ type Deps struct {
 	// last fetched the tool list.
 	Router        *router.Router
 	ToolsListedAt func() time.Time
+	// NetworkControl changes how Sesame goes online; nil where it can't.
+	NetworkControl *NetworkControl
 }
 
 // Desktop is what the page can ask of the desktop app around it (the Wails
@@ -458,6 +460,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, map[string]bool{"ok": true})
+
+	case strings.HasPrefix(route, "network/"):
+		s.apiNetwork(w, r, strings.TrimPrefix(route, "network/"))
 
 	case route == "tools" || strings.HasPrefix(route, "tools/"):
 		s.apiTools(w, r, strings.TrimPrefix(strings.TrimPrefix(route, "tools"), "/"))

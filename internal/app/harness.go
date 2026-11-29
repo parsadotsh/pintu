@@ -16,6 +16,7 @@ package app
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +26,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/parsadotsh/session-gate/internal/config"
@@ -79,6 +82,13 @@ func init() {
 		}
 		return nil
 	}
+	// "Your own URL": checks of https://<anything> go straight to Sesame's
+	// local listener; a few names stand for the usual failures.
+	harnessProbeClient = func(p *netx.Proxy) *http.Client {
+		return &http.Client{Timeout: 5 * time.Second, Transport: probeTransport{p}}
+	}
+	// A stand-in for cloudflared (Cloudflare Tunnel), if the test gives one.
+	harnessCloudflared = os.Getenv("SESAME_HARNESS_CLOUDFLARED")
 	// Other apps' MCP configs are read from here, not the real home folder.
 	if home := os.Getenv("SESAME_HARNESS_HOME"); home != "" {
 		router.Home = func() string { return home }
@@ -109,6 +119,7 @@ func (f *fakeNetwork) Status() netx.Status {
 func (f *fakeNetwork) Watch(w netx.Watcher) { f.watch = w }
 func (f *fakeNetwork) set(st netx.Status) {
 	f.mu.Lock()
+	st.Route = netx.RouteFunnel
 	st.Machine = f.machine
 	if st.Phase != netx.PhaseNeedsLogin && st.Phase != netx.PhaseStarting && st.Phase != netx.PhaseNeedsApproval && st.Phase != netx.PhaseConnecting {
 		st.Origin = f.origin
@@ -259,3 +270,28 @@ func serveControl(addr string, fn *fakeNetwork) {
 }
 
 var snapshotFunc = snapshot
+
+// probeTransport stands in for DNS, a tunnel and certificates when Sesame
+// checks its own public URL: down.* refuses, badcert.* has an untrusted
+// certificate, other.* is some other web server, cf.* is behind Cloudflare,
+// and everything else reaches this Sesame.
+type probeTransport struct{ p *netx.Proxy }
+
+func (t probeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	host := r.URL.Hostname()
+	switch {
+	case strings.HasPrefix(host, "down."):
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	case strings.HasPrefix(host, "badcert."):
+		return nil, x509.UnknownAuthorityError{}
+	case strings.HasPrefix(host, "other."):
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("<html>It works!</html>")), Request: r}, nil
+	}
+	r2 := r.Clone(r.Context())
+	r2.URL.Scheme, r2.URL.Host = "http", t.p.Status().Listen
+	resp, err := http.DefaultTransport.RoundTrip(r2)
+	if err == nil && strings.HasPrefix(host, "cf.") {
+		resp.Header.Set("Cf-Ray", "8f2a1c-LHR")
+	}
+	return resp, err
+}

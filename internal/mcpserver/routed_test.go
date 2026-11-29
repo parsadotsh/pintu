@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -113,5 +114,26 @@ func TestRoutedTools(t *testing.T) {
 		if tool != nil && tool.Name == "post_message" {
 			t.Fatal("removed tool still listed")
 		}
+	}
+}
+
+func TestRequestLimit(t *testing.T) {
+	limit := time.Duration(0)
+	e := newEnv(t, func(o *Options) {
+		o.ApprovalWait = 2 * time.Minute
+		o.RequestLimit = func() time.Duration { return limit }
+	})
+	if w := e.srv.approvalWait(); w != 2*time.Minute {
+		t.Fatalf("no limit: %v", w)
+	}
+	limit = 100 * time.Second
+	if w := e.srv.approvalWait(); w != 90*time.Second {
+		t.Fatalf("Cloudflare: %v", w)
+	}
+	if c := e.srv.capTimeout(200 * time.Second); c != 90*time.Second {
+		t.Fatalf("command cap: %v", c)
+	}
+	if c := e.srv.capTimeout(30 * time.Second); c != 30*time.Second {
+		t.Fatalf("short command: %v", c)
 	}
 }

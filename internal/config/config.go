@@ -14,13 +14,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
 // Modes.
 const (
-	ModeFunnel = "funnel" // public HTTPS via Tailscale Funnel
-	ModeLocal  = "local"  // http://localhost only, for development
+	ModeFunnel     = "funnel"     // public HTTPS via Tailscale Funnel
+	ModeLocal      = "local"      // http://localhost only, for development
+	ModeProxy      = "proxy"      // the owner's own tunnel or reverse proxy, at PublicURL
+	ModeCloudflare = "cloudflare" // a Cloudflare Tunnel that Sesame runs, at PublicURL
 )
 
 // Approval page exposure.
@@ -36,8 +39,16 @@ var AnthropicOutboundCIDRs = []string{"160.79.104.0/21", "153.61.208.0/20"}
 
 // Config is the settings file.
 type Config struct {
-	// Mode is "funnel" (default) or "local".
+	// Mode is how Sesame is reachable: "funnel" (default), "proxy",
+	// "cloudflare" or "local".
 	Mode string `json:"mode"`
+	// PublicURL is the address Claude uses in modes "proxy" and
+	// "cloudflare", e.g. https://sesame.example.com. Changing it
+	// invalidates passkeys.
+	PublicURL string `json:"public_url,omitempty"`
+	// ProxyAddr is where Sesame listens for the tunnel or proxy in modes
+	// "proxy" and "cloudflare".
+	ProxyAddr string `json:"proxy_addr,omitempty"`
 	// Hostname is the Tailscale machine name; the public address becomes
 	// https://<hostname>.<tailnet>.ts.net. Changing it invalidates passkeys.
 	// Machine names with HTTPS certificates are published in public
@@ -113,6 +124,7 @@ func Default() Config {
 		Mode:               ModeFunnel,
 		Hostname:           RandomHostname(),
 		LocalAddr:          "localhost:8787",
+		ProxyAddr:          "127.0.0.1:8787",
 		IdleTimeout:        Duration(60 * time.Minute),
 		MaxSessionLifetime: Duration(12 * time.Hour),
 		ApprovalPage:       ApprovalPublic,
@@ -193,9 +205,15 @@ func Save(path string, cfg Config) error {
 // Validate checks that values are usable.
 func (c Config) Validate() error {
 	switch c.Mode {
-	case ModeFunnel, ModeLocal:
+	case ModeFunnel, ModeLocal, ModeProxy, ModeCloudflare:
 	default:
-		return fmt.Errorf("mode must be %q or %q, not %q", ModeFunnel, ModeLocal, c.Mode)
+		return fmt.Errorf("mode must be %q, %q, %q or %q, not %q", ModeFunnel, ModeProxy, ModeCloudflare, ModeLocal, c.Mode)
+	}
+	if c.PublicURL != "" && !strings.HasPrefix(c.PublicURL, "https://") {
+		return errors.New("public_url must start with https://")
+	}
+	if (c.Mode == ModeProxy || c.Mode == ModeCloudflare) && c.ProxyAddr == "" {
+		return errors.New("proxy_addr must not be empty")
 	}
 	switch c.ApprovalPage {
 	case ApprovalPublic, ApprovalTailnet:

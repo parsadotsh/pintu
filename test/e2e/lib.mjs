@@ -20,6 +20,18 @@ export function buildFakeMCP(out) {
   execFileSync("go", ["build", "-o", out, "./test/fakemcp"], { cwd: root, stdio: ["ignore", "inherit", "pipe"] });
 }
 
+// fakeCloudflared writes a stand-in for cloudflared that "connects" and
+// waits, for the Cloudflare Tunnel flow.
+export function fakeCloudflared() {
+  const dir = mkdtempSync(join(tmpdir(), "sesame-cf-"));
+  const bin = join(dir, "cloudflared");
+  writeFileSync(bin, "#!/bin/sh\necho 'INF Starting tunnel tunnelID=4a1c2b3d' >&2\nsleep 1\necho 'INF Registered tunnel connection connIndex=0 location=lhr01 protocol=quic' >&2\nexec sleep 3600\n", { mode: 0o755 });
+  return bin;
+}
+
+// tunnelToken is a well-formed (made-up) Cloudflare tunnel token.
+export const tunnelToken = Buffer.from(JSON.stringify({ a: "0123456789abcdef0123456789abcdef", t: "4a1c2b3d-0000-1111-2222-333344445555", s: "c2VjcmV0c2VjcmV0c2VjcmV0c2VjcmV0" })).toString("base64");
+
 // fakeHome makes a home folder whose Claude Desktop and Claude Code configs
 // list MCP servers, for the import flow.
 export function fakeHome(fakemcp) {
@@ -45,7 +57,7 @@ export class Harness {
     this.control = "http://" + control;
     this.controlAddr = control;
     this.dir = mkdtempSync(join(tmpdir(), "sesame-e2e-"));
-    writeFileSync(join(this.dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:" + port }));
+    writeFileSync(join(this.dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:" + port, proxy_addr: "127.0.0.1:" + (port + 2) }));
     this.out = "";
     this.launches = [];
   }
