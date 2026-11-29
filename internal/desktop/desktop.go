@@ -213,6 +213,14 @@ func (d *App) RequestArrived() {
 	})
 }
 
+// ShowPanel opens the tray panel under the icon.
+func (d *App) ShowPanel() {
+	application.InvokeAsync(func() {
+		d.panel.ExecJS("window.sesameRefresh && window.sesameRefresh()")
+		d.tray.ShowWindow()
+	})
+}
+
 // HidePanel hides the tray panel.
 func (d *App) HidePanel() { application.InvokeAsync(func() { d.panel.Hide() }) }
 

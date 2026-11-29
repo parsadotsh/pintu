@@ -203,6 +203,11 @@ func serveControl(addr string, fn *fakeNetwork) {
 		}
 		w.WriteHeader(204)
 	})
+	mux.HandleFunc("GET /connector", func(w http.ResponseWriter, r *http.Request) {
+		if a := appForHarness; a != nil {
+			json.NewEncoder(w).Encode(map[string]string{"url": a.conn.URL()})
+		}
+	})
 	mux.HandleFunc("POST /request", func(w http.ResponseWriter, r *http.Request) {
 		a := appForHarness
 		if a == nil {
@@ -229,7 +234,7 @@ func serveControl(addr string, fn *fakeNetwork) {
 		if shellForHarness != nil {
 			switch r.URL.Query().Get("what") {
 			case "panel":
-				shellForHarness.RequestArrived()
+				shellForHarness.ShowPanel()
 			default:
 				shellForHarness.ShowMain(r.URL.Query().Get("view"))
 			}
