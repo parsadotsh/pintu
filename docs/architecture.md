@@ -28,7 +28,7 @@ An approved session has the same power as the owner's user account.
 
 ```
  Claude.ai ──HTTPS:443──▶ Tailscale Funnel relay ──WireGuard──▶ tsnet (in-process)
-                                                                    │ *ipn.FunnelConn{Src}
+ Phone with Tailscale (optional) ───────────tailnet──────────────▶   │ route: funnel | tailnet
                                                                     ▼
              ┌───────────────────────── HTTP router ─────────────────────────────┐
              │ /mcp/<mcp-secret>     MCP streamable HTTP (stateless, JSON)        │
@@ -111,6 +111,10 @@ The cheapest and least revealing checks run first:
 
 The verified source IP reaches tool handlers in an internal header, which is
 always overwritten, so a client can't spoof it.
+
+The MCP endpoint also answers devices on the owner's tailnet, with the same
+checks. With the IP allowlist on, tailnet addresses (100.64.0.0/10) are not in
+it and get 404.
 
 ### 4.1 Connector credentials and Claude.ai
 
@@ -220,6 +224,17 @@ withdrawn silently on iOS. Tapping it shows "already approved with …".
   - The VAPID `sub` is the approval page's origin; no email address is sent.
   - Subscriptions are accepted only for known push services.
 * **Deny** needs only the request id. Denying is the safe direction.
+* **Exposure.** `approval_page` in `config.json`:
+  - `public` (default): reachable from anywhere, behind the secret path.
+  - `tailnet`: requests that arrive over Funnel get 404, so only devices on
+    the owner's tailnet can reach the page. The phone then needs the
+    Tailscale app connected to approve; the setup page says so.
+  - In both modes the listener also accepts tailnet connections, because a
+    phone running Tailscale resolves the ts.net name to the tailnet address.
+  - Every connection is tagged `funnel` or `tailnet` (`clientip.Route`):
+    Funnel connections are `ipn.FunnelConn`, and everything else on the
+    listener came over the tailnet.
+  - The host name, and therefore the passkey RP ID, is the same either way.
 * **Headers.** A strict CSP (no inline script), `Referrer-Policy: no-referrer`
   (the secret path never leaks), and `frame-ancestors 'none'`.
 

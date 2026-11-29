@@ -20,6 +20,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/clientip"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/push"
 	"github.com/parsadotsh/session-gate/internal/store"
@@ -435,6 +436,29 @@ func TestDeviceName(t *testing.T) {
 	} {
 		if got := deviceName(ua); got != want {
 			t.Errorf("%q → %q, want %q", ua, got, want)
+		}
+	}
+}
+
+func TestTailnetOnly(t *testing.T) {
+	e := newEnv(t)
+	e.app.opts.TailnetOnly = true
+	// Tag each request with a route, as the Funnel listener does.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route := clientip.Route(r.Header.Get("X-Test-Route"))
+		e.app.ServeHTTP(w, r.WithContext(clientip.WithRoute(r.Context(), route)))
+	}))
+	defer srv.Close()
+	for route, want := range map[clientip.Route]int{clientip.RouteFunnel: 404, clientip.RouteTailnet: 200, clientip.RouteLocal: 200} {
+		req, _ := http.NewRequest("GET", srv.URL+PathPrefix+testSecret+"/api/status", nil)
+		req.Header.Set("X-Test-Route", string(route))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", route, resp.StatusCode, want)
 		}
 	}
 }

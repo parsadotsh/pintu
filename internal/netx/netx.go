@@ -195,9 +195,11 @@ func (f *Funnel) Run(ctx context.Context, h http.Handler) error {
 
 	// Open the Funnel listener; retry while the tailnet policy forbids it so
 	// that fixing it in the admin console is picked up without a restart.
+	// It also accepts connections from the tailnet: a phone running
+	// Tailscale resolves the ts.net name to this machine's tailnet address.
 	var ln net.Listener
 	for {
-		ln, err = f.srv.ListenFunnel("tcp", ":443", tsnet.FunnelOnly())
+		ln, err = f.srv.ListenFunnel("tcp", ":443")
 		if err == nil {
 			break
 		}
@@ -235,15 +237,20 @@ func (f *Funnel) Run(ctx context.Context, h http.Handler) error {
 	return nil
 }
 
-// funnelConnContext records the original client address of a Funnel
-// connection. http.Request.RemoteAddr would be the Funnel relay.
+// funnelConnContext records how a connection arrived and, for Funnel, the
+// original client address (http.Request.RemoteAddr would be the relay).
+// Everything that isn't a Funnel connection came over the tailnet.
 func funnelConnContext(ctx context.Context, c net.Conn) context.Context {
 	if tc, ok := c.(*tls.Conn); ok {
-		if fc, ok := tc.NetConn().(*ipn.FunnelConn); ok && fc.Src.IsValid() {
-			return clientip.WithAddr(ctx, fc.Src.Addr().Unmap())
+		if fc, ok := tc.NetConn().(*ipn.FunnelConn); ok {
+			ctx = clientip.WithRoute(ctx, clientip.RouteFunnel)
+			if fc.Src.IsValid() {
+				ctx = clientip.WithAddr(ctx, fc.Src.Addr().Unmap())
+			}
+			return ctx
 		}
 	}
-	return ctx
+	return clientip.WithRoute(ctx, clientip.RouteTailnet)
 }
 
 // stateStore keeps Tailscale's node state (including its private keys) in

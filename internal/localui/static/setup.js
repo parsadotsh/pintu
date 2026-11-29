@@ -83,6 +83,7 @@ function render() {
   markStep("step-network", online);
 
   // 2. Phone
+  $("tailnet-note").hidden = s.approval_page !== "tailnet" || s.mode === "local";
   const pk = s.passkeys || [];
   if (knownPasskeys >= 0 && pk.length > knownPasskeys) {
     $("phone-qr").hidden = true;

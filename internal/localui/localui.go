@@ -76,6 +76,7 @@ type Deps struct {
 	Version           string
 	Mode              string
 	DataDir           string
+	ApprovalPage      string // "public" or "tailnet"
 	Sessions          SessionLimits
 	OnChanged         func() // e.g. to refresh the tray
 }
@@ -435,11 +436,12 @@ func (s *Server) apiState(w http.ResponseWriter) {
 	}
 	touch, detail := localauth.Available()
 	writeJSON(w, map[string]any{
-		"version":      s.d.Version,
-		"mode":         s.d.Mode,
-		"data_dir":     s.d.DataDir,
-		"network":      s.d.Network(),
-		"approval_url": s.d.App.URL(),
+		"version":       s.d.Version,
+		"mode":          s.d.Mode,
+		"data_dir":      s.d.DataDir,
+		"network":       s.d.Network(),
+		"approval_url":  s.d.App.URL(),
+		"approval_page": s.d.ApprovalPage,
 		"connector": map[string]any{
 			"url":          s.d.Connector.URL(),
 			"key_required": s.d.Connector.KeyRequired(),

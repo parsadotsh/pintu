@@ -221,7 +221,8 @@ func build(opts Options) (*App, error) {
 		db.Close()
 		return nil, err
 	}
-	a.web = webapp.New(webapp.Options{Gate: a.gate, Audit: a.audit, DB: db, Push: a.push, Logger: logger, PathSecret: appSecret})
+	a.web = webapp.New(webapp.Options{Gate: a.gate, Audit: a.audit, DB: db, Push: a.push, Logger: logger, PathSecret: appSecret,
+		TailnetOnly: cfg.ApprovalPage == config.ApprovalTailnet})
 	a.web.OnChange(a.updateTray, a.updateTray)
 
 	if cfg.Mode == config.ModeLocal {
@@ -265,7 +266,8 @@ func build(opts Options) (*App, error) {
 		Network: a.network.Status, Owner: func(ctx context.Context, reason string) error { return ownerCheck(ctx, reason) },
 		ApproveLocal:      a.approveLocal,
 		ConnectorLastSeen: a.mcp.LastSeen, Logger: logger, Version: opts.Version, Mode: cfg.Mode,
-		DataDir: opts.DataDir, Sessions: localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
+		DataDir: opts.DataDir, ApprovalPage: cfg.ApprovalPage,
+		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
 		OnChanged: a.updateTray,
 	})
 	if err != nil {

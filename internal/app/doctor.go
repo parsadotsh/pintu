@@ -29,7 +29,8 @@ func Doctor(opts Options) int {
 	if cfg, err := loadConfigReadOnly(cfgPath); err != nil {
 		bad("config", err.Error())
 	} else {
-		ok("config", fmt.Sprintf("%s mode, hostname %q, idle timeout %s, IP allowlist %v", cfg.Mode, cfg.Hostname, cfg.IdleTimeout.D(), cfg.IPAllowlist.Enabled))
+		ok("config", fmt.Sprintf("%s mode, hostname %q, approval page %s, idle timeout %s, IP allowlist %v",
+			cfg.Mode, cfg.Hostname, cfg.ApprovalPage, cfg.IdleTimeout.D(), cfg.IPAllowlist.Enabled))
 	}
 
 	sec, err := SecretStore(opts)

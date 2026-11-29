@@ -52,12 +52,15 @@ func TestFunnelConnContext(t *testing.T) {
 	if got := clientip.FromRequest(r); got != src.Addr() {
 		t.Fatalf("client ip %v, want %v", got, src.Addr())
 	}
+	if clientip.RouteOf(r) != clientip.RouteFunnel {
+		t.Fatalf("route %v", clientip.RouteOf(r))
+	}
 
-	// Non-Funnel connections fall back to RemoteAddr.
-	ctx = funnelConnContext(context.Background(), a)
+	// Tailnet connections (plain TLS) use RemoteAddr: the tailnet peer.
+	ctx = funnelConnContext(context.Background(), tls.Server(a, &tls.Config{}))
 	r, _ = http.NewRequestWithContext(ctx, "GET", "/", nil)
-	r.RemoteAddr = "127.0.0.1:5000"
-	if got := clientip.FromRequest(r); got.String() != "127.0.0.1" {
-		t.Fatalf("fallback ip %v", got)
+	r.RemoteAddr = "100.101.102.103:5000"
+	if got := clientip.FromRequest(r); got.String() != "100.101.102.103" || clientip.RouteOf(r) != clientip.RouteTailnet {
+		t.Fatalf("tailnet: ip %v route %v", got, clientip.RouteOf(r))
 	}
 }

@@ -21,6 +21,12 @@ const (
 	ModeLocal  = "local"  // http://localhost only, for development
 )
 
+// Approval page exposure.
+const (
+	ApprovalPublic  = "public"
+	ApprovalTailnet = "tailnet"
+)
+
 // AnthropicOutboundCIDRs are the ranges Anthropic documents for outbound
 // traffic such as MCP tool calls (platform.claude.com/docs/en/api/ip-addresses,
 // checked 2026-11-29).
@@ -38,6 +44,11 @@ type Config struct {
 
 	IdleTimeout        Duration `json:"idle_timeout"`
 	MaxSessionLifetime Duration `json:"max_session_lifetime"`
+
+	// ApprovalPage is "public" (default: reachable from anywhere, behind a
+	// secret path) or "tailnet" (only from devices on your tailnet; the phone
+	// then needs the Tailscale app connected).
+	ApprovalPage string `json:"approval_page"`
 
 	IPAllowlist IPAllowlist `json:"ip_allowlist"`
 
@@ -89,6 +100,7 @@ func Default() Config {
 		LocalAddr:          "localhost:8787",
 		IdleTimeout:        Duration(60 * time.Minute),
 		MaxSessionLifetime: Duration(12 * time.Hour),
+		ApprovalPage:       ApprovalPublic,
 		IPAllowlist:        IPAllowlist{Enabled: false, CIDRs: slices.Clone(AnthropicOutboundCIDRs)},
 		Commands: Commands{
 			DefaultTimeout:      Duration(60 * time.Second),
@@ -141,6 +153,11 @@ func (c Config) Validate() error {
 	case ModeFunnel, ModeLocal:
 	default:
 		return fmt.Errorf("mode must be %q or %q, not %q", ModeFunnel, ModeLocal, c.Mode)
+	}
+	switch c.ApprovalPage {
+	case ApprovalPublic, ApprovalTailnet:
+	default:
+		return fmt.Errorf("approval_page must be %q or %q, not %q", ApprovalPublic, ApprovalTailnet, c.ApprovalPage)
 	}
 	if c.Hostname == "" {
 		return errors.New("hostname must not be empty")

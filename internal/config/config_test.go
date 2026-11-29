@@ -32,6 +32,7 @@ func TestLoadRejectsTyposAndBadValues(t *testing.T) {
 		"unknown key":   `{"idle_timout": "5m"}`,
 		"bad duration":  `{"idle_timeout": 5}`,
 		"bad mode":      `{"mode": "public"}`,
+		"bad approval":  `{"approval_page": "private"}`,
 		"bad cidr":      `{"ip_allowlist": {"enabled": true, "cidrs": ["nope"]}}`,
 		"empty enabled": `{"ip_allowlist": {"enabled": true, "cidrs": []}}`,
 		"timeout > 240": `{"commands": {"default_timeout": "60s", "max_timeout": "5m"}}`,

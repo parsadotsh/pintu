@@ -49,7 +49,10 @@ type Options struct {
 	Logger *slog.Logger
 	// PathSecret is the random path segment after /app/.
 	PathSecret string
-	Now        func() time.Time
+	// TailnetOnly refuses requests that arrive over Tailscale Funnel, so the
+	// page is reachable only from devices on the owner's tailnet.
+	TailnetOnly bool
+	Now         func() time.Time
 }
 
 // App is the approval page. It implements http.Handler for paths under
@@ -241,6 +244,10 @@ func (a *App) LockAll() {
 // ---- HTTP ----
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if a.opts.TailnetOnly && clientip.RouteOf(r) == clientip.RouteFunnel {
+		http.NotFound(w, r) // reveal nothing to the internet
+		return
+	}
 	rest, ok := strings.CutPrefix(r.URL.Path, PathPrefix)
 	if !ok {
 		http.NotFound(w, r)
