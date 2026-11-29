@@ -3,6 +3,7 @@
 package mcpserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -144,18 +145,35 @@ func New(opts Options) *Server {
 		}, opts.Now),
 		startLimit: ratelimit.NewLimiter(10.0/3600, 5, opts.Now), // 5 at once, then 10 per hour
 	}
+	// The SDK logs every (stateless) connection at Info; keep only its
+	// warnings and errors in Sesame's log.
+	sdkLog := slog.New(minLevel{opts.Logger.Handler(), slog.LevelWarn})
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sesame", Title: "Sesame", Version: opts.Version},
-		&mcp.ServerOptions{Instructions: instructions, Logger: opts.Logger})
+		&mcp.ServerOptions{Instructions: instructions, Logger: sdkLog})
 	s.addTools()
 	s.mcpHandler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp }, &mcp.StreamableHTTPOptions{
 		// Claude.ai's session behaviour is undocumented and the 2026-07-28
 		// protocol is sessionless; nothing here depends on Mcp-Session-Id.
 		Stateless:    true,
 		JSONResponse: true,
-		Logger:       opts.Logger,
+		Logger:       sdkLog,
 	})
 	return s
 }
+
+// minLevel drops records below a level.
+type minLevel struct {
+	slog.Handler
+	min slog.Level
+}
+
+func (h minLevel) Enabled(ctx context.Context, l slog.Level) bool {
+	return l >= h.min && h.Handler.Enabled(ctx, l)
+}
+func (h minLevel) WithAttrs(a []slog.Attr) slog.Handler {
+	return minLevel{h.Handler.WithAttrs(a), h.min}
+}
+func (h minLevel) WithGroup(g string) slog.Handler { return minLevel{h.Handler.WithGroup(g), h.min} }
 
 // ---- tool plumbing ----
 
