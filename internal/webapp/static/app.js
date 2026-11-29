@@ -4,6 +4,8 @@
 // Untrusted text (reasons, commands, file paths) is only ever inserted with
 // textContent.
 
+import { b64uToBuf, createPasskey, usePasskey, passkeyError } from "./webauthn.js";
+
 const base = location.pathname.replace(/[^/]*$/, "");
 const $ = (id) => document.getElementById(id);
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
@@ -87,60 +89,6 @@ function until(iso) {
 
 function clock(iso) {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-// ---------- WebAuthn (JSON <-> ArrayBuffer) ----------
-
-const b64uToBuf = (s) => {
-  s = s.replace(/-/g, "+").replace(/_/g, "/");
-  const bin = atob(s + "===".slice((s.length + 3) % 4));
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0)).buffer;
-};
-const bufToB64u = (buf) => {
-  let bin = "";
-  for (const b of new Uint8Array(buf)) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-};
-
-async function createPasskey(options) {
-  const pk = options.publicKey;
-  pk.challenge = b64uToBuf(pk.challenge);
-  pk.user.id = b64uToBuf(pk.user.id);
-  for (const c of pk.excludeCredentials || []) c.id = b64uToBuf(c.id);
-  const cred = await navigator.credentials.create({ publicKey: pk });
-  return {
-    id: cred.id, rawId: bufToB64u(cred.rawId), type: cred.type,
-    authenticatorAttachment: cred.authenticatorAttachment || undefined,
-    clientExtensionResults: cred.getClientExtensionResults(),
-    response: {
-      clientDataJSON: bufToB64u(cred.response.clientDataJSON),
-      attestationObject: bufToB64u(cred.response.attestationObject),
-      transports: cred.response.getTransports ? cred.response.getTransports() : [],
-    },
-  };
-}
-
-async function usePasskey(options) {
-  const pk = options.publicKey;
-  pk.challenge = b64uToBuf(pk.challenge);
-  for (const c of pk.allowCredentials || []) c.id = b64uToBuf(c.id);
-  const cred = await navigator.credentials.get({ publicKey: pk });
-  return {
-    id: cred.id, rawId: bufToB64u(cred.rawId), type: cred.type,
-    clientExtensionResults: cred.getClientExtensionResults(),
-    response: {
-      clientDataJSON: bufToB64u(cred.response.clientDataJSON),
-      authenticatorData: bufToB64u(cred.response.authenticatorData),
-      signature: bufToB64u(cred.response.signature),
-      userHandle: cred.response.userHandle ? bufToB64u(cred.response.userHandle) : undefined,
-    },
-  };
-}
-
-function passkeyError(e) {
-  if (e && e.name === "NotAllowedError") return "Cancelled. Try again when you're ready.";
-  if (e && e.name === "InvalidStateError") return "This device already has a Session Gate passkey.";
-  return (e && e.message) || "Something went wrong.";
 }
 
 // Runs a passkey assertion bound to `action` (and `target`) on the server.
@@ -353,7 +301,7 @@ $("revoke-all").onclick = async () => {
 const eventLabels = {
   tool_call: "Tool call", session_requested: "Requested", session_approved: "Approved",
   session_denied: "Denied", session_started: "Session started", session_ended: "Session ended",
-  auth_failed: "Auth failure", lockout: "Lockout", setup: "Setup",
+  auth_failed: "Auth failure", lockout: "Lockout", setup: "Setup", connection: "Connection",
 };
 
 async function loadAudit() {

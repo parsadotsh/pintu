@@ -385,7 +385,7 @@ func TestWrongSecretPath(t *testing.T) {
 
 func TestStaticAndHeaders(t *testing.T) {
 	e := newEnv(t)
-	for _, p := range []string{"", "app.js", "sw.js", "app.css", "manifest.webmanifest", "icon-180.png"} {
+	for _, p := range []string{"", "app.js", "webauthn.js", "sw.js", "app.css", "manifest.webmanifest", "icon-180.png"} {
 		resp, err := http.Get(e.srv.URL + PathPrefix + testSecret + "/" + p)
 		if err != nil {
 			t.Fatal(err)

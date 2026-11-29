@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -308,7 +309,7 @@ func (a *App) serveStatic(w http.ResponseWriter, r *http.Request, sub string) {
 		return
 	case "manifest.webmanifest":
 		w.Header().Set("Content-Type", "application/manifest+json")
-	case "", "index.html", "app.js", "app.css", "sw.js":
+	case "", "index.html", "app.js", "app.css", "sw.js", "webauthn.js":
 	default:
 		http.NotFound(w, r)
 		return
@@ -539,20 +540,74 @@ func (a *App) apiAuthBegin(w http.ResponseWriter, r *http.Request, src string) {
 }
 
 func (a *App) apiAuthFinish(w http.ResponseWriter, r *http.Request, src string) {
-	cer, ok := a.cer.take(r.URL.Query().Get("ceremony"), a.opts.Now())
-	if !ok || cer.register {
+	action, target, err := a.FinishAssertion(r, r.URL.Query().Get("ceremony"), src, actionUnlock, actionApprove)
+	switch {
+	case errors.Is(err, ErrCeremonyExpired):
 		writeError(w, http.StatusBadRequest, "This attempt timed out. Please try again.")
 		return
+	case errors.Is(err, ErrPasskeyRejected):
+		writeError(w, http.StatusForbidden, "The passkey could not be verified.")
+		return
+	case err != nil:
+		writeError(w, http.StatusServiceUnavailable, capitalize(err.Error()))
+		return
+	}
+
+	resp := map[string]any{"ok": true}
+	if action == actionApprove {
+		req, err := a.opts.Gate.Approve(target, gate.MethodPasskey)
+		if err != nil {
+			// Another method (Touch ID, TOTP, another phone) got there first.
+			writeError(w, http.StatusConflict, "Request "+req.Code+" was "+req.Outcome()+".")
+			return
+		}
+		a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: req.ID, Source: src,
+			Summary: fmt.Sprintf("Request %s approved with a passkey", req.Code)})
+		resp["request"] = req
+	}
+	resp["ui_token"] = a.issueUIToken()
+	writeJSON(w, resp)
+}
+
+// Errors from FinishAssertion.
+var (
+	ErrCeremonyExpired = errors.New("this passkey attempt timed out; please try again")
+	ErrPasskeyRejected = errors.New("the passkey could not be verified")
+)
+
+// LockedError means passkey sign-in is temporarily locked after failures.
+type LockedError struct{ RetryAfter time.Duration }
+
+func (e *LockedError) Error() string {
+	return fmt.Sprintf("too many failed passkey attempts; try again in %d minutes", int(e.RetryAfter.Minutes()+1))
+}
+
+// BeginAssertion starts a passkey ceremony bound to action and target, for
+// other parts of Session Gate (OAuth consent). It returns the options for
+// navigator.credentials.get and a ceremony id for FinishAssertion.
+func (a *App) BeginAssertion(action, target string) (any, string, error) {
+	if ok, retry := a.authLockout.Check("assert"); !ok {
+		return nil, "", &LockedError{retry}
+	}
+	return a.beginAssertion(action, target)
+}
+
+// FinishAssertion verifies the assertion in r's body for ceremony id, which
+// must have been begun for one of the allowed actions. It returns the action
+// and target the ceremony was bound to. Failures count towards the passkey
+// lockout and are audited.
+func (a *App) FinishAssertion(r *http.Request, id, src string, allowed ...string) (action, target string, err error) {
+	cer, ok := a.cer.take(id, a.opts.Now())
+	if !ok || cer.register || !slices.Contains(allowed, cer.action) {
+		return "", "", ErrCeremonyExpired
 	}
 	wa, err := a.webAuthn()
 	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, err.Error())
-		return
+		return "", "", err
 	}
 	o, err := a.loadOwner()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not read the database.")
-		return
+		return "", "", errors.New("could not read the database")
 	}
 	cred, err := wa.FinishLogin(o, cer.data, r)
 	if err == nil && cred.Authenticator.CloneWarning {
@@ -565,26 +620,17 @@ func (a *App) apiAuthFinish(w http.ResponseWriter, r *http.Request, src string) 
 		}
 		a.opts.Audit.Record(audit.Entry{Event: audit.EventAuthFailed, Outcome: audit.OutcomeDenied, Source: src,
 			Summary: "Passkey verification failed (" + cer.action + ")", Detail: map[string]any{"error": err.Error()}})
-		writeError(w, http.StatusForbidden, "The passkey could not be verified.")
-		return
+		return "", "", ErrPasskeyRejected
 	}
 	a.authLockout.Succeed("assert")
 	a.touchPasskey(*cred)
+	return cer.action, cer.target, nil
+}
 
-	resp := map[string]any{"ok": true}
-	if cer.action == actionApprove {
-		req, err := a.opts.Gate.Approve(cer.target, gate.MethodPasskey)
-		if err != nil {
-			// Another method (Touch ID, TOTP, another phone) got there first.
-			writeError(w, http.StatusConflict, "Request "+req.Code+" was "+req.Outcome()+".")
-			return
-		}
-		a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: req.ID, Source: src,
-			Summary: fmt.Sprintf("Request %s approved with a passkey", req.Code)})
-		resp["request"] = req
-	}
-	resp["ui_token"] = a.issueUIToken()
-	writeJSON(w, resp)
+// HasPasskeys reports whether any passkey is registered.
+func (a *App) HasPasskeys() bool {
+	keys, err := a.Passkeys()
+	return err == nil && len(keys) > 0
 }
 
 func (a *App) touchPasskey(cred webauthn.Credential) {

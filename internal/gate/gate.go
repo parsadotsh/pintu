@@ -713,6 +713,10 @@ func randomBytes(n int) []byte {
 // codeAlphabet omits characters that are easy to confuse (0/O, 1/I/L).
 const codeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
+// NewCode returns a verification code like "K7Q-4MZ". Other approval flows
+// (OAuth consent) use the same format.
+func NewCode() string { return verificationCode() }
+
 // verificationCode returns a code like "K7Q-4MZ" (~29.7 bits). It is not a
 // secret: it lets the owner match the request on the phone with the one
 // Claude reported.

@@ -23,6 +23,7 @@ const (
 	EventAuthFailed       = "auth_failed"
 	EventLockout          = "lockout"
 	EventSetup            = "setup"
+	EventConnection       = "connection" // OAuth: Claude connected, refused or disconnected
 )
 
 // Outcomes.

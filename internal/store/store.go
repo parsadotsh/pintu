@@ -37,6 +37,8 @@ const (
 	KindPushSub  = "push_subscription"
 	KindSession  = "session"
 	KindSetting  = "setting"
+	KindClient   = "oauth_client" // OAuth clients registered dynamically (DCR)
+	KindGrant    = "oauth_grant"  // OAuth grants (refresh token hashes)
 	auditTable   = "audit"
 	recordsTable = "records"
 	tsTable      = "tsstate"

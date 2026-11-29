@@ -101,3 +101,6 @@ button.small { padding: 7px 12px; font-size: .9rem; font-weight: 500; }
 .steps .done { text-decoration: line-through; }
 .howto li { margin: 10px 0; }
 .glyph { display: inline-block; padding: 0 4px; border: 1px solid var(--line); border-radius: 6px; }
+.small { font-size: .88rem; }
+.actions.stack { flex-direction: column; }
+.actions.stack button { width: 100%; }
