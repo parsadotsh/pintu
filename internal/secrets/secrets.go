@@ -23,9 +23,12 @@ import (
 const (
 	MasterKey         = "master-key"          // encrypts the database
 	ConnectorKey      = "connector-key"       // Claude.ai connector credential
-	VAPIDPrivateKey   = "vapid-private-key"   // signs Web Push requests
+	VAPIDPrivateKey   = "vapid-private-key"   // no longer used (Web Push was removed); deleted on reset
 	TailscaleStateKey = "tailscale-state-key" // encrypts Tailscale node state
 )
+
+// All lists every secret name, for reset.
+var All = []string{MasterKey, ConnectorKey, VAPIDPrivateKey, TailscaleStateKey}
 
 // ErrNotFound is returned by Get when a secret does not exist.
 var ErrNotFound = errors.New("secret not found")

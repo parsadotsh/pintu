@@ -46,10 +46,10 @@ jobs:
         run: ./scripts/build.sh
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/session-gate-*
+          subject-path: dist/sesame-*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: session-gate-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: sesame-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/
           if-no-files-found: error
 
@@ -64,7 +64,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Checksums
-        run: cd dist && sha256sum session-gate-* | grep -v buildinfo > SHA256SUMS
+        run: cd dist && sha256sum sesame-* | grep -v buildinfo > SHA256SUMS
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}

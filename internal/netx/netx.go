@@ -16,8 +16,11 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/client/local"
 	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/logtail"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 
 	"github.com/parsadotsh/session-gate/internal/clientip"
@@ -28,22 +31,56 @@ import (
 type Phase string
 
 const (
-	PhaseStarting    Phase = "starting"
-	PhaseNeedsLogin  Phase = "needs_login"
-	PhaseConnecting  Phase = "connecting"
-	PhaseNeedsFunnel Phase = "needs_funnel" // signed in, but Funnel/HTTPS not allowed on the tailnet
-	PhaseReady       Phase = "ready"
-	PhaseError       Phase = "error"
+	PhaseStarting      Phase = "starting"
+	PhaseNeedsLogin    Phase = "needs_login"    // LoginURL is set
+	PhaseNeedsApproval Phase = "needs_approval" // a tailnet admin must approve this device
+	PhaseConnecting    Phase = "connecting"
+	PhaseNeedsFunnel   Phase = "needs_funnel" // signed in; Checks says what is missing
+	PhaseCertificate   Phase = "certificate"  // Funnel is on; getting the HTTPS certificate
+	PhaseReady         Phase = "ready"
+	PhaseError         Phase = "error"
 )
 
-// Status describes the network for the tray and setup page.
+// Checks are the tailnet settings Sesame needs. They are all reported at
+// once so the setup page can show a checklist rather than one error at a
+// time.
+type Checks struct {
+	MagicDNS    bool `json:"magic_dns"`
+	HTTPS       bool `json:"https"`  // HTTPS certificates enabled for the tailnet
+	Funnel      bool `json:"funnel"` // the "funnel" node attribute, port 443 allowed
+	Certificate bool `json:"certificate"`
+}
+
+// Status describes the network for the tray and setup page. It is
+// comparable, so watchers are only told about real changes.
 type Status struct {
 	Phase    Phase  `json:"phase"`
-	Origin   string `json:"origin,omitempty"`    // e.g. https://session-gate.tail1234.ts.net
+	Origin   string `json:"origin,omitempty"`    // e.g. https://maple-4821.tail1234.ts.net
 	LoginURL string `json:"login_url,omitempty"` // Tailscale sign-in link
-	Message  string `json:"message,omitempty"`   // human-readable detail
-	FixURL   string `json:"fix_url,omitempty"`   // where to fix a problem
+	// Detail is a technical explanation for errors (not shown as the main
+	// message: the setup page has its own words for every phase).
+	Detail string `json:"detail,omitempty"`
+
+	// Once signed in.
+	Account string `json:"account,omitempty"` // Tailscale login, e.g. you@example.com
+	Tailnet string `json:"tailnet,omitempty"` // MagicDNS suffix, e.g. tail1234.ts.net
+	Machine string `json:"machine,omitempty"` // this machine's name in the tailnet
+	Checks  Checks `json:"checks"`
+	// EnableURL is Tailscale's one-click page that turns on HTTPS and Funnel
+	// for this machine (what `tailscale funnel` prints). EnableText is
+	// Tailscale's explanation, e.g. when only an admin can do it.
+	EnableURL  string `json:"enable_url,omitempty"`
+	EnableText string `json:"enable_text,omitempty"`
+	// Local is true in local (development) mode.
+	Local bool `json:"local,omitempty"`
 }
+
+// Manual fix-up links, for when the one-click link isn't available.
+const (
+	AdminDNSURL      = "https://login.tailscale.com/admin/dns"
+	AdminPolicyURL   = "https://login.tailscale.com/admin/acls/file"
+	AdminMachinesURL = "https://login.tailscale.com/admin/machines"
+)
 
 // Watcher receives status changes.
 type Watcher func(Status)
@@ -62,6 +99,14 @@ func (t *tracker) set(st Status) {
 	if changed && t.notify != nil {
 		t.notify(st)
 	}
+}
+
+func (t *tracker) update(f func(*Status)) {
+	t.mu.Lock()
+	st := t.st
+	t.mu.Unlock()
+	f(&st)
+	t.set(st)
 }
 
 func (t *tracker) get() Status {
@@ -96,17 +141,19 @@ func (l *Local) Status() Status { return l.t.get() }
 // Watch sets the status callback. Call before Run.
 func (l *Local) Watch(w Watcher) { l.t.notify = w }
 
+// Logout does nothing in local mode.
+func (l *Local) Logout(context.Context) error { return nil }
+
 // Run serves until ctx is done.
 func (l *Local) Run(ctx context.Context, h http.Handler) error {
 	ln, err := net.Listen("tcp", l.Addr)
 	if err != nil {
-		l.t.set(Status{Phase: PhaseError, Message: err.Error()})
+		l.t.set(Status{Phase: PhaseError, Local: true, Detail: err.Error()})
 		return err
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	// WebAuthn needs a host name, not an IP: always use "localhost".
-	l.t.set(Status{Phase: PhaseReady, Origin: "http://localhost:" + port,
-		Message: "Local development mode: reachable only from this computer."})
+	l.t.set(Status{Phase: PhaseReady, Local: true, Origin: "http://localhost:" + port})
 	srv := newServer(h, l.Logger)
 	go func() { <-ctx.Done(); srv.Close() }()
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
@@ -126,8 +173,9 @@ type Funnel struct {
 	Logger    *slog.Logger
 	LogUpload bool // send tsnet diagnostics to Tailscale
 
-	t   tracker
-	srv *tsnet.Server
+	t  tracker
+	mu sync.Mutex
+	lc *local.Client
 }
 
 // Status returns the current status.
@@ -136,102 +184,168 @@ func (f *Funnel) Status() Status { return f.t.get() }
 // Watch sets the status callback. Call before Run.
 func (f *Funnel) Watch(w Watcher) { f.t.notify = w }
 
+// Logout signs this machine out of Tailscale, which removes it from the
+// tailnet. Used by reset.
+func (f *Funnel) Logout(ctx context.Context) error {
+	f.mu.Lock()
+	lc := f.lc
+	f.mu.Unlock()
+	if lc == nil {
+		return nil
+	}
+	return lc.Logout(ctx)
+}
+
+// Evaluate turns Tailscale's status into Sesame's. ready reports whether
+// everything needed for Funnel is in place, so the listener can be opened.
+func Evaluate(st *ipnstate.Status) (s Status, ready bool) {
+	switch {
+	case st == nil:
+		return Status{Phase: PhaseStarting}, false
+	case st.BackendState == ipn.NeedsLogin.String() || (st.AuthURL != "" && st.BackendState != ipn.Running.String()):
+		if st.AuthURL == "" {
+			return Status{Phase: PhaseStarting}, false // the sign-in link is on its way
+		}
+		return Status{Phase: PhaseNeedsLogin, LoginURL: st.AuthURL}, false
+	case st.BackendState == ipn.NeedsMachineAuth.String():
+		return Status{Phase: PhaseNeedsApproval}, false
+	case st.BackendState != ipn.Running.String() || st.Self == nil:
+		return Status{Phase: PhaseConnecting}, false
+	}
+	s = Status{Phase: PhaseNeedsFunnel}
+	if st.CurrentTailnet != nil {
+		s.Checks.MagicDNS = st.CurrentTailnet.MagicDNSEnabled
+		s.Tailnet = st.CurrentTailnet.MagicDNSSuffix
+	}
+	if s.Tailnet == "" {
+		s.Tailnet = st.MagicDNSSuffix
+	}
+	if u, ok := st.User[st.Self.UserID]; ok {
+		s.Account = u.LoginName
+	}
+	s.Machine, _, _ = strings.Cut(strings.TrimSuffix(st.Self.DNSName, "."), ".")
+	s.Checks.HTTPS = st.Self.HasCap(tailcfg.CapabilityHTTPS) && len(st.CertDomains) > 0
+	s.Checks.Funnel = ipn.CheckFunnelAccess(443, st.Self) == nil
+	if len(st.CertDomains) > 0 {
+		s.Origin = "https://" + st.CertDomains[0]
+	}
+	ready = s.Checks.MagicDNS && s.Checks.HTTPS && s.Checks.Funnel
+	if ready {
+		s.Phase = PhaseCertificate
+	}
+	return s, ready
+}
+
 // Run connects to Tailscale and serves until ctx is done. While the owner
-// has not signed in, Status carries the sign-in link.
+// has not signed in, Status carries the sign-in link; until Funnel is
+// allowed, it carries the checklist and Tailscale's one-click link.
 func (f *Funnel) Run(ctx context.Context, h http.Handler) error {
 	if !f.LogUpload {
 		logtail.Disable()
 	}
-	f.t.set(Status{Phase: PhaseStarting, Message: "Starting Tailscale…"})
-	f.srv = &tsnet.Server{
+	f.t.set(Status{Phase: PhaseStarting})
+	srv := &tsnet.Server{
 		Hostname: f.Hostname,
 		Dir:      filepath.Clean(f.Dir),
 		Store:    stateStore{f.DB},
 		Logf:     func(format string, a ...any) { f.Logger.Debug("tailscale: " + fmt.Sprintf(format, a...)) },
 		UserLogf: func(format string, a ...any) { f.Logger.Info("tailscale: " + fmt.Sprintf(format, a...)) },
 	}
-	defer f.srv.Close()
-	if err := f.srv.Start(); err != nil {
-		f.t.set(Status{Phase: PhaseError, Message: "Tailscale failed to start: " + err.Error()})
+	defer srv.Close()
+	if err := srv.Start(); err != nil {
+		f.t.set(Status{Phase: PhaseError, Detail: "Tailscale failed to start: " + err.Error()})
 		return err
 	}
-	lc, err := f.srv.LocalClient()
+	lc, err := srv.LocalClient()
 	if err != nil {
 		return err
 	}
+	f.mu.Lock()
+	f.lc = lc
+	f.mu.Unlock()
 
-	// Wait for sign-in, reporting the login link.
-	var origin string
-	for origin == "" {
-		st, err := lc.Status(ctx)
+	// Wait until signed in and allowed to use Funnel, reporting progress.
+	// Fixing things in the admin console is picked up without a restart.
+	var feature struct {
+		url, text string
+		at        time.Time
+	}
+	var ln net.Listener
+	for ln == nil {
+		st, err := lc.StatusWithoutPeers(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
-		switch {
-		case err != nil:
-			f.t.set(Status{Phase: PhaseStarting, Message: "Starting Tailscale…"})
-		case st.BackendState == ipn.Running.String() && len(st.CertDomains) > 0:
-			origin = "https://" + st.CertDomains[0]
-		case st.BackendState == ipn.Running.String():
-			f.t.set(Status{Phase: PhaseNeedsFunnel,
-				Message: "HTTPS certificates are not enabled for your tailnet. Enable HTTPS in the Tailscale admin console (DNS page), then wait a moment.",
-				FixURL:  "https://login.tailscale.com/admin/dns"})
-		case st.AuthURL != "":
-			f.t.set(Status{Phase: PhaseNeedsLogin, LoginURL: st.AuthURL, Message: "Sign in to Tailscale to put Session Gate online."})
-		case st.BackendState == ipn.NeedsMachineAuth.String():
-			f.t.set(Status{Phase: PhaseNeedsLogin, Message: "This machine is waiting for approval in the Tailscale admin console.",
-				FixURL: "https://login.tailscale.com/admin/machines"})
-		default:
-			f.t.set(Status{Phase: PhaseConnecting, Message: "Connecting to Tailscale…"})
+		s, ready := Evaluate(st)
+		if err != nil {
+			s = Status{Phase: PhaseStarting}
 		}
-		if origin == "" {
+		if s.Phase == PhaseNeedsFunnel {
+			// Ask Tailscale for its one-click link (as `tailscale funnel`
+			// does). Refresh it now and then: it may change, e.g. once an
+			// admin has looked at it.
+			if feature.at.IsZero() || time.Since(feature.at) > time.Minute {
+				qctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				if q, err := lc.QueryFeature(qctx, "funnel"); err == nil {
+					feature.url, feature.text = q.URL, strings.TrimSpace(q.Text)
+				} else {
+					f.Logger.Info("asking Tailscale how to enable Funnel", "err", err)
+				}
+				cancel()
+				feature.at = time.Now()
+			}
+			s.EnableURL, s.EnableText = feature.url, feature.text
+		}
+		if ready {
+			ln, err = srv.ListenFunnel("tcp", ":443")
+			if err != nil {
+				s.Phase, s.Detail = PhaseNeedsFunnel, err.Error()
+				s.Checks.Funnel = false
+				ln = nil
+			}
+		}
+		f.t.set(s)
+		if ln == nil {
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(time.Second):
+			case <-time.After(1500 * time.Millisecond):
 			}
-		}
-	}
-
-	// Open the Funnel listener; retry while the tailnet policy forbids it so
-	// that fixing it in the admin console is picked up without a restart.
-	// It also accepts connections from the tailnet: a phone running
-	// Tailscale resolves the ts.net name to this machine's tailnet address.
-	var ln net.Listener
-	for {
-		ln, err = f.srv.ListenFunnel("tcp", ":443")
-		if err == nil {
-			break
-		}
-		f.t.set(Status{Phase: PhaseNeedsFunnel, Origin: origin,
-			Message: "Tailscale Funnel is not allowed for this machine: " + err.Error(),
-			FixURL:  "https://tailscale.com/kb/1223/funnel#requirements-and-limitations"})
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(10 * time.Second):
 		}
 	}
 
 	// Fetch the certificate now so the first request from Claude doesn't
 	// wait for Let's Encrypt.
-	f.t.set(Status{Phase: PhaseConnecting, Origin: origin, Message: "Getting an HTTPS certificate…"})
 	go func() {
-		cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
-		if _, _, err := lc.CertPair(cctx, strings.TrimPrefix(origin, "https://")); err != nil {
+		domain := strings.TrimPrefix(f.Status().Origin, "https://")
+		for attempt := 0; ; attempt++ {
+			cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			_, _, err := lc.CertPair(cctx, domain)
+			cancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				f.t.update(func(s *Status) {
+					s.Phase, s.Detail, s.Checks.Certificate = PhaseReady, "", true
+				})
+				return
+			}
 			f.Logger.Warn("fetching HTTPS certificate", "err", err)
-			f.t.set(Status{Phase: PhaseReady, Origin: origin, Message: "Online (the HTTPS certificate is still being issued)."})
-			return
+			f.t.update(func(s *Status) { s.Detail = err.Error() })
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(min(time.Duration(attempt+1)*10*time.Second, time.Minute)):
+			}
 		}
-		f.t.set(Status{Phase: PhaseReady, Origin: origin})
 	}()
 
-	srv := newServer(h, f.Logger)
-	srv.ConnContext = funnelConnContext
-	go func() { <-ctx.Done(); srv.Close() }()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		f.t.set(Status{Phase: PhaseError, Origin: origin, Message: err.Error()})
+	hs := newServer(h, f.Logger)
+	hs.ConnContext = funnelConnContext
+	go func() { <-ctx.Done(); hs.Close() }()
+	if err := hs.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		f.t.update(func(s *Status) { s.Phase, s.Detail = PhaseError, err.Error() })
 		return err
 	}
 	return nil
@@ -267,4 +381,41 @@ func (s stateStore) ReadState(id ipn.StateKey) ([]byte, error) {
 
 func (s stateStore) WriteState(id ipn.StateKey, bs []byte) error {
 	return s.db.WriteTailscaleState(string(id), bs)
+}
+
+// LogoutStored signs a stored Tailscale identity out (removing the machine
+// from the tailnet) without serving anything. Used by "sesame reset" when
+// Sesame isn't running.
+func LogoutStored(ctx context.Context, dir string, db *store.DB, logger *slog.Logger) error {
+	logtail.Disable()
+	srv := &tsnet.Server{
+		Dir:   filepath.Clean(dir),
+		Store: stateStore{db},
+		Logf:  func(format string, a ...any) { logger.Debug("tailscale: " + fmt.Sprintf(format, a...)) },
+	}
+	defer srv.Close()
+	if err := srv.Start(); err != nil {
+		return err
+	}
+	lc, err := srv.LocalClient()
+	if err != nil {
+		return err
+	}
+	// Wait until the backend has loaded its state; signing out of a
+	// machine that never signed in is a no-op.
+	for {
+		st, err := lc.StatusWithoutPeers(ctx)
+		if err == nil && st.BackendState != ipn.NoState.String() && st.BackendState != ipn.Starting.String() {
+			if st.BackendState == ipn.NeedsLogin.String() {
+				return nil
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return lc.Logout(ctx)
 }

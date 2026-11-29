@@ -1,5 +1,5 @@
-// Package icon draws Session Gate's icons (a keyhole) at any size, so the
-// repository carries no binary assets.
+// Package icon draws Sesame's icons (a keyhole) at any size, so the
+// repository carries no binary image assets.
 package icon
 
 import (
@@ -13,8 +13,8 @@ import (
 
 // Brand colours.
 var (
-	Background = color.NRGBA{0x31, 0x2e, 0x81, 0xff} // indigo-900
-	Foreground = color.NRGBA{0xff, 0xff, 0xff, 0xff}
+	Background = color.NRGBA{0x1d, 0x1b, 0x18, 0xff} // warm ink
+	Foreground = color.NRGBA{0xee, 0xd9, 0xb0, 0xff} // sesame
 )
 
 // keyhole reports coverage of the unit-square point (x, y) by the keyhole

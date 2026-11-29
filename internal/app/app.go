@@ -27,7 +27,6 @@ import (
 	"github.com/parsadotsh/session-gate/internal/mcpserver"
 	"github.com/parsadotsh/session-gate/internal/netx"
 	"github.com/parsadotsh/session-gate/internal/oauth"
-	"github.com/parsadotsh/session-gate/internal/push"
 	"github.com/parsadotsh/session-gate/internal/secrets"
 	"github.com/parsadotsh/session-gate/internal/store"
 	"github.com/parsadotsh/session-gate/internal/tools"
@@ -74,14 +73,15 @@ func SecretStore(opts Options) (secrets.Store, error) {
 
 // App is a running Session Gate.
 type App struct {
-	opts   Options
-	cfg    config.Config
-	logger *slog.Logger
+	opts    Options
+	cfg     config.Config
+	logger  *slog.Logger
+	secrets secrets.Store
+	stop    context.CancelFunc // stops serving
 
 	db      *store.DB
 	gate    *gate.Gate
 	audit   *audit.Log
-	push    *push.Sender
 	web     *webapp.App
 	oauth   *oauth.Server
 	mcp     *mcpserver.Server
@@ -89,26 +89,38 @@ type App struct {
 	tools   *tools.Tools
 	totp    *totp.Authenticator
 	setup   *localui.Server
-	network interface {
-		Status() netx.Status
-		Watch(netx.Watcher)
-		Run(context.Context, http.Handler) error
-	}
+	network network
 
 	trayUpdates chan tray.Model
 	trayMu      sync.Mutex
+
+	setupMu   sync.Mutex
+	setupDone bool
 }
 
-// Run starts Session Gate and blocks until ctx is cancelled or the user
+type network interface {
+	Status() netx.Status
+	Watch(netx.Watcher)
+	Run(context.Context, http.Handler) error
+	Logout(context.Context) error
+}
+
+// Run starts Sesame and blocks until ctx is cancelled or the user
 // quits from the tray.
 func Run(ctx context.Context, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	unlock, err := lockDataDir(opts.DataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	a, err := build(opts)
 	if err != nil {
 		return err
 	}
 	defer a.db.Close()
+	a.stop = cancel
 
 	errc := make(chan error, 1)
 	go func() { errc <- a.network.Run(ctx, a.router()) }()
@@ -116,7 +128,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	firstRun := a.needsSetup()
 	if opts.Headless || !tray.Available {
-		fmt.Printf("\nSession Gate %s is running (%s mode).\nSetup page (this computer only): %s\n\n", opts.Version, a.cfg.Mode, a.setup.LaunchURL())
+		fmt.Printf("\nSesame %s is running (%s mode).\nOpen Sesame (this computer only): %s\n\n", opts.Version, a.cfg.Mode, a.setup.LaunchURL())
 		select {
 		case <-ctx.Done():
 		case err := <-errc:
@@ -191,7 +203,7 @@ func build(opts Options) (*App, error) {
 		return nil, err
 	}
 
-	a := &App{opts: opts, cfg: cfg, logger: logger, db: db, trayUpdates: make(chan tray.Model, 8)}
+	a := &App{opts: opts, cfg: cfg, logger: logger, secrets: sec, db: db, trayUpdates: make(chan tray.Model, 8)}
 	a.audit = audit.New(db, logger, 50_000)
 
 	restored, err := store.List[gate.SessionRecord](db, store.KindSession)
@@ -209,28 +221,22 @@ func build(opts Options) (*App, error) {
 	a.gate = gate.New(gcfg, nil, persister{db}, recs)
 	a.gate.OnEvent = a.onGateEvent
 
-	vapid, _, err := secrets.GetOrCreate(sec, secrets.VAPIDPrivateKey, push.NewVAPIDKey)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	if a.push, err = push.NewSender(db, logger, vapid, "https://localhost"); err != nil {
-		db.Close()
-		return nil, err
-	}
-
 	appSecret, err := setting(db, "app_path_secret", randomSecret)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	a.web = webapp.New(webapp.Options{Gate: a.gate, Audit: a.audit, DB: db, Push: a.push, Logger: logger, PathSecret: appSecret,
-		TailnetOnly: cfg.ApprovalPage == config.ApprovalTailnet})
-	a.web.OnChange(a.updateTray, a.updateTray)
+	a.web = webapp.New(webapp.Options{Gate: a.gate, Audit: a.audit, DB: db, Logger: logger, PathSecret: appSecret,
+		TailnetOnly: cfg.ApprovalPage == config.ApprovalTailnet, TouchID: touchIDAvailable,
+		ComputerName: computerName()})
+	a.web.OnEnrolled(a.updateTray)
 
-	if cfg.Mode == config.ModeLocal {
+	switch {
+	case harnessNetwork != nil: // test builds only (go build -tags harness)
+		a.network = harnessNetwork(cfg, logger)
+	case cfg.Mode == config.ModeLocal:
 		a.network = &netx.Local{Addr: cfg.LocalAddr, Logger: logger}
-	} else {
+	default:
 		a.network = &netx.Funnel{Hostname: cfg.Hostname, Dir: filepath.Join(opts.DataDir, "tailscale"), DB: db,
 			Logger: logger, LogUpload: cfg.TailscaleLogUpload}
 	}
@@ -260,7 +266,7 @@ func build(opts Options) (*App, error) {
 		DB: db, Audit: a.audit, Logger: logger,
 		Origin: func() string { return a.network.Status().Origin }, Resource: a.conn.URL,
 		Enabled:  func() bool { return a.conn.Mode() == mcpserver.ModeOAuth },
-		Passkeys: a.web, TouchID: touchIDAvailable, OnChange: a.updateTray,
+		Passkeys: a.web, TouchID: touchIDAvailable, OnChange: a.updateTray, ComputerName: computerName(),
 		AccessTTL: cfg.OAuth.AccessTokenTTL.D(), RefreshIdle: cfg.OAuth.RefreshIdleTimeout.D(), RefreshMax: cfg.OAuth.RefreshMaxLifetime.D(),
 	})
 	if err != nil {
@@ -274,14 +280,17 @@ func build(opts Options) (*App, error) {
 	a.mcp = mcpserver.New(mcpserver.Options{
 		Gate: a.gate, Tools: a.tools, Audit: a.audit, TOTP: a.totp, Logger: logger,
 		Credentials: a.conn.Credentials, OAuth: oauthVerifier{a.oauth}, Allowlist: allow, Approvers: a.approvers,
-		Version: opts.Version,
+		RequestURL: a.web.RequestURL, Version: opts.Version,
 	})
 
 	a.setup, err = localui.Start(localui.Deps{
-		Gate: a.gate, Audit: a.audit, App: a.web, Push: a.push, TOTP: a.totp, Connector: a.conn,
+		Gate: a.gate, Audit: a.audit, App: a.web, TOTP: a.totp, Connector: a.conn,
 		Network: a.network.Status, Owner: func(ctx context.Context, reason string) error { return ownerCheck(ctx, reason) },
 		ApproveLocal: a.approveLocal, Deny: func(id string) (localui.Result, error) { return a.deny(id, "setup page") },
 		OAuth:             a.oauth,
+		TouchID:           touchIDStatus,
+		SetupDone:         func() bool { return !a.needsSetup() },
+		Reset:             a.reset,
 		ConnectorLastSeen: a.mcp.LastSeen, Logger: logger, Version: opts.Version, Mode: cfg.Mode,
 		DataDir: opts.DataDir, ApprovalPage: cfg.ApprovalPage,
 		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
@@ -331,6 +340,8 @@ func (a *App) router() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(mcpserver.PathPrefix, a.mcp)
 	mux.Handle(webapp.PathPrefix, a.web)
+	mux.Handle(webapp.RequestPrefix, a.web)
+	mux.Handle(webapp.AssetPrefix, a.web)
 	for _, p := range oauth.Paths {
 		mux.Handle(p, a.oauth)
 	}
@@ -339,33 +350,20 @@ func (a *App) router() http.Handler {
 }
 
 func (a *App) onNetwork(st netx.Status) {
-	a.logger.Info("network", "phase", st.Phase, "origin", st.Origin, "message", st.Message, "login_url", st.LoginURL)
+	a.logger.Info("network", "phase", st.Phase, "origin", st.Origin, "checks", fmt.Sprintf("%+v", st.Checks), "detail", st.Detail, "login_url", st.LoginURL)
 	if st.Origin != "" {
 		if err := a.web.SetOrigin(st.Origin); err != nil {
 			a.logger.Error("approval page origin", "err", err)
 		}
-		a.push.SetSubscriber(st.Origin)
 	}
 	if a.opts.Headless && st.LoginURL != "" {
-		fmt.Printf("\nSign in to Tailscale to put Session Gate online:\n  %s\n\n", st.LoginURL)
+		fmt.Printf("\nSign in to Tailscale to put Sesame online:\n  %s\n\n", st.LoginURL)
 	}
 	a.updateTray()
 }
 
 func (a *App) onGateEvent(ev gate.Event) {
 	switch ev.Kind {
-	case gate.EventRequestCreated:
-		req := *ev.Request
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			res, err := a.web.NotifyRequest(ctx, req)
-			if err != nil {
-				a.logger.Warn("push notification", "err", err)
-				return
-			}
-			a.logger.Info("push notification sent", "request", req.Code, "sent", res.Sent, "failed", res.Failed, "removed", res.Removed)
-		}()
 	case gate.EventRequestUpdated:
 		if ev.Request.State == gate.StateExpired {
 			a.audit.Record(audit.Entry{Event: audit.EventSessionDenied, Outcome: audit.OutcomeDenied, RequestID: ev.Request.ID,
@@ -423,6 +421,10 @@ func (a *App) pruneOutputs() {
 
 // ---- approvals from this computer ----
 
+// harnessNetwork replaces the network in test builds (see harness.go). It
+// is always nil in normal builds.
+var harnessNetwork func(config.Config, *slog.Logger) network
+
 // ownerCheck asks the OS to confirm the owner is present (Touch ID). A
 // variable so tests can replace it.
 var ownerCheck = func(ctx context.Context, reason string) error {
@@ -432,15 +434,16 @@ var ownerCheck = func(ctx context.Context, reason string) error {
 	return localauth.Authenticate(ctx, reason)
 }
 
-var touchIDAvailable = func() bool {
-	ok, _ := localauth.Available()
+var touchIDStatus = localauth.Available
+
+func touchIDAvailable() bool {
+	ok, _ := touchIDStatus()
 	return ok
 }
 
 func (a *App) approvers() mcpserver.Approvers {
 	keys, _ := a.web.Passkeys()
-	subs, _ := a.push.List()
-	return mcpserver.Approvers{Phones: len(keys), PushDevices: len(subs), TouchID: touchIDAvailable()}
+	return mcpserver.Approvers{Passkeys: len(keys), TouchID: touchIDAvailable()}
 }
 
 // approveLocal asks for Touch ID and approves a session request (req_…) or
@@ -563,10 +566,36 @@ func (a *App) openSetup() {
 	}
 }
 
+// needsSetup reports whether first-run setup is unfinished. Setup is done
+// once Sesame has been online and Claude has connected, with at least one
+// way to approve sessions; that is remembered, so a later restart (still
+// connecting) doesn't count as unfinished.
 func (a *App) needsSetup() bool {
-	keys, err := a.web.Passkeys()
-	return err == nil && len(keys) == 0 && !a.totp.Enrolled()
+	a.setupMu.Lock()
+	defer a.setupMu.Unlock()
+	if a.setupDone {
+		return false
+	}
+	var done bool
+	if err := a.db.Get(store.KindSetting, settingSetupDone, &done); err == nil && done {
+		a.setupDone = true
+		return false
+	}
+	online := a.network.Status().Phase == netx.PhaseReady
+	connected := len(a.oauth.Grants()) > 0 || !a.mcp.LastSeen().IsZero()
+	keys, _ := a.web.Passkeys()
+	canApprove := len(keys) > 0 || a.totp.Enrolled() || touchIDAvailable()
+	if online && connected && canApprove {
+		if err := a.db.Put(store.KindSetting, settingSetupDone, true); err != nil {
+			a.logger.Warn("saving setup state", "err", err)
+		}
+		a.setupDone = true
+		return false
+	}
+	return true
 }
+
+const settingSetupDone = "setup_done"
 
 func (a *App) updateTray() {
 	a.trayMu.Lock()
@@ -590,15 +619,19 @@ func (a *App) updateTray() {
 	case netx.PhaseReady:
 		m.Headline = "Ready"
 		if m.Setup {
-			m.Headline = "Setup needed"
+			m.Headline = "Finish setting up"
 		}
 	case netx.PhaseNeedsLogin:
 		m.Headline = "Sign in to Tailscale"
 		m.LoginURL = st.LoginURL
+	case netx.PhaseNeedsApproval:
+		m.Headline = "Waiting for Tailscale approval"
 	case netx.PhaseNeedsFunnel:
-		m.Headline = "Funnel not enabled (see setup page)"
+		m.Headline = "Turn on Funnel to go online"
+	case netx.PhaseCertificate:
+		m.Headline = "Getting a certificate…"
 	case netx.PhaseError:
-		m.Headline = "Offline (see setup page)"
+		m.Headline = "Offline"
 	default:
 		m.Headline = "Connecting…"
 	}

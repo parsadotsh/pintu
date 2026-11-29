@@ -33,10 +33,8 @@ import (
 
 	"github.com/parsadotsh/session-gate/internal/audit"
 	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/icon"
 	"github.com/parsadotsh/session-gate/internal/ratelimit"
 	"github.com/parsadotsh/session-gate/internal/store"
-	"github.com/parsadotsh/session-gate/internal/webapp"
 )
 
 //go:embed static
@@ -77,6 +75,8 @@ type Options struct {
 	Passkeys Passkeys
 	// TouchID reports whether the owner can approve on the computer.
 	TouchID func() bool
+	// ComputerName is shown on the consent page ("Connect Claude to …?").
+	ComputerName string
 
 	RedirectURIs []string     // allowed redirect URIs (default: Claude's)
 	CIMDHosts    []string     // allowed metadata document hosts (default: Claude/Anthropic)
@@ -107,7 +107,6 @@ type Server struct {
 	tokFail  *ratelimit.Lockout
 
 	static http.Handler
-	shared http.Handler
 }
 
 // Paths are the URL prefixes the server handles.
@@ -154,7 +153,6 @@ func New(opts Options) (*Server, error) {
 			MaxFailures: 20, Window: 10 * time.Minute, BaseLock: time.Minute, MaxLock: time.Hour,
 		}, opts.Now),
 		static: http.FileServerFS(sub),
-		shared: http.FileServerFS(webapp.Static()),
 	}
 	grants, err := store.List[Grant](opts.DB, store.KindGrant)
 	if err != nil {
@@ -203,7 +201,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	setSecurityHeaders(w.Header())
 	if s.opts.Origin() == "" || s.opts.Resource() == "" {
-		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Session Gate is not online yet.")
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Sesame is not online yet.")
 		return
 	}
 	if !s.ipLimit.Allow(clientip.String(clientip.FromRequest(r))) {
@@ -227,7 +225,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleRevoke(w, r)
 	case strings.HasPrefix(p, "/oauth/consent/"):
 		s.handleConsent(w, r, strings.TrimPrefix(p, "/oauth/consent/"))
-	case p == "/oauth/consent.js" || p == "/oauth/webauthn.js" || p == "/oauth/app.css" || p == "/oauth/icon.png":
+	case p == "/oauth/consent.js":
 		s.serveAsset(w, r, strings.TrimPrefix(p, "/oauth/"))
 	default:
 		http.NotFound(w, r)
@@ -268,31 +266,23 @@ func (s *Server) servePRM(w http.ResponseWriter, r *http.Request) {
 		"authorization_servers":    []string{s.issuer()},
 		"bearer_methods_supported": []string{"header"},
 		"scopes_supported":         []string{Scope},
-		"resource_name":            "Session Gate",
+		"resource_name":            "Sesame",
 	})
 }
 
+// serveAsset serves the consent page's script. Styles, fonts and icons are
+// shared with the approval page under /assets/.
 func (s *Server) serveAsset(w http.ResponseWriter, r *http.Request, name string) {
 	w.Header().Set("Cache-Control", "no-cache")
-	switch name {
-	case "icon.png":
-		w.Header().Set("Content-Type", "image/png")
-		w.Write(icon.AppPNG(128))
-	case "app.css", "webauthn.js":
-		r2 := r.Clone(r.Context())
-		r2.URL.Path = "/" + name
-		s.shared.ServeHTTP(w, r2)
-	default:
-		r2 := r.Clone(r.Context())
-		r2.URL.Path = "/" + name
-		s.static.ServeHTTP(w, r2)
-	}
+	r2 := r.Clone(r.Context())
+	r2.URL.Path = "/" + name
+	s.static.ServeHTTP(w, r2)
 }
 
 // ---- helpers ----
 
 func setSecurityHeaders(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "+
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "+
 		"connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")

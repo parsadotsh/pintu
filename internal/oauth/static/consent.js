@@ -1,103 +1,120 @@
-// Session Gate: OAuth consent page. Thin, like the approval page: it shows
-// the request and runs a passkey ceremony; the server decides.
+// Sesame: the connect page (OAuth consent). Thin, like the request page:
+// it shows the connection request and runs a passkey ceremony; the server
+// decides. Opened on a phone from the QR code ("elsewhere"), it approves
+// but leaves returning to Claude to the browser that started it.
 
-import { usePasskey, passkeyError } from "./webauthn.js";
+import { $, icon, client, say, busy, isMobile } from "/assets/ui.js";
+import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
-const $ = (id) => document.getElementById(id);
 const id = location.pathname.split("/").filter(Boolean).pop();
-const base = "/oauth/consent/" + encodeURIComponent(id);
+const elsewhere = new URLSearchParams(location.search).has("elsewhere");
+const api = client("/oauth/consent/" + encodeURIComponent(id) + "/");
 let poll = null;
-let busy = false;
+let acting = false;
 
 function show(view) {
-  for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== "view-" + view;
+  for (const v of ["loading", "consent", "done"]) $("view-" + v).hidden = v !== view;
 }
+let waysOpen = false;
 
-function say(text, kind = "") {
-  $("msg").textContent = text || "";
-  $("msg").className = "msg " + kind;
-}
-
-async function api(path, body) {
-  const opts = { cache: "no-store", credentials: "omit" };
-  if (body !== undefined) {
-    opts.method = "POST";
-    opts.headers = { "Content-Type": "application/json" };
-    opts.body = JSON.stringify(body);
-  }
-  const res = await fetch(base + path, opts);
-  let data = null;
-  try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status}).`);
-  return data;
-}
-
-function finish(redirect, status) {
+function done(kind, title, text) {
   clearInterval(poll);
   show("done");
-  const approved = status === "approved";
-  $("done-title").textContent = approved ? "Connected" : "Not connected";
-  $("done-text").textContent = approved ? "Returning to Claude…" : "You refused the connection. Returning to Claude…";
-  setTimeout(() => location.replace(redirect), 600);
+  $("done-seal").className = "seal" + (kind === "ok" ? "" : " no");
+  $("done-seal").replaceChildren(icon(kind === "ok" ? "check" : kind === "bad" ? "x" : "info"));
+  $("done-title").textContent = title;
+  $("done-text").textContent = text;
+}
+
+// The browser that started the connection follows the redirect back to
+// Claude; a phone that approved from the QR code doesn't.
+function finish(redirect, approved) {
+  if (elsewhere) {
+    return approved
+      ? done("ok", "Approved", "Go back to your computer: Claude is finishing the connection there.")
+      : done("no", "Connection denied", "You can close this page.");
+  }
+  done(approved ? "ok" : "no", approved ? "Connected" : "Not connected",
+    approved ? "Returning to Claude…" : "You refused the connection. Returning to Claude…");
+  setTimeout(() => location.replace(redirect), 700);
 }
 
 async function refresh() {
+  if (acting) return;
   let info;
   try {
-    info = await api("/info");
+    info = await api("info");
   } catch (e) {
-    clearInterval(poll);
-    show("done");
-    $("done-title").textContent = "Request expired";
-    $("done-text").textContent = e.message;
+    if (e.status === 404) return done("no", "Connection request expired", "Go back to Claude and add Sesame again.");
     return;
   }
-  if (info.redirect) return finish(info.redirect, info.status);
-  if (busy) return;
+  if (info.status !== "pending") {
+    if (info.redirect && !elsewhere) return finish(info.redirect, info.status === "approved");
+    if (info.status === "approved") return done("ok", "Approved", elsewhere ? "Go back to your computer: Claude is finishing the connection there." : "Returning to Claude…");
+    if (info.status === "denied") return done("no", "Connection denied", "You can close this page.");
+    return done("no", "Connection request expired", "Go back to Claude and add Sesame again.");
+  }
   show("consent");
+  if (info.computer) $("computer").textContent = info.computer;
   $("code").textContent = info.code;
-  $("touch-code").textContent = info.code;
-  $("client").textContent = info.client_name;
-  $("redirect-host").textContent = info.redirect_host;
-  $("host").textContent = info.host;
-  $("allow").hidden = !info.passkeys;
-  $("touch-hint").hidden = !info.touch_id;
-  $("no-method").hidden = info.passkeys || info.touch_id;
+
+  const canPasskey = info.passkeys && passkeysSupported();
+  $("allow").hidden = !canPasskey;
+  $("deny").className = canPasskey ? "btn quiet" : "btn quiet small";
+  $("code-hint").textContent = elsewhere
+    ? "Make sure your computer shows the same code."
+    : "Make sure Sesame on your computer shows the same code.";
+
+  $("o-touch-icon").replaceChildren(icon("touch"));
+  $("o-touch").hidden = !info.touch_id || elsewhere;
+  $("o-phone").hidden = !info.passkeys || !info.qr || elsewhere || isMobile;
+  if (!$("o-phone").hidden) $("o-qr").src = info.qr;
+  const others = !$("o-touch").hidden || !$("o-phone").hidden;
+  const open = others && (!canPasskey || waysOpen);
+  $("ways").hidden = !open;
+  $("other-link").hidden = !others || open;
+  $("no-method").hidden = canPasskey || others;
+  // Without a passkey here, the other ways come first and Deny goes last.
+  if (canPasskey) $("msg").before($("actions")); else $("ways").after($("actions"));
 }
 
-$("allow").onclick = async () => {
-  busy = true;
-  $("allow").disabled = $("deny").disabled = true;
-  say("Confirm with your passkey…");
-  try {
-    const begin = await api("/passkey/begin", {});
-    const assertion = await usePasskey(begin.options);
-    const r = await fetch(base + "/passkey/finish?ceremony=" + encodeURIComponent(begin.ceremony), {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(assertion),
-      cache: "no-store", credentials: "omit",
-    });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || "The passkey could not be verified.");
-    finish(data.redirect, "approved");
-  } catch (e) {
-    say(passkeyError(e), "err");
-    $("allow").disabled = $("deny").disabled = false;
-    busy = false;
-  }
-};
+$("allow").addEventListener("click", () => {
+  acting = true;
+  say($("msg"), "");
+  busy($("allow"), async () => {
+    try {
+      const begin = await api("passkey/begin", {});
+      const assertion = await usePasskey(begin.options);
+      const res = await api("passkey/finish?ceremony=" + encodeURIComponent(begin.ceremony), assertion);
+      finish(res.redirect, true);
+    } catch (e) {
+      if (e.status === 409) { acting = false; return refresh(); }
+      say($("msg"), passkeyError(e), "err");
+    } finally {
+      acting = false;
+    }
+  }, "Waiting for passkey…");
+});
 
-$("deny").onclick = async () => {
-  busy = true;
-  $("allow").disabled = $("deny").disabled = true;
-  try {
-    const data = await api("/deny", {});
-    finish(data.redirect, "denied");
-  } catch (e) {
-    say(e.message, "err");
-    busy = false;
-    $("allow").disabled = $("deny").disabled = false;
-  }
-};
+$("deny").addEventListener("click", () => {
+  acting = true;
+  busy($("deny"), async () => {
+    try {
+      const res = await api("deny", {});
+      finish(res.redirect, false);
+    } catch (e) {
+      if (e.status === 409) { acting = false; return refresh(); }
+      say($("msg"), e.message, "err");
+    } finally {
+      acting = false;
+    }
+  });
+});
+
+$("show-other").addEventListener("click", () => {
+  waysOpen = true;
+  refresh();
+});
 
 refresh();
 poll = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);

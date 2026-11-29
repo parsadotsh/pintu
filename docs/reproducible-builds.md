@@ -43,7 +43,7 @@ signed with Sigstore. It ties the file's digest to the workflow run, commit
 and repository that built it.
 
 ```sh
-gh attestation verify session-gate-darwin-arm64 --repo parsadotsh/session-gate
+gh attestation verify sesame-darwin-arm64 --repo parsadotsh/session-gate
 ```
 
 ## Not done yet

@@ -1,6 +1,6 @@
-// WebAuthn helpers shared by the approval page and the OAuth consent page:
-// conversion between the server's JSON (base64url) and the browser API's
-// ArrayBuffers.
+// WebAuthn helpers shared by the request page, the phone page and the
+// connect page: conversion between the server's JSON (base64url) and the
+// browser API's ArrayBuffers, and plain-language errors.
 
 export const b64uToBuf = (s) => {
   s = s.replace(/-/g, "+").replace(/_/g, "/");
@@ -12,6 +12,8 @@ export const bufToB64u = (buf) => {
   for (const b of new Uint8Array(buf)) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 };
+
+export const passkeysSupported = () => !!(window.PublicKeyCredential && navigator.credentials);
 
 export async function createPasskey(options) {
   const pk = options.publicKey;
@@ -49,7 +51,8 @@ export async function usePasskey(options) {
 }
 
 export function passkeyError(e) {
-  if (e && e.name === "NotAllowedError") return "Cancelled. Try again when you're ready.";
-  if (e && e.name === "InvalidStateError") return "This device already has a Session Gate passkey.";
-  return (e && e.message) || "Something went wrong.";
+  if (e && e.name === "NotAllowedError") return "Cancelled, or this device has no Sesame passkey. Try again, or approve another way.";
+  if (e && e.name === "InvalidStateError") return "This device already has a Sesame passkey.";
+  if (e && e.name === "SecurityError") return "Passkeys don't work on this address.";
+  return (e && e.message) || "Something went wrong. Try again.";
 }

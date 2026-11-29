@@ -1,0 +1,121 @@
+package webapp
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+
+	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/clientip"
+	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/session-gate/internal/qrcode"
+)
+
+// The page for one approval request lives at /r/<request id>: the link
+// Claude shows in the chat. Knowing the id (128 random bits) lets you see
+// and deny the request, as before; approving needs a passkey. The page is
+// scoped to that one request: it never reveals the app's secret path and
+// never unlocks the dashboard.
+
+var requestIDRe = regexp.MustCompile(`^req_[a-z2-7]{26}$`)
+
+func (a *App) serveRequest(w http.ResponseWriter, r *http.Request, rest string) {
+	id, action, _ := strings.Cut(rest, "/")
+	if !requestIDRe.MatchString(id) {
+		http.NotFound(w, r)
+		return
+	}
+	setSecurityHeaders(w.Header())
+	if !a.ipLimit.Allow(clientip.String(clientip.FromRequest(r))) {
+		w.Header().Set("Retry-After", "2")
+		writeError(w, http.StatusTooManyRequests, "Too many requests. Wait a moment and try again.")
+		return
+	}
+	if action == "" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.NotFound(w, r)
+			return
+		}
+		// Unknown and expired requests still get the page, which then says
+		// so in words rather than with a bare 404.
+		w.Header().Set("Cache-Control", "no-cache")
+		serveFile(w, r, a.static, "request.html")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if action == "info" && r.Method == http.MethodGet {
+		a.requestInfo(w, id)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
+	}
+	a.crossOrigin.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyLen)
+		src := clientip.String(clientip.FromRequest(r))
+		switch action {
+		case "passkey/begin":
+			req, ok := a.opts.Gate.Request(id)
+			if !ok {
+				writeError(w, http.StatusNotFound, "This request no longer exists. It may have expired.")
+				return
+			}
+			if req.State != gate.StatePending {
+				writeError(w, http.StatusConflict, "Request "+req.Code+" was "+req.Outcome()+".")
+				return
+			}
+			opts, cid, err := a.BeginAssertion(actionApprove, id)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, capitalize(err.Error())+".")
+				return
+			}
+			writeJSON(w, map[string]any{"ceremony": cid, "options": opts})
+		case "passkey/finish":
+			_, target, err := a.FinishAssertion(r, r.URL.Query().Get("ceremony"), src, actionApprove)
+			switch {
+			case errors.Is(err, ErrPasskeyRejected):
+				writeError(w, http.StatusForbidden, "The passkey could not be verified.")
+				return
+			case err != nil || target != id:
+				writeError(w, http.StatusBadRequest, "This attempt timed out. Please try again.")
+				return
+			}
+			req, err := a.opts.Gate.Approve(id, gate.MethodPasskey)
+			if err != nil {
+				writeError(w, http.StatusConflict, "Request "+req.Code+" was "+req.Outcome()+".")
+				return
+			}
+			a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: req.ID, Source: src,
+				Summary: fmt.Sprintf("Request %s approved with a passkey", req.Code)})
+			writeJSON(w, a.requestView(req))
+		case "deny":
+			a.apiDeny(w, r, id, src)
+		default:
+			http.NotFound(w, r)
+		}
+	})).ServeHTTP(w, r)
+}
+
+func (a *App) requestInfo(w http.ResponseWriter, id string) {
+	req, ok := a.opts.Gate.Request(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "This request no longer exists. It may have expired.")
+		return
+	}
+	writeJSON(w, a.requestView(req))
+}
+
+// requestView is what the request page shows.
+func (a *App) requestView(req gate.Request) map[string]any {
+	link := a.RequestURL(req.ID)
+	return map[string]any{
+		"id": req.ID, "code": req.Code, "reason": req.Reason, "state": req.State, "computer": a.opts.ComputerName,
+		"approved_via": req.ApprovedVia, "created_at": req.CreatedAt, "expires_at": req.ExpiresAt,
+		"passkeys": a.HasPasskeys(), "touch_id": a.opts.TouchID(),
+		// For "approve on your phone": the same link as a QR code.
+		"link": link, "qr": qrcode.DataURL(link),
+	}
+}

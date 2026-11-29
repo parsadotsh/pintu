@@ -1,0 +1,177 @@
+// Helpers for Sesame's browser tests: start the harness build, act as
+// Claude (OAuth + MCP), compute authenticator codes, and check pages.
+
+import { spawn, execFileSync } from "node:child_process";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+export function build(out) {
+  execFileSync("go", ["build", "-tags", "harness", "-ldflags", "-X main.version=v0.2.0", "-o", out, "./cmd/session-gate"],
+    { cwd: root, stdio: ["ignore", "inherit", "pipe"] });
+}
+
+// Harness is a running Sesame (harness build) in a fresh data folder.
+export class Harness {
+  constructor(bin, { port, control }) {
+    this.bin = bin;
+    this.port = port;
+    this.control = "http://" + control;
+    this.controlAddr = control;
+    this.dir = mkdtempSync(join(tmpdir(), "sesame-e2e-"));
+    writeFileSync(join(this.dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:" + port }));
+    this.out = "";
+    this.launches = [];
+  }
+
+  start() {
+    this.proc = spawn(this.bin, ["--headless", "--data-dir", this.dir, "--secrets", "file"], {
+      env: { ...process.env, SESAME_HARNESS_CONTROL: this.controlAddr },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const onData = (d) => {
+      this.out += d.toString();
+      for (const m of this.out.matchAll(/Open Sesame \(this computer only\): (\S+)/g)) {
+        if (!this.launches.includes(m[1])) this.launches.push(m[1]);
+      }
+    };
+    this.proc.stdout.on("data", onData);
+    this.proc.stderr.on("data", onData);
+    return this.waitForLaunch(0);
+  }
+
+  async waitForLaunch(n) {
+    for (let i = 0; i < 200; i++) {
+      if (this.launches.length > n) return this.launches[n];
+      await sleep(100);
+    }
+    throw new Error("harness did not start:\n" + this.out.slice(-3000));
+  }
+
+  get origin() { return "http://localhost:" + this.port; }
+
+  async network(st) {
+    const r = await fetch(this.control + "/network", { method: "POST", body: JSON.stringify(st) });
+    if (!r.ok) throw new Error("control /network: " + r.status);
+  }
+  async touchID(answer, delay_ms) {
+    await fetch(this.control + "/touchid", { method: "POST", body: JSON.stringify({ answer, delay_ms }) });
+  }
+  async prompts() { return (await fetch(this.control + "/touchid/prompts")).json(); }
+
+  stop() { if (this.proc) this.proc.kill(); }
+}
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- acting as Claude ----------
+
+const b64u = (b) => Buffer.from(b).toString("base64url");
+export const CALLBACK = "https://claude.ai/api/mcp/auth_callback";
+
+export async function registerClient(origin) {
+  const r = await fetch(origin + "/oauth/register", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: "Claude", redirect_uris: [CALLBACK], token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
+  });
+  if (!r.ok) throw new Error("register: " + r.status + " " + await r.text());
+  return (await r.json()).client_id;
+}
+
+export function authorizeURL(origin, clientID, resource) {
+  const verifier = b64u(randomBytes(32));
+  const challenge = b64u(createHash("sha256").update(verifier).digest());
+  const state = b64u(randomBytes(12));
+  const q = new URLSearchParams({ response_type: "code", client_id: clientID, redirect_uri: CALLBACK,
+    code_challenge: challenge, code_challenge_method: "S256", state, resource, scope: "mcp" });
+  return { url: origin + "/oauth/authorize?" + q, verifier, state };
+}
+
+export async function exchangeCode(origin, clientID, code, verifier, resource) {
+  const r = await fetch(origin + "/oauth/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: CALLBACK, client_id: clientID, code_verifier: verifier, resource }),
+  });
+  if (!r.ok) throw new Error("token: " + r.status + " " + await r.text());
+  return r.json();
+}
+
+// A minimal MCP client (stateless streamable HTTP, JSON responses).
+export class MCP {
+  constructor(url, token) { this.url = url; this.token = token; this.id = 0; }
+  async rpc(method, params) {
+    const r = await fetch(this.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-06-18", ...(this.token ? { Authorization: "Bearer " + this.token } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++this.id, method, params }),
+    });
+    if (!r.ok) throw new Error(`${method}: ${r.status} ${await r.text()}`);
+    const body = await r.json();
+    if (body.error) throw new Error(`${method}: ${JSON.stringify(body.error)}`);
+    return body.result;
+  }
+  async init() {
+    return this.rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
+  }
+  async call(name, args = {}) {
+    const res = await this.rpc("tools/call", { name, arguments: args });
+    return { text: res.content.map((c) => c.text).join(""), isError: !!res.isError };
+  }
+}
+
+// ---------- TOTP ----------
+
+function base32(s) {
+  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const c of s.replace(/[\s=]/g, "").toUpperCase()) bits += alpha.indexOf(c).toString(2).padStart(5, "0");
+  const out = [];
+  for (let i = 0; i + 8 <= bits.length; i += 8) out.push(parseInt(bits.slice(i, i + 8), 2));
+  return Buffer.from(out);
+}
+export function totp(secret, t = Date.now()) {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(t / 1000 / 30)));
+  const mac = createHmac("sha1", base32(secret)).update(counter).digest();
+  const o = mac[mac.length - 1] & 0xf;
+  const n = (mac.readUInt32BE(o) & 0x7fffffff) % 1_000_000;
+  return String(n).padStart(6, "0");
+}
+
+// ---------- page checks ----------
+
+// Problems a person would notice: broken images, horizontal scrolling,
+// empty buttons, raw "undefined"/"null"/"NaN" text, leftover old name.
+export async function audit(page) {
+  return page.evaluate(() => {
+    const problems = [];
+    const visible = (el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none";
+    };
+    for (const img of document.querySelectorAll("img")) {
+      if (visible(img) && (!img.complete || img.naturalWidth === 0)) problems.push("broken image: " + (img.alt || img.src.slice(0, 60)));
+    }
+    for (const b of document.querySelectorAll("button, a.btn")) {
+      if (visible(b) && !b.textContent.trim() && !b.getAttribute("aria-label")) problems.push("empty button");
+    }
+    if (document.documentElement.scrollWidth > window.innerWidth + 1) problems.push(`horizontal scroll (${document.documentElement.scrollWidth} > ${window.innerWidth})`);
+    const text = document.body.innerText;
+    for (const bad of ["undefined", "NaN", "[object Object]", "null", "Session Gate"]) {
+      if (new RegExp("\\b" + bad.replace(/[[\]]/g, "\\$&") + "\\b").test(text)) problems.push(`text contains "${bad}"`);
+    }
+    for (const el of document.querySelectorAll("[hidden]")) {
+      if (getComputedStyle(el).display !== "none") problems.push("hidden element shown: " + el.id);
+    }
+    return problems;
+  });
+}
+
+export function ensureDir(d) { mkdirSync(d, { recursive: true }); return d; }

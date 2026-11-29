@@ -14,6 +14,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/audit"
 	"github.com/parsadotsh/session-gate/internal/clientip"
 	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/session-gate/internal/qrcode"
 	"github.com/parsadotsh/session-gate/internal/webapp"
 )
 
@@ -321,11 +322,17 @@ func (s *Server) consentInfo(w http.ResponseWriter, id string) {
 	if u, err := url.Parse(a.redirectURI); err == nil {
 		redirectHost = u.Host
 	}
+	// "Approve on your phone": the same page, opened on the phone, approves
+	// the request but leaves returning to Claude to the browser that
+	// started it.
+	elsewhere := s.issuer() + "/oauth/consent/" + a.ID + "?elsewhere=1"
 	resp := map[string]any{
 		"code": a.Code, "client_name": a.ClientName, "redirect_host": redirectHost, "status": a.Status,
 		"approved_via": a.ApprovedVia, "expires_at": a.ExpiresAt,
 		"host":     strings.TrimPrefix(strings.TrimPrefix(s.issuer(), "https://"), "http://"),
 		"passkeys": s.opts.Passkeys.HasPasskeys(), "touch_id": s.opts.TouchID(),
+		"qr":       qrcode.DataURL(elsewhere),
+		"computer": s.opts.ComputerName,
 	}
 	if a.redirect != "" {
 		resp["redirect"] = a.redirect
@@ -335,9 +342,9 @@ func (s *Server) consentInfo(w http.ResponseWriter, id string) {
 
 var errorTmpl = template.Must(template.New("e").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>Session Gate</title><link rel="stylesheet" href="/oauth/app.css"></head>
-<body><header class="bar"><div class="brand"><img src="/oauth/icon.png" alt="" width="28" height="28"><span>Session Gate</span></div></header>
-<main><h1>{{.Title}}</h1><p>{{.Detail}}</p><p class="muted">You can close this page.</p></main></body></html>`))
+<meta name="referrer" content="no-referrer"><title>Sesame</title><link rel="icon" type="image/png" href="/assets/icon-192.png"><link rel="stylesheet" href="/assets/app.css"></head>
+<body class="narrow"><header class="top"><a class="wordmark"><img src="/assets/icon-192.png" alt="" width="24" height="24">Sesame</a></header>
+<main><section class="panel center"><h1>{{.Title}}</h1><p class="muted">{{.Detail}}</p><p class="faint">You can close this page.</p></section></main></body></html>`))
 
 func (s *Server) errorPage(w http.ResponseWriter, code int, title, detail string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

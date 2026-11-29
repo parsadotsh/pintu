@@ -1,6 +1,8 @@
-// Package localui serves the setup page on 127.0.0.1 only. It is where the
-// owner, sitting at the computer, connects phones, sets up an authenticator
-// app, copies the connector URL and key, and manages sessions.
+// Package localui serves Sesame's own page on 127.0.0.1 only: first-run
+// setup, then the dashboard (requests, sessions, activity) and settings.
+// It is where the owner, sitting at the computer, puts Sesame online, adds
+// it to Claude, adds passkeys and an authenticator app, and manages
+// sessions.
 //
 // Access: a random port, a one-time launch link (opened by the tray) that
 // sets an HttpOnly SameSite=Strict cookie, a Host-header check against DNS
@@ -9,7 +11,6 @@
 package localui
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -19,9 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -31,15 +29,13 @@ import (
 	"sync"
 	"time"
 
-	"rsc.io/qr"
-
 	"github.com/parsadotsh/session-gate/internal/audit"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/icon"
 	"github.com/parsadotsh/session-gate/internal/localauth"
 	"github.com/parsadotsh/session-gate/internal/netx"
 	"github.com/parsadotsh/session-gate/internal/oauth"
-	"github.com/parsadotsh/session-gate/internal/push"
+	"github.com/parsadotsh/session-gate/internal/qrcode"
 	"github.com/parsadotsh/session-gate/internal/totp"
 	"github.com/parsadotsh/session-gate/internal/webapp"
 )
@@ -71,7 +67,6 @@ type Deps struct {
 	Gate      *gate.Gate
 	Audit     *audit.Log
 	App       *webapp.App
-	Push      *push.Sender
 	TOTP      *totp.Authenticator
 	Connector Connector
 	Network   func() netx.Status
@@ -87,13 +82,21 @@ type Deps struct {
 	OAuth *oauth.Server
 	// ConnectorLastSeen is when Claude last reached the MCP endpoint.
 	ConnectorLastSeen func() time.Time
-	Logger            *slog.Logger
-	Version           string
-	Mode              string
-	DataDir           string
-	ApprovalPage      string // "public" or "tailnet"
-	Sessions          SessionLimits
-	OnChanged         func() // e.g. to refresh the tray
+	// TouchID reports whether Touch ID can be used, and why not.
+	TouchID func() (bool, string)
+	// SetupDone reports whether first-run setup has been completed.
+	SetupDone func() bool
+	// Reset wipes Sesame (Tailscale sign-in, data folder, keychain items)
+	// and starts it again from first run. It returns once the response may
+	// be sent; the restart happens shortly after.
+	Reset        func() error
+	Logger       *slog.Logger
+	Version      string
+	Mode         string
+	DataDir      string
+	ApprovalPage string // "public" or "tailnet"
+	Sessions     SessionLimits
+	OnChanged    func() // e.g. to refresh the tray
 }
 
 // SessionLimits are shown on the page.
@@ -112,7 +115,7 @@ type Server struct {
 	launch map[[32]byte]time.Time
 
 	static      http.Handler
-	shared      http.Handler
+	assets      http.Handler
 	crossOrigin *http.CrossOriginProtection
 }
 
@@ -130,7 +133,7 @@ func Start(d Deps) (*Server, error) {
 		d: d, ln: ln, port: port, cookie: randomString(32),
 		launch:      map[[32]byte]time.Time{},
 		static:      http.FileServerFS(sub),
-		shared:      http.FileServerFS(webapp.Static()),
+		assets:      http.FileServerFS(webapp.Assets()),
 		crossOrigin: http.NewCrossOriginProtection(),
 	}
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
@@ -163,7 +166,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
@@ -176,21 +179,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.cookie)) != 1 {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprintln(w, "This page can only be opened from Session Gate's menu-bar icon (Open setup page…).")
+		fmt.Fprintln(w, "Open this page from the Sesame icon in the menu bar (Open Sesame…).")
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		s.crossOrigin.Handler(http.HandlerFunc(s.api)).ServeHTTP(w, r)
 		return
 	}
-	switch r.URL.Path {
-	case "/", "/setup.js", "/setup.css":
+	switch p := r.URL.Path; {
+	case p == "/", p == "/setup.js", p == "/setup.css", strings.HasPrefix(p, "/img/"):
 		s.static.ServeHTTP(w, r)
-	case "/app.css":
-		s.shared.ServeHTTP(w, r)
-	case "/icon.png":
+	case p == "/assets/icon-192.png":
 		w.Header().Set("Content-Type", "image/png")
-		w.Write(icon.AppPNG(128))
+		w.Write(icon.AppPNG(192))
+	case strings.HasPrefix(p, "/assets/") && !strings.HasSuffix(p, "/"):
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = strings.TrimPrefix(p, "/assets")
+		s.assets.ServeHTTP(w, r2)
 	default:
 		http.NotFound(w, r)
 	}
@@ -203,7 +208,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, tok string
 	delete(s.launch, h)
 	s.mu.Unlock()
 	if !ok || time.Now().After(exp) {
-		http.Error(w, "This link has expired. Use Open setup page… in Session Gate's menu-bar icon.", http.StatusForbidden)
+		http.Error(w, "This link has expired. Open Sesame again from its icon in the menu bar.", http.StatusForbidden)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
@@ -265,7 +270,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"items": items})
 
 	case route == "phone/link" && post:
-		if !s.owner(w, r, "show a QR code that connects a phone to Session Gate", false) {
+		// The first passkey is part of first-run setup and needs no extra
+		// confirmation; adding another one (which could approve sessions
+		// too) asks for Touch ID.
+		if s.d.App.HasPasskeys() && !s.owner(w, r, "add a passkey to Sesame", false) {
 			return
 		}
 		link, exp, err := s.d.App.MintEnrollment()
@@ -273,11 +281,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, capitalize(err.Error())+".")
 			return
 		}
-		writeJSON(w, map[string]any{"link": link, "qr": qrDataURL(link), "expires_at": exp})
+		writeJSON(w, map[string]any{"link": link, "qr": qrcode.DataURL(link), "expires_at": exp})
 
 	case strings.HasPrefix(route, "passkeys/") && strings.HasSuffix(route, "/delete") && post:
 		id := strings.TrimSuffix(strings.TrimPrefix(route, "passkeys/"), "/delete")
-		if !s.owner(w, r, "remove a passkey from Session Gate", false) {
+		if !s.owner(w, r, "remove a passkey from Sesame", false) {
 			return
 		}
 		if err := s.d.App.DeletePasskey(id); err != nil {
@@ -287,30 +295,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "setup page", Summary: "Passkey removed"})
 		writeJSON(w, map[string]bool{"ok": true})
 
-	case strings.HasPrefix(route, "push/") && strings.HasSuffix(route, "/delete") && post:
-		id := strings.TrimSuffix(strings.TrimPrefix(route, "push/"), "/delete")
-		if err := s.d.Push.Remove(id); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeJSON(w, map[string]bool{"ok": true})
-
-	case route == "push/test" && post:
-		res, err := s.d.Push.Send(r.Context(), push.Message{Type: "test", Title: "Session Gate",
-			Body: "Notifications work. You'll be asked here when Claude requests a session."}, time.Minute)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeJSON(w, res)
-
 	case route == "totp/begin" && post:
-		if !s.owner(w, r, "set up an authenticator app for Session Gate", false) {
+		if !s.owner(w, r, "set up an authenticator app for Sesame", false) {
 			return
 		}
 		secret := s.d.TOTP.BeginEnrollment()
-		uri := totp.URI(secret, "Session Gate", hostLabel(s.d.Network().Origin))
-		writeJSON(w, map[string]any{"qr": qrDataURL(uri), "secret": groupSecret(totp.EncodeSecret(secret)), "uri": uri})
+		uri := totp.URI(secret, "Sesame", hostLabel(s.d.Network().Origin))
+		writeJSON(w, map[string]any{"qr": qrcode.DataURL(uri), "secret": groupSecret(totp.EncodeSecret(secret)), "uri": uri})
 
 	case route == "totp/confirm" && post:
 		var body struct {
@@ -325,7 +316,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "totp/remove" && post:
-		if !s.owner(w, r, "remove the authenticator app from Session Gate", false) {
+		if !s.owner(w, r, "remove the authenticator app from Sesame", false) {
 			return
 		}
 		if err := s.d.TOTP.Remove(); err != nil {
@@ -391,6 +382,16 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		id, action, _ := strings.Cut(strings.TrimPrefix(route, "requests/"), "/")
 		s.apiRequest(w, r, id, action)
 
+	case route == "reset" && post:
+		if !s.owner(w, r, "erase Sesame and start over", false) {
+			return
+		}
+		if err := s.d.Reset(); err != nil {
+			writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+
 	case route == "sessions/revoke-all" && post:
 		n := s.d.Gate.RevokeAll()
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "setup page",
@@ -449,23 +450,18 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	subs, err := s.d.Push.List()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	devices := make([]map[string]any, 0, len(subs))
-	for _, sub := range subs {
-		devices = append(devices, map[string]any{"id": sub.ID(), "device": sub.Device, "created_at": sub.CreatedAt})
-	}
-	touch, detail := localauth.Available()
+	touch, detail := s.d.TouchID()
 	writeJSON(w, map[string]any{
 		"version":       s.d.Version,
 		"mode":          s.d.Mode,
 		"data_dir":      s.d.DataDir,
 		"network":       s.d.Network(),
+		"setup_done":    s.d.SetupDone(),
 		"approval_url":  s.d.App.URL(),
 		"approval_page": s.d.ApprovalPage,
+		"fix": map[string]string{
+			"dns_url": netx.AdminDNSURL, "policy_url": netx.AdminPolicyURL, "machines_url": netx.AdminMachinesURL,
+		},
 		"connector": map[string]any{
 			"url":       s.d.Connector.URL(),
 			"mode":      s.d.Connector.Mode(),
@@ -474,13 +470,12 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"connections":      s.d.OAuth.Grants(),
 		"connect_requests": s.d.OAuth.Pending(),
 		"passkeys":         passkeys,
-		"push_devices":     devices,
 		"totp":             map[string]any{"enrolled": s.d.TOTP.Enrolled(), "enrolled_at": s.d.TOTP.EnrolledAt()},
 		"touch_id":         map[string]any{"available": touch, "detail": detail},
 		"pending":          s.d.Gate.Pending(),
 		"sessions":         s.d.Gate.Sessions(),
-		"limits": map[string]string{
-			"idle": s.d.Sessions.Idle.String(), "max": s.d.Sessions.Max.String(),
+		"limits": map[string]int64{
+			"idle_seconds": int64(s.d.Sessions.Idle.Seconds()), "max_seconds": int64(s.d.Sessions.Max.Seconds()),
 		},
 	})
 }
@@ -492,29 +487,6 @@ func nonZero(t time.Time) any {
 		return nil
 	}
 	return t
-}
-
-// qrDataURL renders text as a QR code PNG data URL.
-func qrDataURL(text string) string {
-	code, err := qr.Encode(text, qr.M)
-	if err != nil {
-		return ""
-	}
-	const scale, quiet = 6, 4
-	n := (code.Size + 2*quiet) * scale
-	img := image.NewGray(image.Rect(0, 0, n, n))
-	for y := 0; y < n; y++ {
-		for x := 0; x < n; x++ {
-			c := color.Gray{0xff}
-			if code.Black(x/scale-quiet, y/scale-quiet) {
-				c = color.Gray{0}
-			}
-			img.SetGray(x, y, c)
-		}
-	}
-	var b bytes.Buffer
-	png.Encode(&b, img)
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b.Bytes())
 }
 
 func groupSecret(s string) string {

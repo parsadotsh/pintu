@@ -12,6 +12,7 @@
 package gate
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
@@ -221,6 +222,11 @@ type Gate struct {
 	// state change. Set it before the gate is used.
 	OnEvent func(Event)
 
+	// changed is closed (and replaced) whenever a request changes, so that
+	// Wait can block until a decision.
+	chMu    sync.Mutex
+	changed chan struct{}
+
 	mu         sync.Mutex
 	requests   map[string]*request
 	sessions   map[[32]byte]*session // by token hash
@@ -236,6 +242,7 @@ func New(cfg Config, now func() time.Time, p Persister, restored []SessionRecord
 	}
 	g := &Gate{
 		cfg: cfg, now: now, persist: p,
+		changed:    make(chan struct{}),
 		requests:   map[string]*request{},
 		sessions:   map[[32]byte]*session{},
 		byID:       map[string]*session{},
@@ -261,11 +268,44 @@ func New(cfg Config, now func() time.Time, p Persister, restored []SessionRecord
 func (g *Gate) Config() Config { return g.cfg }
 
 func (g *Gate) emit(evs []Event) {
+	for _, e := range evs {
+		if e.Request != nil {
+			g.chMu.Lock()
+			close(g.changed)
+			g.changed = make(chan struct{})
+			g.chMu.Unlock()
+			break
+		}
+	}
 	if g.OnEvent == nil {
 		return
 	}
 	for _, e := range evs {
 		g.OnEvent(e)
+	}
+}
+
+// Wait blocks until the request is no longer pending (approved, denied or
+// expired), ctx is done, or the request is unknown. It returns the latest
+// snapshot and whether the request exists.
+func (g *Gate) Wait(ctx context.Context, id string) (Request, bool) {
+	for {
+		g.chMu.Lock()
+		ch := g.changed
+		g.chMu.Unlock()
+		r, ok := g.Request(id) // also sweeps, so expiry is noticed
+		if !ok || r.State != StatePending {
+			return r, ok
+		}
+		t := time.NewTimer(max(time.Until(r.ExpiresAt), 0) + 50*time.Millisecond)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return r, true
+		case <-ch:
+		case <-t.C:
+		}
+		t.Stop()
 	}
 }
 

@@ -5,9 +5,11 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -38,6 +40,9 @@ type Config struct {
 	Mode string `json:"mode"`
 	// Hostname is the Tailscale machine name; the public address becomes
 	// https://<hostname>.<tailnet>.ts.net. Changing it invalidates passkeys.
+	// Machine names with HTTPS certificates are published in public
+	// Certificate Transparency logs, so the default is a bland random name
+	// (like "maple-4821") that doesn't say what the machine runs.
 	Hostname string `json:"hostname"`
 	// LocalAddr is the listen address in local mode.
 	LocalAddr string `json:"local_addr"`
@@ -106,7 +111,7 @@ type Files struct {
 func Default() Config {
 	return Config{
 		Mode:               ModeFunnel,
-		Hostname:           "session-gate",
+		Hostname:           RandomHostname(),
 		LocalAddr:          "localhost:8787",
 		IdleTimeout:        Duration(60 * time.Minute),
 		MaxSessionLifetime: Duration(12 * time.Hour),
@@ -127,6 +132,29 @@ func Default() Config {
 			RefreshMaxLifetime: Duration(90 * 24 * time.Hour),
 		},
 	}
+}
+
+// hostnameWords are bland, common words for machine names.
+var hostnameWords = []string{
+	"alder", "amber", "aspen", "basil", "birch", "brook", "cedar", "clover",
+	"coral", "cove", "dune", "elm", "ember", "fern", "fig", "glade",
+	"grove", "harbor", "hazel", "heath", "iris", "ivy", "juniper", "lake",
+	"laurel", "linden", "lotus", "maple", "marsh", "meadow", "mesa", "moss",
+	"oak", "olive", "orchid", "pebble", "pine", "plum", "poppy", "quartz",
+	"reed", "ridge", "river", "rowan", "sage", "slate", "spruce", "stone",
+	"tulip", "valley", "willow", "yew",
+}
+
+// RandomHostname returns a bland machine name like "maple-4821".
+func RandomHostname() string {
+	n := func(max int) int {
+		v, err := rand.Int(rand.Reader, big.NewInt(int64(max)))
+		if err != nil {
+			panic(err)
+		}
+		return int(v.Int64())
+	}
+	return fmt.Sprintf("%s-%04d", hostnameWords[n(len(hostnameWords))], 1000+n(9000))
 }
 
 // Load reads path, creating it with defaults if it does not exist.

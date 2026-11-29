@@ -17,7 +17,7 @@ import (
 type startSessionIn struct {
 	Reason    string `json:"reason,omitempty" jsonschema:"One short sentence shown to the user on the approval screen, saying what you want to do."`
 	TOTPCode  string `json:"totp_code,omitempty" jsonschema:"A 6-digit code the user gave you from their authenticator app. With a valid code the session starts immediately."`
-	RequestID string `json:"request_id,omitempty" jsonschema:"The request_id from an earlier start_session call. Pass it after the user says they approved, to receive the session token."`
+	RequestID string `json:"request_id,omitempty" jsonschema:"The request_id from an earlier start_session call. With it, start_session waits for the user's decision and returns the session token once they approve."`
 }
 
 type endSessionIn struct {
@@ -56,8 +56,9 @@ func (s *Server) addTools() {
 		Description: `Start a session on the user's computer. The user must approve it. Pass the session_token you get to every other tool.
 
 - If the user already gave you a 6-digit authenticator code (for example "connect to my laptop, 603501"), call start_session with totp_code right away. The session starts immediately.
-- Otherwise call start_session without arguments. You get a verification code and a request_id. Tell the user the code and ask them to approve the request on their phone or from the Session Gate menu-bar icon. Then STOP and wait for their reply. Do not call start_session again until they answer.
-- When the user says they approved it, call start_session with request_id to receive the session_token. If they give you a 6-digit code instead, pass request_id and totp_code.`,
+- Otherwise call start_session with a short reason. You get an approval link, a verification code and a request_id.
+- Show the user the link and the code in your reply text, BEFORE any other tool call, so they can tap the link and approve. Then call start_session with request_id: it waits up to 2 minutes and returns the session_token as soon as they approve.
+- If it is still waiting after that, ask the user to approve and to tell you when they have; then call start_session with request_id again. If they give you a 6-digit code instead, pass request_id and totp_code.`,
 		Annotations: &mcp.ToolAnnotations{Title: "Start a session", ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
 	}, s.startSession)
 
@@ -71,7 +72,7 @@ func (s *Server) addTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:  "run_command",
 		Title: "Run a command",
-		Description: fmt.Sprintf(`Run a shell command on the user's computer and return its exit code, stdout and stderr.
+		Description: fmt.Sprintf(`Run a shell command on the user's computer and return its exit code, stdout and stderr. Tell the user which command you ran.
 
 - Runs with the user's permissions in their login shell, with no stdin.
 - Default timeout is %d s, maximum %d s. On timeout the command and all its child processes are killed.
@@ -84,7 +85,7 @@ func (s *Server) addTools() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:  "read_file",
 		Title: "Read a file",
-		Description: fmt.Sprintf(`Read a file on the user's computer. Text is returned as UTF-8; binary content is returned base64-encoded.
+		Description: fmt.Sprintf(`Read a file on the user's computer. Tell the user which file you read. Text is returned as UTF-8; binary content is returned base64-encoded.
 Returns at most %d KB per call. If the result says it was truncated, call again with the given offset to read more.`, tc.MaxReadBytes/1000),
 		Annotations: &mcp.ToolAnnotations{Title: "Read a file", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, s.readFile)
@@ -92,7 +93,7 @@ Returns at most %d KB per call. If the result says it was truncated, call again 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:  "write_file",
 		Title: "Write a file",
-		Description: fmt.Sprintf(`Write a file on the user's computer (up to %d MB).
+		Description: fmt.Sprintf(`Write a file on the user's computer (up to %d MB). Tell the user which file you changed.
 In the default "overwrite" mode the file is replaced atomically and keeps its permissions. If the path is a symlink, its target is written.`, tc.MaxWriteBytes>>20),
 		Annotations: &mcp.ToolAnnotations{Title: "Write a file", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
 	}, s.writeFile)
@@ -114,7 +115,7 @@ func (s *Server) startSession(ctx context.Context, req *mcp.CallToolRequest, in 
 			return res, nil, nil
 		}
 	}
-	return s.claim(id, src), nil, nil
+	return s.claim(ctx, id, src), nil, nil
 }
 
 // checkCode verifies a TOTP code under the global lockout. It returns nil
@@ -122,15 +123,15 @@ func (s *Server) startSession(ctx context.Context, req *mcp.CallToolRequest, in 
 // the code was for, for the audit log.
 func (s *Server) checkCode(code, src, label string) *mcp.CallToolResult {
 	if s.opts.TOTP == nil || !s.opts.TOTP.Enrolled() {
-		return toolError("Authenticator codes are not set up on this Session Gate. Call start_session without totp_code to ask the user to approve on their phone instead.")
+		return toolError("Authenticator codes are not set up in Sesame. Call start_session without totp_code to ask the user to approve instead.")
 	}
 	if ok, retry := s.totpLockout.Check("totp"); !ok {
-		return toolError("Too many wrong codes. Code entry is locked for %s. Call start_session without totp_code to ask the user to approve on their phone instead.", roundUp(retry))
+		return toolError("Too many wrong codes. Code entry is locked for %s. Call start_session without totp_code to ask the user to approve another way.", roundUp(retry))
 	}
 	valid, err := s.opts.TOTP.Verify(code)
 	if err != nil {
 		s.opts.Logger.Error("totp verification", "err", err)
-		return toolError("Could not check the code (internal error). Call start_session without totp_code to ask the user to approve on their phone instead.")
+		return toolError("Could not check the code (internal error). Call start_session without totp_code to ask the user to approve another way.")
 	}
 	if valid {
 		s.totpLockout.Succeed("totp")
@@ -153,7 +154,7 @@ func (s *Server) checkCode(code, src, label string) *mcp.CallToolResult {
 func (s *Server) startWithCode(reason, code, src string) *mcp.CallToolResult {
 	if res := s.checkCode(code, src, "start_session"); res != nil {
 		if res.IsError && strings.HasPrefix(textOf(res), "Wrong") {
-			return toolError("Wrong, expired or already-used code. Codes are valid for about 30 to 60 seconds and work only once. Do not retry automatically: ask the user for the code currently shown in their authenticator app, or call start_session without totp_code to ask them to approve on their phone.")
+			return toolError("Wrong, expired or already-used code. Codes are valid for about 30 to 60 seconds and work only once. Do not retry automatically: ask the user for the code currently shown in their authenticator app, or call start_session without totp_code to ask them to approve another way.")
 		}
 		return res
 	}
@@ -179,9 +180,10 @@ func textOf(r *mcp.CallToolResult) string {
 }
 
 func (s *Server) newRequest(reason, src string) *mcp.CallToolResult {
-	ways := s.approvalWays()
+	ap := s.approvers()
+	ways := s.approvalWays(ap)
 	if len(ways) == 0 {
-		return toolError("Session Gate on the user's computer isn't set up to approve sessions yet. Ask the user to open Session Gate's setup page on their computer (menu-bar icon → Open setup page…) and connect their phone. Do not retry automatically.")
+		return toolError("Sesame on the user's computer has no way to approve sessions yet. Ask the user to finish setting up Sesame (menu-bar icon → Open Sesame…). Do not retry automatically.")
 	}
 	if !s.startLimit.Allow("") {
 		return toolError("Too many session requests recently. Ask the user to approve or deny the ones already waiting, or try again later. Do not retry automatically.")
@@ -194,33 +196,41 @@ func (s *Server) newRequest(reason, src string) *mcp.CallToolResult {
 		Event: audit.EventSessionRequested, Outcome: audit.OutcomeOK, RequestID: r.ID, Source: src,
 		Summary: fmt.Sprintf("Session requested (%s): %s", r.Code, orDash(r.Reason)),
 	})
-	return text(`Approval requested.
+	link := ""
+	if ap.Passkeys > 0 && s.opts.RequestURL != nil {
+		link = s.opts.RequestURL(r.ID)
+	}
+	var b strings.Builder
+	b.WriteString("Approval needed.\n\n")
+	if link != "" {
+		fmt.Fprintf(&b, "Approval link: %s\n", link)
+	}
+	fmt.Fprintf(&b, "Verification code: %s\nrequest_id: %s\n\n", r.Code, r.ID)
+	if link != "" {
+		fmt.Fprintf(&b, "In your reply, give the user the approval link and the code %s, and say they can approve %s. ", r.Code, joinOr(ways))
+	} else {
+		fmt.Fprintf(&b, "In your reply, tell the user the code %s and ask them to approve %s. ", r.Code, joinOr(ways))
+	}
+	fmt.Fprintf(&b, "Then call start_session with request_id%s: it waits up to %s for their decision.\nThe request expires in %s.",
+		totpHint(s), humanDuration(s.opts.ApprovalWait), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
+	return text("%s", b.String())
+}
 
-Verification code: %s
-request_id: %s
-
-Ask the user to approve Session Gate request %s %s.
-
-Do not call start_session again yet. Wait until the user tells you they approved it (or gives you a code). Then call start_session with request_id%s.
-The request expires in %s.`,
-		r.Code, r.ID, r.Code, joinOr(ways), totpHint(s), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
+func (s *Server) approvers() Approvers {
+	if s.opts.Approvers != nil {
+		return s.opts.Approvers()
+	}
+	return Approvers{Passkeys: 1}
 }
 
 // approvalWays lists, for Claude to relay, how the user can approve.
-func (s *Server) approvalWays() []string {
-	ap := Approvers{Phones: 1, PushDevices: 1}
-	if s.opts.Approvers != nil {
-		ap = s.opts.Approvers()
-	}
+func (s *Server) approvalWays(ap Approvers) []string {
 	var ways []string
-	switch {
-	case ap.PushDevices > 0:
-		ways = append(ways, "on their phone (they'll get a notification)")
-	case ap.Phones > 0:
-		ways = append(ways, "in the Session Gate app on their phone")
+	if ap.Passkeys > 0 {
+		ways = append(ways, "by opening the link (on their phone or computer) and confirming with their passkey")
 	}
 	if ap.TouchID {
-		ways = append(ways, "with Touch ID on their computer (Session Gate menu-bar icon)")
+		ways = append(ways, "with Touch ID from the Sesame icon in their computer's menu bar")
 	}
 	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
 		ways = append(ways, "by telling you the 6-digit code from their authenticator app")
@@ -242,7 +252,7 @@ func joinOr(items []string) string {
 
 func totpHint(s *Server) string {
 	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
-		return " (plus totp_code, if they gave you one)"
+		return " (plus totp_code, if they give you one)"
 	}
 	return ""
 }
@@ -277,7 +287,12 @@ func (s *Server) approveWithCode(id, code, src string) *mcp.CallToolResult {
 	return nil
 }
 
-func (s *Server) claim(id, src string) *mcp.CallToolResult {
+func (s *Server) claim(ctx context.Context, id, src string) *mcp.CallToolResult {
+	if r, ok := s.opts.Gate.Request(id); ok && r.State == gate.StatePending && s.opts.ApprovalWait > 0 {
+		wctx, cancel := context.WithTimeout(ctx, s.opts.ApprovalWait)
+		s.opts.Gate.Wait(wctx, id)
+		cancel()
+	}
 	res, err := s.opts.Gate.Claim(id)
 	switch {
 	case err != nil:
@@ -285,7 +300,7 @@ func (s *Server) claim(id, src string) *mcp.CallToolResult {
 	case res.Token == "":
 		return text(`Request %s is still waiting for the user's approval.
 
-Do not retry automatically. Wait for the user to tell you they approved it (or to give you a 6-digit code). Then call start_session with request_id again.`, res.Request.Code)
+Do not retry automatically. Ask the user to approve it (the link and code are in your earlier message) and to tell you when they have, or to give you a 6-digit code. Then call start_session with request_id again.`, res.Request.Code)
 	}
 	return s.sessionStarted(res, src)
 }

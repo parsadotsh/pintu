@@ -1,12 +1,12 @@
-// Package webapp serves the approval page: a small installable web app
-// (PWA) the owner uses on their phone to approve sessions with a passkey,
-// receive push notifications, revoke sessions and read the audit log.
+// Package webapp serves the approval page: a small web app the owner uses
+// (usually on their phone) to approve sessions with a passkey, revoke
+// sessions and read the activity log.
 //
 // The page is deliberately thin. Every decision is made here, in Go.
 package webapp
 
 import (
-	"context"
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
@@ -16,8 +16,10 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,7 +32,6 @@ import (
 	"github.com/parsadotsh/session-gate/internal/clientip"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/icon"
-	"github.com/parsadotsh/session-gate/internal/push"
 	"github.com/parsadotsh/session-gate/internal/ratelimit"
 	"github.com/parsadotsh/session-gate/internal/store"
 )
@@ -38,22 +39,34 @@ import (
 //go:embed static
 var staticFS embed.FS
 
-// PathPrefix is where the app lives: PathPrefix + <secret> + "/".
-const PathPrefix = "/app/"
+// URL layout.
+const (
+	// PathPrefix is where the app lives: PathPrefix + <secret> + "/".
+	PathPrefix = "/app/"
+	// RequestPrefix + <request id> is the page for one approval request:
+	// the link Claude shows in the chat. It never reveals the app's path.
+	RequestPrefix = "/r/"
+	// AssetPrefix serves the shared styles, fonts, icons and scripts. They
+	// are public: they hold nothing secret.
+	AssetPrefix = "/assets/"
+)
 
 // Options configures the app.
 type Options struct {
 	Gate   *gate.Gate
 	Audit  *audit.Log
 	DB     *store.DB
-	Push   *push.Sender
 	Logger *slog.Logger
 	// PathSecret is the random path segment after /app/.
 	PathSecret string
 	// TailnetOnly refuses requests that arrive over Tailscale Funnel, so the
 	// page is reachable only from devices on the owner's tailnet.
 	TailnetOnly bool
-	Now         func() time.Time
+	// TouchID reports whether requests can be approved on the computer.
+	TouchID func() bool
+	// ComputerName is shown on the request page ("Let Claude use …?").
+	ComputerName string
+	Now          func() time.Time
 }
 
 // App is the approval page. It implements http.Handler for paths under
@@ -68,15 +81,14 @@ type App struct {
 	ui     map[[32]byte]*uiToken
 	enroll map[[32]byte]time.Time // enrolment token hash → expiry
 
-	ipLimit      *ratelimit.Limiter
-	authLockout  *ratelimit.Lockout
-	crossOrigin  *http.CrossOriginProtection
-	static       http.Handler
-	appIcon180   []byte
-	appIcon192   []byte
-	appIcon512   []byte
-	onEnrolled   func()
-	onSubscribed func()
+	ipLimit     *ratelimit.Limiter
+	authLockout *ratelimit.Lockout
+	crossOrigin *http.CrossOriginProtection
+	static      fs.FS
+	appIcon180  []byte
+	appIcon192  []byte
+	appIcon512  []byte
+	onEnrolled  func()
 }
 
 type uiToken struct{ idle, hard time.Time }
@@ -93,6 +105,9 @@ func New(opts Options) *App {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.TouchID == nil {
+		opts.TouchID = func() bool { return false }
+	}
 	sub, _ := fs.Sub(staticFS, "static")
 	a := &App{
 		opts:    opts,
@@ -104,7 +119,7 @@ func New(opts Options) *App {
 			MaxFailures: 10, Window: 10 * time.Minute, BaseLock: 5 * time.Minute, MaxLock: 2 * time.Hour,
 		}, opts.Now),
 		crossOrigin: http.NewCrossOriginProtection(),
-		static:      http.FileServerFS(sub),
+		static:      sub,
 		appIcon180:  icon.AppPNG(180),
 		appIcon192:  icon.AppPNG(192),
 		appIcon512:  icon.AppPNG(512),
@@ -112,11 +127,8 @@ func New(opts Options) *App {
 	return a
 }
 
-// OnChange registers callbacks for the setup page (passkey enrolled, push
-// subscription added).
-func (a *App) OnChange(enrolled, subscribed func()) {
-	a.onEnrolled, a.onSubscribed = enrolled, subscribed
-}
+// OnEnrolled registers a callback for when a passkey is added.
+func (a *App) OnEnrolled(f func()) { a.onEnrolled = f }
 
 // SetOrigin sets the public origin (scheme://host[:port]) the page is served
 // from. Passkeys are bound to its host name.
@@ -137,6 +149,17 @@ func (a *App) SetOrigin(origin string) error {
 	a.origin, a.wa = origin, wa
 	a.mu.Unlock()
 	return nil
+}
+
+// RequestURL returns the link to the page for one approval request ("" until
+// SetOrigin).
+func (a *App) RequestURL(id string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.origin == "" {
+		return ""
+	}
+	return a.origin + RequestPrefix + id
 }
 
 // URL returns the approval page URL ("" until SetOrigin).
@@ -245,8 +268,17 @@ func (a *App) LockAll() {
 // ---- HTTP ----
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, AssetPrefix) {
+		// Also used by the consent page, which is public in every mode.
+		a.serveAsset(w, r, strings.TrimPrefix(r.URL.Path, AssetPrefix))
+		return
+	}
 	if a.opts.TailnetOnly && clientip.RouteOf(r) == clientip.RouteFunnel {
 		http.NotFound(w, r) // reveal nothing to the internet
+		return
+	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, RequestPrefix); ok {
+		a.serveRequest(w, r, rest)
 		return
 	}
 	rest, ok := strings.CutPrefix(r.URL.Path, PathPrefix)
@@ -280,7 +312,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func setSecurityHeaders(h http.Header) {
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "+
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "+
 		"connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	// The secret path must never leak to other sites via Referer.
 	h.Set("Referrer-Policy", "no-referrer")
@@ -298,28 +330,72 @@ func (a *App) serveStatic(w http.ResponseWriter, r *http.Request, sub string) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	switch sub {
-	case "icon-180.png":
-		writePNG(w, a.appIcon180)
-		return
-	case "icon-192.png":
-		writePNG(w, a.appIcon192)
-		return
-	case "icon-512.png":
-		writePNG(w, a.appIcon512)
-		return
+	case "", "index.html":
+		sub = "index.html"
 	case "manifest.webmanifest":
 		w.Header().Set("Content-Type", "application/manifest+json")
-	case "", "index.html", "app.js", "app.css", "sw.js", "webauthn.js":
+	case "app.js":
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	r2 := r.Clone(r.Context())
-	r2.URL.Path = "/" + sub
-	if sub == "index.html" {
-		r2.URL.Path = "/" // FileServer redirects /index.html to /
+	serveFile(w, r, a.static, "app/"+sub)
+}
+
+// serveFile serves one embedded file without http.FileServer's redirects.
+func serveFile(w http.ResponseWriter, r *http.Request, static fs.FS, name string) {
+	b, err := fs.ReadFile(static, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
 	}
-	a.static.ServeHTTP(w, r2)
+	if w.Header().Get("Content-Type") == "" {
+		ct := mime.TypeByExtension(path.Ext(name))
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		w.Header().Set("Content-Type", ct)
+	}
+	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(b))
+}
+
+// serveAsset serves the shared, public files: styles, fonts, icons and
+// scripts.
+func (a *App) serveAsset(w http.ResponseWriter, r *http.Request, name string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	h := w.Header()
+	setSecurityHeaders(h)
+	switch {
+	case name == "icon-180.png":
+		h.Set("Cache-Control", "no-cache")
+		writePNG(w, a.appIcon180)
+		return
+	case name == "icon-192.png":
+		h.Set("Cache-Control", "no-cache")
+		writePNG(w, a.appIcon192)
+		return
+	case name == "icon-512.png":
+		h.Set("Cache-Control", "no-cache")
+		writePNG(w, a.appIcon512)
+		return
+	case strings.HasPrefix(name, "fonts/") && strings.HasSuffix(name, ".woff2"):
+		h.Set("Cache-Control", "public, max-age=604800")
+		h.Set("Content-Type", "font/woff2")
+	case name == "app.css", name == "ui.js", name == "webauthn.js", name == "request.js":
+		h.Set("Cache-Control", "no-cache")
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if strings.Contains(name, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	serveFile(w, r, a.static, "assets/"+name)
 }
 
 func writePNG(w http.ResponseWriter, b []byte) {
@@ -408,16 +484,6 @@ func (a *App) api(w http.ResponseWriter, r *http.Request, route string) {
 		a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: src,
 			Summary: "Session revoked from the approval page"})
 		writeJSON(w, map[string]bool{"ok": true})
-	case route == "push/subscribe" && method == http.MethodPost:
-		a.apiSubscribe(w, r, src)
-	case route == "push/test" && method == http.MethodPost:
-		res, err := a.opts.Push.Send(r.Context(), push.Message{Type: "test", Title: "Session Gate",
-			Body: "Notifications work. You'll be asked here when Claude requests a session."}, time.Minute)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		writeJSON(w, res)
 	case route == "lock" && method == http.MethodPost:
 		a.dropUIToken(r)
 		writeJSON(w, map[string]bool{"ok": true})
@@ -432,10 +498,7 @@ func (a *App) apiStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Could not read the database.")
 		return
 	}
-	writeJSON(w, map[string]any{
-		"enrolled":         len(keys) > 0,
-		"vapid_public_key": a.opts.Push.PublicKey(),
-	})
+	writeJSON(w, map[string]any{"enrolled": len(keys) > 0})
 }
 
 func (a *App) apiEnrollBegin(w http.ResponseWriter, r *http.Request, src string) {
@@ -672,19 +735,9 @@ func (a *App) apiDeny(w http.ResponseWriter, r *http.Request, id, src string) {
 }
 
 func (a *App) apiOverview(w http.ResponseWriter, r *http.Request) {
-	subs, err := a.opts.Push.List()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "Could not read the database.")
-		return
-	}
-	devices := make([]map[string]any, 0, len(subs))
-	for _, s := range subs {
-		devices = append(devices, map[string]any{"device": s.Device, "created_at": s.CreatedAt})
-	}
 	writeJSON(w, map[string]any{
-		"pending":      a.opts.Gate.Pending(),
-		"sessions":     a.opts.Gate.Sessions(),
-		"push_devices": devices,
+		"pending":  a.opts.Gate.Pending(),
+		"sessions": a.opts.Gate.Sessions(),
 	})
 }
 
@@ -698,38 +751,6 @@ func (a *App) apiAudit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"items": items})
 }
 
-func (a *App) apiSubscribe(w http.ResponseWriter, r *http.Request, src string) {
-	var sub push.Subscription
-	if err := readJSON(r, &sub); err != nil {
-		writeError(w, http.StatusBadRequest, "Bad subscription.")
-		return
-	}
-	sub.Device = deviceName(r.UserAgent())
-	sub.CreatedAt = time.Time{}
-	if err := a.opts.Push.Add(sub); err != nil {
-		writeError(w, http.StatusBadRequest, capitalize(err.Error())+".")
-		return
-	}
-	a.opts.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: src,
-		Summary: "Notifications enabled (" + sub.Device + ")"})
-	if a.onSubscribed != nil {
-		a.onSubscribed()
-	}
-	writeJSON(w, map[string]bool{"ok": true})
-}
-
-// NotifyRequest sends a push notification for a new approval request.
-func (a *App) NotifyRequest(ctx context.Context, req gate.Request) (push.Result, error) {
-	body := "Claude is asking for a session on your computer."
-	if req.Reason != "" {
-		body = req.Reason
-	}
-	return a.opts.Push.Send(ctx, push.Message{
-		Type: "request", ID: req.ID, Code: req.Code, Reason: req.Reason,
-		Title: "Approve session " + req.Code + "?", Body: body,
-	}, time.Until(req.ExpiresAt))
-}
-
 func capitalize(s string) string {
 	if s == "" {
 		return s
@@ -737,8 +758,9 @@ func capitalize(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-// Static returns the page's static files (shared with the local setup page).
-func Static() fs.FS {
-	sub, _ := fs.Sub(staticFS, "static")
+// Assets returns the shared static files (styles, fonts, scripts) for the
+// local setup page, which serves them itself.
+func Assets() fs.FS {
+	sub, _ := fs.Sub(staticFS, "static/assets")
 	return sub
 }

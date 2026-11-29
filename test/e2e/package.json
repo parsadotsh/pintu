@@ -1,0 +1,12 @@
+{
+  "name": "sesame-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Real-browser tests and screenshots for Sesame, against the harness build (fake Tailscale and Touch ID, virtual passkeys).",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.57.0"
+  }
+}

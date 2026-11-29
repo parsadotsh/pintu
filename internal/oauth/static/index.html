@@ -2,43 +2,62 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<title>Connect Claude · Session Gate</title>
-<link rel="icon" type="image/png" href="/oauth/icon.png">
-<link rel="stylesheet" href="/oauth/app.css">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)">
+<title>Connect Claude · Sesame</title>
+<link rel="icon" type="image/png" href="/assets/icon-192.png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="stylesheet" href="/assets/app.css">
 <script type="module" src="/oauth/consent.js"></script>
 </head>
-<body>
-<header class="bar">
-  <div class="brand"><img src="/oauth/icon.png" alt="" width="28" height="28"><span>Session Gate</span></div>
+<body class="narrow">
+<header class="top">
+  <span class="wordmark"><svg class="mark" viewBox="0 0 26 26" aria-hidden="true"><rect class="bg" width="26" height="26" rx="7"/><circle class="fg" cx="13" cy="10.66" r="3.98"/><path class="fg" d="M11.48 11.83h3.04l1.41 7.72h-5.86z"/></svg>Sesame</span>
 </header>
 <main>
-  <section id="view-loading" class="view"><p class="muted center">Loading…</p></section>
-
-  <section id="view-consent" class="view" hidden>
-    <p class="eyebrow">Connection request</p>
-    <h1 class="center">Connect Claude to this computer?</h1>
-    <div class="code" id="code">–––-–––</div>
-    <p class="hint">The same code is shown in Session Gate on your computer.</p>
-    <dl class="facts">
-      <dt>App</dt><dd id="client">—</dd>
-      <dt>Returns to</dt><dd id="redirect-host">—</dd>
-      <dt>Computer</dt><dd id="host">—</dd>
-    </dl>
-    <p class="muted">Claude will be able to <em>ask</em> for sessions on this computer. Every session still needs your approval, and you can disconnect Claude at any time on Session Gate's setup page.</p>
-    <div class="actions stack" id="actions">
-      <button id="allow" class="primary">Allow with passkey</button>
-      <button id="deny" class="danger-ghost">Deny</button>
-    </div>
-    <p class="muted small" id="touch-hint" hidden>Or, on the computer running Session Gate, approve connection request <strong id="touch-code"></strong> from the menu-bar icon or the setup page (Touch&nbsp;ID). This page continues by itself.</p>
-    <p class="muted" id="no-method" hidden>No approval method is set up yet. On the computer running Session Gate, open the setup page and connect your phone first.</p>
-    <p class="msg" id="msg" role="status"></p>
+  <section class="panel" id="view-loading" aria-busy="true">
+    <p class="muted center"><span class="spin"></span></p>
   </section>
 
-  <section id="view-done" class="view" hidden>
-    <h1 id="done-title">Done</h1>
-    <p id="done-text" class="muted"></p>
+  <section class="panel" id="view-consent" hidden>
+    <p class="eyebrow">One-time connection</p>
+    <h1 class="mt-8">Connect Claude to <span id="computer">this computer</span>?</h1>
+    <p class="muted mt-12">Claude will be able to ask for sessions on this computer. Every session still needs your approval, and you can disconnect Claude at any time.</p>
+    <div class="code-tray mt-20">
+      <div class="label">Verification code</div>
+      <div class="code" id="code"></div>
+    </div>
+    <p class="faint small center mt-8" id="code-hint">Make sure Sesame on your computer shows the same code.</p>
+    <div class="actions stack mt-20" id="actions">
+      <button class="btn primary large" id="allow" type="button">Allow with passkey</button>
+      <button class="btn quiet" id="deny" type="button">Deny</button>
+    </div>
+    <p class="note center" id="msg" role="status"></p>
+    <p class="center mt-12" id="other-link" hidden><button class="link small" id="show-other" type="button">No passkey on this device?</button></p>
+
+    <div class="ways" id="ways" hidden>
+      <div class="way" id="o-touch">
+        <span class="way-icon" id="o-touch-icon"></span>
+        <div><p><strong>On your Mac</strong></p>
+          <p class="muted small">Approve with Touch&nbsp;ID on the Sesame page, or from the Sesame icon in the menu bar.</p></div>
+      </div>
+      <div class="way" id="o-phone">
+        <img id="o-qr" alt="QR code for this connection request" width="120" height="120">
+        <div><p><strong>On your phone</strong></p>
+          <p class="muted small">Scan with the camera, then approve with Face&nbsp;ID or Touch&nbsp;ID.</p></div>
+      </div>
+      <div class="waiting center-row"><span class="spin"></span>This page continues by itself.</div>
+    </div>
+    <p class="muted small mt-16" id="no-method" hidden>No way to approve is set up yet. Open Sesame on your computer and finish setting it up first.</p>
+  </section>
+
+  <section class="panel center" id="view-done" hidden>
+    <div class="seal" id="done-seal"></div>
+    <h1 id="done-title" class="mt-16"></h1>
+    <p id="done-text" class="muted mt-8"></p>
   </section>
 </main>
 </body>

@@ -41,8 +41,15 @@ if [[ "$GOOS" == windows ]]; then
   # cmd/session-gate/console_windows.go).
   ldflags_extra="-H=windowsgui"
 fi
-out="dist/session-gate-${GOOS}-${GOARCH}${ext}"
+out="dist/sesame-${GOOS}-${GOARCH}${ext}"
 mkdir -p dist
+
+# Tailscale reads its version from the binary's VCS build info, which this
+# reproducible build leaves out (-buildvcs=false); without a stamp the
+# machine shows up in the admin console as "x.y.z-ERR-BuildInfo".
+TS_VERSION="$(go list -m -f '{{.Version}}' tailscale.com)"
+TS_VERSION="${TS_VERSION#v}"
+ldflags_extra="${ldflags_extra} -X tailscale.com/version.longStamp=${TS_VERSION} -X tailscale.com/version.shortStamp=${TS_VERSION}"
 
 go build -ldflags "-s -w -buildid= -X main.version=${VERSION} ${ldflags_extra}" -o "$out" ./cmd/session-gate
 

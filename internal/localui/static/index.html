@@ -4,141 +4,72 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Session Gate setup</title>
-<link rel="icon" type="image/png" href="icon.png">
-<link rel="stylesheet" href="app.css">
-<link rel="stylesheet" href="setup.css">
-<script type="module" src="setup.js"></script>
+<title>Sesame</title>
+<link rel="icon" type="image/png" href="/assets/icon-192.png">
+<link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/setup.css">
+<script type="module" src="/setup.js"></script>
 </head>
 <body>
-<header class="bar">
-  <div class="brand"><img src="icon.png" alt="" width="28" height="28"><span>Session Gate</span></div>
-  <span class="pill" id="overall">…</span>
+<header class="top">
+  <span class="wordmark"><svg class="mark" viewBox="0 0 26 26" aria-hidden="true"><rect class="bg" width="26" height="26" rx="7"/><circle class="fg" cx="13" cy="10.66" r="3.98"/><path class="fg" d="M11.48 11.83h3.04l1.41 7.72h-5.86z"/></svg>Sesame</span>
+  <nav class="tabs" id="tabs" hidden>
+    <button type="button" class="tab" data-view="dashboard" id="tab-dashboard">Dashboard<span class="count" id="tab-count" hidden></span></button>
+    <button type="button" class="tab" data-view="settings" id="tab-settings">Settings</button>
+  </nav>
+  <span class="status" id="status"><span class="dot" id="status-dot"></span><span id="status-text">Starting…</span></span>
 </header>
 
-<main class="wide-main">
-  <p class="lead">Let Claude use this computer, but only in sessions you approve. Set it up once, top to bottom.</p>
+<div class="page">
+  <div class="callout err" id="offline" hidden></div>
 
-  <section class="step" id="step-network">
-    <div class="step-head"><span class="num">1</span><h3>Go online</h3><span class="check" hidden>✓</span></div>
-    <div class="step-body">
-      <p id="net-message" class="muted">Checking…</p>
-      <div class="actions">
-        <a id="net-login" class="button secondary" target="_blank" rel="noopener noreferrer" hidden>Sign in to Tailscale</a>
-        <a id="net-fix" class="button ghost" target="_blank" rel="noopener noreferrer" hidden>How to fix this</a>
-      </div>
+  <!-- ===== first run ===== -->
+  <section id="view-setup" hidden>
+    <div class="intro">
+      <h1>Set up Sesame</h1>
+      <p class="muted lead">Let Claude use this computer, but only in sessions you approve.</p>
+    </div>
+    <ol class="setup" id="setup-steps">
+      <li class="step" id="step-online"><div class="step-head"><span class="marker">1</span><div class="step-title"><h2>Go online</h2><p class="summary" id="online-summary"></p></div></div><div class="step-body" id="online-body"></div></li>
+      <li class="step" id="step-claude"><div class="step-head"><span class="marker">2</span><div class="step-title"><h2>Connect Claude</h2><p class="summary" id="claude-summary"></p></div></div><div class="step-body" id="claude-body"></div></li>
+      <li class="step" id="step-passkey"><div class="step-head"><span class="marker">3</span><div class="step-title"><h2 id="passkey-title">Add a passkey</h2><p class="summary" id="passkey-summary"></p></div></div><div class="step-body" id="passkey-body"></div></li>
+    </ol>
+    <section class="panel ready" id="setup-done" hidden></section>
+  </section>
+
+  <!-- ===== dashboard ===== -->
+  <section id="view-dashboard" hidden>
+    <div id="try"></div>
+    <div id="dash-pending"></div>
+    <div class="section-title"><h2>Active sessions</h2><button class="btn quiet small danger" id="revoke-all" type="button" hidden>End all</button></div>
+    <div class="panel"><div class="list" id="session-list"></div></div>
+    <div class="section-title"><h2>Activity</h2></div>
+    <div class="panel"><div class="list log" id="audit-list"></div>
+      <div class="actions" id="audit-more-wrap" hidden><button class="btn small" id="audit-more" type="button">Show older</button></div>
     </div>
   </section>
 
-  <section class="step" id="step-phone">
-    <div class="step-head"><span class="num">2</span><h3>Connect your phone</h3><span class="check" hidden>✓</span></div>
-    <div class="step-body">
-      <p class="muted">Your phone gets a notification when Claude asks for a session, and you approve with Face&nbsp;ID or Touch&nbsp;ID (a passkey).</p>
-      <p class="muted small" id="tailnet-note" hidden>The approval page is set to <strong>tailnet only</strong>: your phone needs the Tailscale app, signed in to this tailnet and connected, to set up and to approve.</p>
-      <div id="passkeys" class="list compact"></div>
-      <div id="phone-qr" class="qr-panel" hidden>
-        <img id="phone-qr-img" alt="QR code to connect your phone" width="240" height="240">
-        <div>
-          <ol class="howto">
-            <li>Scan this with your phone's camera and open the link.</li>
-            <li>Tap <strong>Create passkey</strong>.</li>
-            <li>On iPhone: <strong>Share → Add to Home Screen</strong>, then open Session Gate from your Home Screen, unlock it and turn on notifications.</li>
-          </ol>
-          <p class="muted small">This code works once and expires <span id="phone-qr-exp"></span>. <button class="linkish" id="phone-copy">Copy link</button></p>
-        </div>
-      </div>
-      <div class="actions">
-        <button id="phone-add" class="secondary">Connect a phone</button>
-      </div>
-      <h4>Notifications</h4>
-      <div id="push-devices" class="list compact"></div>
-      <div class="actions"><button id="push-test" class="ghost" hidden>Send a test notification</button></div>
-      <p class="msg" id="phone-msg" role="status"></p>
-    </div>
+  <!-- ===== settings ===== -->
+  <section id="view-settings" hidden>
+    <div class="section-title"><h2>Claude</h2></div>
+    <div class="panel" id="set-claude"></div>
+    <div class="section-title"><h2>Ways to approve</h2></div>
+    <div class="panel" id="set-methods"></div>
+    <div class="section-title"><h2>Network</h2></div>
+    <div class="panel" id="set-network"></div>
+    <div class="section-title"><h2>Erase Sesame</h2></div>
+    <div class="panel" id="set-erase"></div>
   </section>
 
-  <section class="step" id="step-claude">
-    <div class="step-head"><span class="num">3</span><h3>Add Session Gate to Claude</h3><span class="check" hidden>✓</span></div>
-    <div class="step-body">
-      <p id="claude-wait" class="muted" hidden>The connector URL appears once Session Gate is online (step 1).</p>
-      <div id="claude-ready">
-        <fieldset class="modes">
-          <legend>How Claude signs in</legend>
-          <label><input type="radio" name="mode" value="oauth"> <span><strong>Sign in with your passkey</strong> <span class="badge ok">Recommended</span></span>
-            <span class="muted small">Claude opens a Session Gate page once; you approve with a passkey or Touch ID.</span></label>
-          <label><input type="radio" name="mode" value="key"> <span><strong>Static key header</strong></span>
-            <span class="muted small">For quick testing, if your Claude account has the <em>Request headers</em> section.</span></label>
-          <label><input type="radio" name="mode" value="url"> <span><strong>URL only</strong></span>
-            <span class="muted small">No sign-in: the secret URL is the only credential. Keep it private.</span></label>
-        </fieldset>
-        <ol class="howto">
-          <li>In Claude, open <strong>Settings → Connectors → Add custom connector</strong>.</li>
-          <li>Name it <strong>Session Gate</strong> and paste this URL:
-            <div class="copy-row"><code id="mcp-url"></code><button class="ghost small" data-copy="mcp-url">Copy</button></div>
-          </li>
-          <li class="mode-oauth">Leave the OAuth client on <strong>Use Claude's published identity</strong> and add the connector. Claude opens a Session Gate page: check that its code matches the one shown in the menu bar or below, then allow it with your passkey or Touch&nbsp;ID.</li>
-          <li class="mode-key">Under <strong>Request headers</strong>, add the header <code>Authorization</code> with this value:
-            <div class="copy-row"><code id="key-value">Bearer ••••••••••••••••</code><button class="ghost small" id="key-reveal">Show</button><button class="ghost small" data-copy="key-value" id="key-copy" hidden>Copy</button></div>
-          </li>
-          <li class="mode-url">Add the connector. Nothing else to enter.</li>
-        </ol>
-        <p class="muted small">Whichever you choose, every session still needs your approval.</p>
-        <div id="connections-block" class="mode-oauth">
-          <h4>Connected apps</h4>
-          <div id="connections" class="list compact"></div>
-        </div>
-        <details class="danger-zone">
-          <summary>Replace URL and key</summary>
-          <p class="muted small">Use this if the URL or key may have leaked. Every active session ends, connected apps are signed out, and you'll need to add the connector to Claude again.</p>
-          <button id="rotate" class="danger-ghost small">Replace URL and key…</button>
-        </details>
-      </div>
-      <p class="msg" id="claude-msg" role="status"></p>
-    </div>
+  <section class="panel center" id="view-erased" hidden>
+    <div class="seal no" id="erased-seal"></div>
+    <h1 class="mt-16">Sesame was erased</h1>
+    <p class="muted mt-8">It's restarting now, and a new setup page will open in a moment. You can close this tab.</p>
+    <p class="muted small mt-16">To finish cleaning up in Tailscale, remove the old machine and, if nothing else uses Funnel, the <code>funnel</code> lines in your policy.</p>
+    <div class="actions" id="erased-links"></div>
   </section>
 
-  <section class="step" id="step-more">
-    <div class="step-head"><span class="num">4</span><h3>More ways to approve <span class="muted">(optional)</span></h3></div>
-    <div class="step-body">
-      <p class="muted">All methods work side by side. Whichever you use first approves the request; the others then see that it's done.</p>
-      <div class="method">
-        <div class="method-head"><strong>Authenticator app</strong><span id="totp-status" class="badge">Off</span></div>
-        <p class="muted small">Give Claude the 6-digit code from your authenticator app. If you say it when you start (“connect to my laptop, 603501”), the session opens right away without a notification. Handy in voice chats.</p>
-        <div id="totp-setup" class="qr-panel" hidden>
-          <img id="totp-qr" alt="QR code for your authenticator app" width="220" height="220">
-          <div>
-            <p>Scan with your authenticator app (1Password, Google Authenticator, Authy, …), or enter this key:</p>
-            <p><code id="totp-secret" class="secret"></code></p>
-            <form id="totp-form" class="inline-form">
-              <input id="totp-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" aria-label="Current code">
-              <button class="secondary small" type="submit">Confirm</button>
-            </form>
-          </div>
-        </div>
-        <div class="actions">
-          <button id="totp-begin" class="ghost small">Set up</button>
-          <button id="totp-remove" class="danger-ghost small" hidden>Remove</button>
-        </div>
-      </div>
-      <div class="method">
-        <div class="method-head"><strong>Touch ID on this computer</strong><span id="touch-status" class="badge">…</span></div>
-        <p class="muted small" id="touch-detail">Approve from the Session Gate menu-bar icon, or below.</p>
-      </div>
-      <p class="msg" id="more-msg" role="status"></p>
-    </div>
-  </section>
-
-  <h2>Requests and sessions</h2>
-  <div id="pending-list" class="list"></div>
-  <div id="session-list" class="list"></div>
-  <button id="revoke-all" class="danger-ghost wide" hidden>Revoke all sessions</button>
-  <p class="msg" id="sessions-msg" role="status"></p>
-
-  <h2>Activity</h2>
-  <div id="audit-list" class="list audit"></div>
-  <button id="audit-more" class="ghost wide" hidden>Show older</button>
-
-  <footer class="muted small" id="footer"></footer>
-</main>
+  <footer class="foot faint small" id="footer"></footer>
+</div>
 </body>
 </html>

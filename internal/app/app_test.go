@@ -29,7 +29,7 @@ import (
 // keychain, Touch ID stubbed) and walks through onboarding and a session.
 func TestEndToEnd(t *testing.T) {
 	var ownerReasons []string
-	touchIDAvailable = func() bool { return true }
+	touchIDStatus = func() (bool, string) { return true, "" }
 	ownerCheck = func(ctx context.Context, reason string) error {
 		ownerReasons = append(ownerReasons, reason)
 		return nil
@@ -176,7 +176,7 @@ func TestEndToEnd(t *testing.T) {
 	tok3 := tokenRequest(t, oauthIssuer(state.Connector.URL)+"/oauth/token", url.Values{
 		"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID}})
 	cs = connect(t, state.Connector.URL, tok3["access_token"].(string))
-	if out := callTool(t, cs, "start_session", map[string]any{"reason": "after restart"}); !strings.Contains(out, "Approval requested") {
+	if out := callTool(t, cs, "start_session", map[string]any{"reason": "after restart"}); !strings.Contains(out, "Approval needed") {
 		t.Fatalf("after restart: %s", out)
 	}
 

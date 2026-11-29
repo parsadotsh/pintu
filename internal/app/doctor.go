@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	tsversion "tailscale.com/version"
 
 	"github.com/parsadotsh/session-gate/internal/config"
 	"github.com/parsadotsh/session-gate/internal/localauth"
@@ -39,9 +40,10 @@ func Doctor(opts Options) int {
 		return 1
 	}
 	info("secrets", sec.Describe())
+	info("tailscale", "version "+tsversion.Long())
 	dbPath := filepath.Join(opts.DataDir, "session-gate.db")
 	var keys store.Keys
-	for _, name := range []string{secrets.MasterKey, secrets.TailscaleStateKey, secrets.ConnectorKey, secrets.VAPIDPrivateKey} {
+	for _, name := range []string{secrets.MasterKey, secrets.TailscaleStateKey, secrets.ConnectorKey} {
 		v, err := sec.Get(name)
 		switch {
 		case errors.Is(err, secrets.ErrNotFound):
@@ -69,10 +71,9 @@ func Doctor(opts Options) int {
 			bad("database", err.Error())
 		} else {
 			n, _ := store.List[map[string]any](db, store.KindPasskey)
-			p, _ := store.List[map[string]any](db, store.KindPushSub)
 			s, _ := store.List[map[string]any](db, store.KindSession)
 			g, _ := store.List[map[string]any](db, store.KindGrant)
-			ok("database", fmt.Sprintf("opens and decrypts; %d passkey(s), %d notification device(s), %d session(s)", len(n), len(p), len(s)))
+			ok("database", fmt.Sprintf("opens and decrypts; %d passkey(s), %d session(s)", len(n), len(s)))
 			var conn connectorSetting
 			if err := db.Get(store.KindSetting, settingConnector, &conn); err == nil {
 				mode := conn.Mode

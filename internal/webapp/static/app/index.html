@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Sesame">
+<title>Sesame</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="/assets/icon-192.png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="stylesheet" href="/assets/app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body class="narrow">
+<header class="top">
+  <span class="wordmark"><svg class="mark" viewBox="0 0 26 26" aria-hidden="true"><rect class="bg" width="26" height="26" rx="7"/><circle class="fg" cx="13" cy="10.66" r="3.98"/><path class="fg" d="M11.48 11.83h3.04l1.41 7.72h-5.86z"/></svg>Sesame</span>
+  <button class="btn quiet small" id="lock" type="button" hidden>Lock</button>
+</header>
+<main>
+  <section class="panel" id="view-loading" aria-busy="true">
+    <p class="muted center"><span class="spin"></span></p>
+  </section>
+
+  <section class="panel" id="view-enroll" hidden>
+    <p class="eyebrow">Passkey</p>
+    <h1 class="mt-8" id="enroll-title">Add this phone</h1>
+    <p class="muted mt-12" id="enroll-body">Use Face&nbsp;ID or Touch&nbsp;ID on this phone to approve Claude's sessions.</p>
+    <div class="actions stack mt-24">
+      <button class="btn primary large" id="enroll-btn" type="button">Create passkey</button>
+    </div>
+    <p class="note center" id="enroll-msg" role="status"></p>
+  </section>
+
+  <section class="panel center" id="view-created" hidden>
+    <div class="seal" id="created-seal"></div>
+    <h1 class="mt-16">Passkey saved</h1>
+    <p class="muted mt-8" id="created-body">This phone can now approve Claude's sessions.</p>
+    <div class="callout mt-20 left" id="created-tip">
+      <span id="created-tip-icon"></span>
+      <span>Tip: bookmark this page, or on iPhone use <strong>Share → Add to Home Screen</strong>, to see requests and sessions any time.</span>
+    </div>
+    <div class="actions stack mt-20" id="created-actions">
+      <button class="btn large" id="created-open" type="button">Open Sesame</button>
+    </div>
+  </section>
+
+  <section class="panel center" id="view-locked" hidden>
+    <h1 class="mt-8" id="locked-title">Sesame is locked</h1>
+    <p class="muted mt-12" id="locked-body">Unlock with your passkey to see requests, sessions and activity.</p>
+    <div class="actions stack mt-24" id="locked-actions">
+      <button class="btn primary large" id="unlock-btn" type="button">Unlock with passkey</button>
+    </div>
+    <p class="note center" id="unlock-msg" role="status"></p>
+  </section>
+
+  <section id="view-dashboard" hidden>
+    <div id="pending-block" hidden>
+      <div class="section-title"><h2>Waiting for approval</h2></div>
+      <div id="pending-list"></div>
+    </div>
+    <div class="section-title"><h2>Active sessions</h2><button class="btn quiet small danger" id="revoke-all" type="button" hidden>Revoke all</button></div>
+    <div class="panel"><div class="list" id="session-list"></div></div>
+    <div class="section-title"><h2>Activity</h2></div>
+    <div class="panel"><div class="list log" id="audit-list"></div>
+      <div class="actions" id="audit-more-wrap" hidden><button class="btn small" id="audit-more" type="button">Show older</button></div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

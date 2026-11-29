@@ -1,0 +1,388 @@
+// Sesame end-to-end: drives every page in a real browser against the
+// harness build, acting as Claude where needed, and screenshots each state.
+//
+//   cd test/e2e && npm install && npx playwright install chromium webkit
+//   node run.mjs                 # all checks + screenshots in test/e2e/shots/
+//   SHOTS=dark node run.mjs      # also dark mode
+//
+// Fails (exit 1) on any page problem, console error or broken expectation.
+
+import { chromium, webkit } from "playwright";
+import { join } from "node:path";
+import { rmSync } from "node:fs";
+import assert from "node:assert/strict";
+import { Harness, build, sleep, registerClient, authorizeURL, exchangeCode, MCP, totp, audit, ensureDir, root } from "./lib.mjs";
+
+const shots = ensureDir(join(root, "test", "e2e", "shots"));
+for (const f of ["light", "dark"]) rmSync(join(shots, f), { recursive: true, force: true });
+const bin = join(root, "test", "e2e", ".sesame-harness");
+const failures = [];
+const consoleErrors = [];
+let shotN = 0;
+
+function fail(msg) { failures.push(msg); console.log("  ✗ " + msg); }
+function ok(msg) { console.log("  ✓ " + msg); }
+
+async function shot(page, name, { full = true } = {}) {
+  await page.waitForTimeout(250);
+  const problems = await audit(page);
+  for (const p of problems) fail(`${name}: ${p}`);
+  const n = String(++shotN).padStart(2, "0");
+  for (const scheme of process.env.SHOTS === "dark" ? ["light", "dark"] : ["light"]) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.waitForTimeout(120);
+    await page.screenshot({ path: join(ensureDir(join(shots, scheme)), `${n}-${name}.png`), fullPage: full });
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+}
+
+function watch(page, label) {
+  page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(`${label}: ${m.text()}`); });
+  page.on("pageerror", (e) => consoleErrors.push(`${label}: ${e.message}`));
+}
+
+// A virtual passkey authenticator on a page (Chrome DevTools Protocol).
+async function authenticator(page, credentials = []) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+  for (const c of credentials) await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: c });
+  return { cdp, id: authenticatorId, credentials: async () => (await cdp.send("WebAuthn.getCredentials", { authenticatorId })).credentials };
+}
+
+async function main() {
+  console.log("Building the harness…");
+  build(bin);
+  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891" });
+  const launch = await hs.start();
+  // Microsoft Edge (Chromium) if Playwright's own Chromium isn't installed.
+  const browser = await chromium.launch(process.env.CHANNEL === "chromium" ? {} : { channel: process.env.CHANNEL || "msedge" });
+  const desk = await browser.newContext({ viewport: { width: 1180, height: 900 }, deviceScaleFactor: 2 });
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" });
+  await desk.grantPermissions(["clipboard-read", "clipboard-write"]);
+  // Claude's callback: capture the code instead of leaving for claude.ai.
+  const callbacks = [];
+  for (const ctx of [desk, phone]) {
+    await ctx.route("https://claude.ai/**", (route) => {
+      callbacks.push(new URL(route.request().url()));
+      route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>Claude</title><p>Back in Claude (test stand-in).</p>" });
+    });
+  }
+
+  try {
+    const mac = await desk.newPage();
+    watch(mac, "setup");
+    await mac.goto(launch);
+
+    // ---------- 1. Go online ----------
+    console.log("\n1. Go online");
+    await mac.waitForSelector("#step-online.active");
+    await shot(mac, "setup-starting");
+
+    await hs.network({ phase: "needs_login" });
+    await mac.waitForSelector("text=Sign in to Tailscale");
+    await shot(mac, "setup-sign-in");
+
+    // Clicking "Sign in" opens Tailscale (simulated); the page follows.
+    const [login] = await Promise.all([desk.waitForEvent("page"), mac.click("text=Sign in to Tailscale")]);
+    await login.waitForLoadState();
+    await login.close();
+    await mac.waitForSelector("text=Turn on Funnel in Tailscale");
+    await shot(mac, "setup-funnel-checklist");
+    const checks = await mac.locator("ul.checks li").count();
+    assert.equal(checks, 4, "four checks shown at once"); ok("all four checks shown together");
+
+    await hs.network({ phase: "needs_funnel", checks: { magic_dns: true }, enable_url: "-",
+      enable_text: "Funnel isn't enabled on your tailnet. Ask a tailnet admin to enable it." });
+    await mac.waitForSelector("text=Ask a tailnet admin");
+    await shot(mac, "setup-funnel-admin-only");
+
+    await hs.network({ phase: "needs_approval" });
+    await mac.waitForSelector("text=Open Tailscale machines");
+    await shot(mac, "setup-needs-approval", { full: false });
+
+    await hs.network({ phase: "error", detail: "dial tcp: lookup controlplane.tailscale.com: no such host" });
+    await mac.waitForSelector("#online-body .callout.err");
+    await shot(mac, "setup-error", { full: false });
+
+    await hs.network({ phase: "needs_funnel", checks: { magic_dns: true } });
+    await mac.waitForSelector("text=Turn on Funnel in Tailscale");
+    await mac.click("text=Set it up yourself");
+    await shot(mac, "setup-funnel-manual");
+    const [enable] = await Promise.all([desk.waitForEvent("page"), mac.click("text=Turn on Funnel in Tailscale")]);
+    await enable.close();
+    await mac.waitForSelector("text=HTTPS certificate");
+    await shot(mac, "setup-certificate");
+    await mac.waitForSelector("#step-online.done", { timeout: 10000 });
+    ok("online after the one-click link");
+
+    // ---------- 2. Connect Claude ----------
+    console.log("\n2. Connect Claude");
+    await mac.waitForSelector("#step-claude.active");
+    await shot(mac, "setup-claude");
+    const mcpURL = await mac.locator("#claude-body .copy code").first().textContent();
+    assert.match(mcpURL, /^http:\/\/localhost:8811\/mcp\//);
+
+    // Claude: discover, register and open the consent page in the browser.
+    const unauth = await fetch(mcpURL, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: "{}" });
+    assert.equal(unauth.status, 401); assert.match(unauth.headers.get("www-authenticate"), /resource_metadata/);
+    const clientID = await registerClient(hs.origin);
+    const az = authorizeURL(hs.origin, clientID, mcpURL);
+    const consent = await desk.newPage();
+    watch(consent, "consent");
+    await consent.goto(az.url);
+    await consent.waitForSelector("#view-consent:not([hidden])");
+    await shot(consent, "consent-no-passkey-desktop");
+
+    // The setup page shows the same request inline; approve with Touch ID.
+    await mac.bringToFront();
+    await mac.waitForSelector(".incoming");
+    const consentCode = await consent.locator("#code").textContent();
+    assert.equal(await mac.locator(".incoming .code").textContent(), consentCode, "same code on both pages"); ok("same verification code on the connect page and the setup page");
+    await shot(mac, "setup-claude-request");
+    await mac.click(".incoming >> text=Approve with Touch ID");
+    await consent.waitForURL(/claude\.ai/, { timeout: 10000 });
+    const cb = callbacks.at(-1);
+    assert.equal(cb.searchParams.get("state"), az.state);
+    const tokens = await exchangeCode(hs.origin, clientID, cb.searchParams.get("code"), az.verifier, mcpURL);
+    const claude = new MCP(mcpURL, tokens.access_token);
+    await claude.init();
+    ok("Claude connected via OAuth (Touch ID on the setup page)");
+    await consent.close();
+    await mac.waitForSelector("#step-claude.done");
+
+    // ---------- 3. Passkey ----------
+    console.log("\n3. Passkey");
+    await mac.waitForSelector("#step-passkey.active");
+    await shot(mac, "setup-passkey-choose");
+    await mac.click("text=Use my phone instead");
+    await mac.waitForSelector("#passkey-body .qr img");
+    await shot(mac, "setup-passkey-qr");
+    const enrollLink = await mac.evaluate(() => navigator.clipboard.readText().catch(() => ""));
+    await mac.click("#passkey-body >> text=Back");
+
+    // On this Mac: a new tab opens the enrolment page; create the passkey there.
+    let enrollPage;
+    desk.once("page", (p) => { enrollPage = p; });
+    await mac.click("text=Create a passkey on this Mac");
+    for (let i = 0; i < 50 && !enrollPage; i++) await sleep(100);
+    assert.ok(enrollPage, "enrolment tab opened");
+    watch(enrollPage, "enroll");
+    const macAuth = await authenticator(enrollPage);
+    await enrollPage.waitForSelector("#view-enroll:not([hidden])");
+    await shot(enrollPage, "enroll-mac");
+    await enrollPage.click("#enroll-btn");
+    await enrollPage.waitForSelector("#view-created:not([hidden])");
+    await shot(enrollPage, "enroll-mac-created", { full: false });
+    const appURL = enrollPage.url();
+    const creds = await macAuth.credentials();
+    assert.equal(creds.length, 1);
+    await enrollPage.close();
+    await mac.bringToFront();
+    await mac.waitForSelector("#setup-done:not([hidden])");
+    await shot(mac, "setup-done");
+    ok("passkey created on this Mac; setup finished");
+
+    // ---------- the first session, approved on the phone ----------
+    console.log("\nFirst session");
+    await mac.click("text=Open dashboard");
+    await mac.waitForSelector("#view-dashboard:not([hidden])");
+    await shot(mac, "dashboard-empty");
+
+    let res = await claude.call("start_session", { reason: "List what's on the Desktop" });
+    assert.ok(!res.isError, res.text);
+    const link = res.text.match(/Approval link: (\S+)/)[1];
+    const reqID = res.text.match(/request_id: (\S+)/)[1];
+    assert.match(link, /\/r\/req_/); ok("start_session gives a per-request link: " + link.replace(/req_.*/, "req_…"));
+    await mac.waitForSelector(".pending-card");
+    await shot(mac, "dashboard-pending");
+
+    const p1 = await phone.newPage();
+    watch(p1, "request");
+    const a1 = await authenticator(p1, creds);
+    await p1.goto(link);
+    await p1.waitForSelector("#view-pending:not([hidden])");
+    await shot(p1, "request-phone");
+    const waitClaim = claude.call("start_session", { request_id: reqID }); // waits for the approval
+    await sleep(400);
+    await p1.click("#p-approve");
+    await p1.waitForSelector("#view-done:not([hidden])");
+    await shot(p1, "request-phone-approved");
+    res = await waitClaim;
+    const token = res.text.match(/session_token: (\S+)/)?.[1];
+    assert.ok(token, "claim returned a token after approval: " + res.text);
+    ok("start_session(request_id) returned the token as soon as the phone approved");
+
+    // Some activity.
+    await claude.call("run_command", { session_token: token, command: "ls ~/Desktop | head -5" });
+    await claude.call("run_command", { session_token: token, command: "git status --short" , cwd: root });
+    await claude.call("read_file", { session_token: token, path: join(root, "README.md"), max_bytes: 200 });
+    await claude.call("write_file", { session_token: token, path: join(hs.dir, "note.txt"), content: "hello\n" });
+    await claude.call("run_command", { session_token: token, command: "false" });
+    await mac.waitForSelector("#session-list .row");
+    await mac.waitForSelector(".log .cmd");
+    await shot(mac, "dashboard-active");
+
+    // ---------- request page states ----------
+    console.log("\nRequest page states");
+    res = await claude.call("start_session", { reason: "Deploy the site" });
+    let link2 = res.text.match(/Approval link: (\S+)/)[1];
+    const p2 = await phone.newPage();
+    watch(p2, "request2");
+    await p2.goto(link2);
+    await p2.waitForSelector("#view-pending:not([hidden])");
+    await p2.click("#show-other");
+    await p2.waitForSelector("#ways:not([hidden])");
+    await shot(p2, "request-other-ways");
+    // Approve on the Mac (Touch ID): the phone page follows.
+    await mac.bringToFront();
+    await mac.waitForSelector(".pending-card");
+    await mac.click(".pending-card >> text=Approve with Touch ID");
+    await p2.waitForSelector("text=Already approved", { timeout: 8000 });
+    await shot(p2, "request-already-approved");
+    ok("request page notices an approval made with Touch ID");
+
+    res = await claude.call("start_session", { reason: "Something you'll deny" });
+    link2 = res.text.match(/Approval link: (\S+)/)[1];
+    await p2.goto(link2);
+    await p2.click("#p-deny");
+    await p2.waitForSelector("#d-title:text('Denied')");
+    await shot(p2, "request-denied");
+
+    await p2.goto(hs.origin + "/r/req_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    await p2.waitForSelector("text=Request not found");
+    await shot(p2, "request-not-found");
+
+    // Desktop browser without a passkey: the other ways show.
+    res = await claude.call("start_session", { reason: "Run the tests" });
+    link2 = res.text.match(/Approval link: (\S+)/)[1];
+    const d2 = await desk.newPage();
+    watch(d2, "request-desktop");
+    await d2.goto(link2);
+    await d2.waitForSelector("#view-pending:not([hidden])");
+    await shot(d2, "request-desktop");
+    await d2.click("#p-deny");
+    await d2.close();
+
+    // ---------- phone dashboard ----------
+    console.log("\nPhone page");
+    const p3 = await phone.newPage();
+    watch(p3, "phone");
+    const a3 = await authenticator(p3, await a1.credentials());
+    await p3.goto(appURL);
+    await p3.waitForSelector("#view-locked:not([hidden])");
+    await shot(p3, "phone-locked");
+    res = await claude.call("start_session", { reason: "Check disk space" });
+    await p3.click("#unlock-btn");
+    await p3.waitForSelector("#view-dashboard:not([hidden])", { timeout: 8000 }).catch(async (e) => {
+      throw new Error("unlock failed: " + await p3.locator("#unlock-msg").textContent());
+    });
+    await p3.waitForSelector("#pending-list .panel");
+    await shot(p3, "phone-dashboard");
+    await p3.click("#pending-list >> text=Approve");
+    await p3.waitForSelector("text=Approved. Claude continues on its own.");
+    ok("approved from the phone dashboard");
+
+    // ---------- consent page with a passkey, and from the phone ----------
+    console.log("\nConnect page with a passkey");
+    const az2 = authorizeURL(hs.origin, clientID, mcpURL);
+    const c2 = await desk.newPage();
+    watch(c2, "consent2");
+    await c2.goto(az2.url);
+    await c2.waitForSelector("#view-consent:not([hidden])");
+    await shot(c2, "consent-with-passkey");
+    await c2.click("#show-other");
+    await c2.waitForSelector("#ways:not([hidden])");
+    await shot(c2, "consent-other-ways");
+    // Approve from the phone via the QR's link.
+    const authID = new URL(c2.url()).pathname.split("/").pop();
+    const p4 = await phone.newPage();
+    watch(p4, "consent-phone");
+    await authenticator(p4, await a3.credentials());
+    await p4.goto(hs.origin + "/oauth/consent/" + authID + "?elsewhere=1");
+    await p4.waitForSelector("#allow:not([hidden])");
+    await shot(p4, "consent-phone");
+    await p4.click("#allow");
+    await p4.waitForSelector("#done-title:text('Approved')");
+    await shot(p4, "consent-phone-approved");
+    await c2.waitForURL(/claude\.ai/, { timeout: 8000 });
+    assert.ok(!p4.url().includes("claude.ai"), "phone stays on Sesame");
+    ok("approved on the phone; the computer's browser went back to Claude");
+
+    // ---------- settings ----------
+    console.log("\nSettings");
+    await mac.bringToFront();
+    await mac.click("#tab-settings");
+    await mac.waitForSelector("#view-settings:not([hidden])");
+    await shot(mac, "settings");
+    await mac.click("#set-methods button:text-is(\"Set up\")");
+    await mac.waitForSelector("#set-methods .qr img");
+    const secret = (await mac.locator("#set-methods .copy code").textContent()).replace(/\s/g, "");
+    await shot(mac, "settings-totp-setup");
+    await mac.fill("#set-methods input", totp(secret));
+    await mac.click("#set-methods >> text=Confirm");
+    await mac.waitForSelector("text=Authenticator app is on");
+    ok("authenticator app set up");
+    // A code given up front opens a session at once.
+    // (The confirmation used this 30-second step's code; codes work once.)
+    await sleep(30000 - (Date.now() % 30000) + 200);
+    res = await claude.call("start_session", { totp_code: totp(secret) });
+    assert.ok(!res.isError && /session_token/.test(res.text), res.text);
+    ok("a code given up front opens a session at once");
+    await mac.click("#set-claude >> text=Advanced");
+    await shot(mac, "settings-advanced");
+    await mac.click("text=Erase Sesame…");
+    await mac.waitForSelector("dialog.ask");
+    await shot(mac, "settings-erase-confirm", { full: false });
+    await mac.click("dialog.ask >> text=Cancel");
+
+    // Phone QR from settings.
+    await mac.click("#set-methods >> text=Add a phone");
+    await mac.waitForSelector("#set-methods .qr img");
+    await shot(mac, "settings-add-phone");
+
+    // ---------- erase ----------
+    console.log("\nErase");
+    await mac.click("text=Erase Sesame…");
+    await mac.click("dialog.ask >> text=Erase everything");
+    await mac.waitForSelector("#view-erased:not([hidden])");
+    await shot(mac, "erased", { full: false });
+    const launch2 = await hs.waitForLaunch(1);
+    const fresh = await desk.newPage();
+    watch(fresh, "after-erase");
+    await fresh.goto(launch2);
+    await fresh.waitForSelector("#step-online.active");
+    ok("erased and restarted into first run");
+
+    // ---------- WebKit rendering ----------
+    console.log("\nWebKit");
+    const wk = await webkit.launch().catch(() => null);
+    if (!wk) console.log("  (WebKit not installed: npx playwright install webkit)");
+    else {
+    const wkp = await (await wk.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3 })).newPage();
+    watch(wkp, "webkit");
+    await hs.network({ phase: "ready" });
+    await wkp.goto(hs.origin + "/r/req_aaaaaaaaaaaaaaaaaaaaaaaaaa");
+    await wkp.waitForSelector("text=Request not found");
+    await shot(wkp, "webkit-request-not-found");
+    await wk.close();
+    }
+  } finally {
+    await browser.close();
+    hs.stop();
+  }
+
+  const ignorable = (e) => /Failed to load resource: the server responded with a status of (404|409|403)/.test(e);
+  for (const e of consoleErrors.filter((e) => !ignorable(e))) fail("console: " + e);
+  console.log(`\n${shotN} screenshots in ${shots}`);
+  if (failures.length) {
+    console.log(`\n${failures.length} problem(s):\n` + failures.map((f) => "  - " + f).join("\n"));
+    process.exit(1);
+  }
+  console.log("All good.");
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

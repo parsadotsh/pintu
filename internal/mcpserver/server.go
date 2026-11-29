@@ -16,6 +16,7 @@ import (
 
 	"github.com/parsadotsh/session-gate/internal/audit"
 	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/session-gate/internal/human"
 	"github.com/parsadotsh/session-gate/internal/ratelimit"
 	"github.com/parsadotsh/session-gate/internal/tools"
 )
@@ -43,8 +44,16 @@ type Options struct {
 	Allowlist []netip.Prefix
 
 	// Approvers reports which approval methods are usable right now, so
-	// that start_session tells the user the right thing. Nil means "a phone".
+	// that start_session tells the user the right thing. Nil means "a
+	// passkey".
 	Approvers func() Approvers
+	// RequestURL returns the approval link for a request id ("" while
+	// offline). The link opens a page for that one request.
+	RequestURL func(id string) string
+	// ApprovalWait is how long start_session(request_id) waits for the
+	// user's decision. Default 2 minutes; Claude.ai gives up on a tool call
+	// after about 4.
+	ApprovalWait time.Duration
 
 	Version string
 	Now     func() time.Time
@@ -53,9 +62,8 @@ type Options struct {
 // Approvers describes the approval methods currently set up. All of them can
 // be active at once; whichever the user uses first wins.
 type Approvers struct {
-	Phones      int  // registered passkeys
-	PushDevices int  // devices with notifications on
-	TouchID     bool // approval with Touch ID on the computer
+	Passkeys int  // registered passkeys
+	TouchID  bool // approval with Touch ID on the computer
 }
 
 // Credentials authenticate Claude.ai (the connector) to Session Gate.
@@ -105,16 +113,21 @@ func (s *Server) LastSeen() time.Time {
 	return time.Time{}
 }
 
-const instructions = `Session Gate runs commands and edits files on the user's own computer, with the user's permissions.
+const instructions = `Sesame runs commands and reads and writes files on the user's own computer, with the user's permissions.
 
-Every tool except start_session needs a session_token. To get one, call start_session. The user must approve it.
+Every tool except start_session needs a session_token. To get one, call start_session; the user must approve the session.
 
-If the user gives you a 6-digit authenticator code (for example "connect to my laptop, 603501"), pass it to start_session as totp_code and the session starts immediately. Otherwise start_session creates an approval request: tell the user the verification code and wait for their reply. Never call start_session repeatedly to poll for approval.`
+If the user gives you a 6-digit authenticator code (for example "connect to my laptop, 603501"), pass it to start_session as totp_code and the session starts immediately. Otherwise start_session returns an approval link and a verification code. Show both to the user in your reply, then call start_session again with request_id: that call waits until the user approves.
+
+The user can't easily see your tool calls, so in your replies say which commands you ran and which files you read or changed.`
 
 // New returns a Server.
 func New(opts Options) *Server {
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.ApprovalWait == 0 {
+		opts.ApprovalWait = 2 * time.Minute
 	}
 	s := &Server{
 		opts:        opts,
@@ -131,7 +144,7 @@ func New(opts Options) *Server {
 		}, opts.Now),
 		startLimit: ratelimit.NewLimiter(10.0/3600, 5, opts.Now), // 5 at once, then 10 per hour
 	}
-	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "session-gate", Title: "Session Gate", Version: opts.Version},
+	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sesame", Title: "Sesame", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: instructions, Logger: opts.Logger})
 	s.addTools()
 	s.mcpHandler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp }, &mcp.StreamableHTTPOptions{
@@ -210,16 +223,7 @@ func capitalize(s string) string {
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 
-func humanDuration(d time.Duration) string {
-	switch {
-	case d%time.Hour == 0:
-		return fmt.Sprintf("%d h", int(d.Hours()))
-	case d >= time.Hour:
-		return fmt.Sprintf("%.1f h", d.Hours())
-	default:
-		return fmt.Sprintf("%d min", int(d.Minutes()))
-	}
-}
+func humanDuration(d time.Duration) string { return human.Duration(d) }
 
 func truncate(s string, n int) string {
 	if len(s) <= n {

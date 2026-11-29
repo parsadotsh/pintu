@@ -22,7 +22,6 @@ import (
 	"github.com/parsadotsh/session-gate/internal/audit"
 	"github.com/parsadotsh/session-gate/internal/clientip"
 	"github.com/parsadotsh/session-gate/internal/gate"
-	"github.com/parsadotsh/session-gate/internal/push"
 	"github.com/parsadotsh/session-gate/internal/store"
 )
 
@@ -141,13 +140,8 @@ func newEnv(t *testing.T) *env {
 	}
 	t.Cleanup(func() { db.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	vapid, _ := push.NewVAPIDKey()
-	ps, err := push.NewSender(db, logger, vapid, testOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
 	g := gate.New(gate.DefaultConfig(), nil, nil, nil)
-	app := New(Options{Gate: g, Audit: audit.New(db, logger, 1000), DB: db, Push: ps, Logger: logger, PathSecret: testSecret})
+	app := New(Options{Gate: g, Audit: audit.New(db, logger, 1000), DB: db, Logger: logger, PathSecret: testSecret})
 	if err := app.SetOrigin(testOrigin); err != nil {
 		t.Fatal(err)
 	}
@@ -385,8 +379,12 @@ func TestWrongSecretPath(t *testing.T) {
 
 func TestStaticAndHeaders(t *testing.T) {
 	e := newEnv(t)
-	for _, p := range []string{"", "app.js", "webauthn.js", "sw.js", "app.css", "manifest.webmanifest", "icon-180.png"} {
-		resp, err := http.Get(e.srv.URL + PathPrefix + testSecret + "/" + p)
+	for _, p := range []string{
+		PathPrefix + testSecret + "/", PathPrefix + testSecret + "/app.js", PathPrefix + testSecret + "/manifest.webmanifest",
+		AssetPrefix + "app.css", AssetPrefix + "webauthn.js", AssetPrefix + "ui.js", AssetPrefix + "request.js", AssetPrefix + "icon-180.png",
+		RequestPrefix + "req_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+	} {
+		resp, err := http.Get(e.srv.URL + p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -412,19 +410,6 @@ func TestCrossSiteRequestsRejected(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 403 {
 		t.Fatalf("cross-site POST: %d", resp.StatusCode)
-	}
-}
-
-func TestPushSubscriptionValidated(t *testing.T) {
-	e := newEnv(t)
-	tok := e.enroll()
-	bad := map[string]any{"endpoint": "https://evil.example/x", "keys": map[string]string{"p256dh": "a", "auth": "b"}}
-	if code, _ := e.do("POST", "api/push/subscribe", bad, tok); code != 400 {
-		t.Fatalf("arbitrary endpoint: %d", code)
-	}
-	good := map[string]any{"endpoint": "https://web.push.apple.com/abc", "keys": map[string]string{"p256dh": "a", "auth": "b"}}
-	if code, _ := e.do("POST", "api/push/subscribe", good, tok); code != 200 {
-		t.Fatalf("apple endpoint: %d", code)
 	}
 }
 

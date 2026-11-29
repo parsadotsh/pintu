@@ -1,5 +1,5 @@
-// Command session-gate lets Claude.ai run commands on this computer, but
-// only inside sessions the owner approved.
+// Command sesame (Sesame, formerly Session Gate) lets Claude.ai run
+// commands on this computer, but only inside sessions the owner approved.
 package main
 
 import (
@@ -33,30 +33,37 @@ func main() {
 	flag.BoolVar(&opts.Verbose, "verbose", false, "log debug details (including Tailscale's)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: session-gate [flags]\n       session-gate doctor [flags]\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage: sesame [flags]\n       sesame doctor [flags]   check the setup; changes nothing\n       sesame reset [flags]    erase Sesame (Tailscale sign-in, data, keychain items) to start over\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 
 	args := os.Args[1:]
-	doctor := len(args) > 0 && args[0] == "doctor"
-	if doctor {
-		args = args[1:]
+	var command string
+	if len(args) > 0 && (args[0] == "doctor" || args[0] == "reset") {
+		command, args = args[0], args[1:]
 	}
 	flag.CommandLine.Parse(args)
 	opts.Version = buildVersion()
 
 	if *showVersion {
-		fmt.Println("session-gate", opts.Version)
+		fmt.Println("sesame", opts.Version)
 		return
 	}
-	if doctor {
+	switch command {
+	case "doctor":
 		os.Exit(app.Doctor(opts))
+	case "reset":
+		if err := app.Reset(opts); err != nil {
+			fmt.Fprintln(os.Stderr, "sesame:", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := app.Run(ctx, opts); err != nil {
-		fmt.Fprintln(os.Stderr, "session-gate:", err)
+		fmt.Fprintln(os.Stderr, "sesame:", err)
 		os.Exit(1)
 	}
 }

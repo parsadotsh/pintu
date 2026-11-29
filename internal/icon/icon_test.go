@@ -15,7 +15,7 @@ func TestIcons(t *testing.T) {
 	if r, _, _, _ := img.At(2, 2).RGBA(); r>>8 != uint32(Background.R) {
 		t.Fatalf("corner pixel %v", img.At(2, 2))
 	}
-	if r, _, _, _ := img.At(90, 77).RGBA(); r>>8 != 0xff {
+	if r, _, _, _ := img.At(90, 77).RGBA(); r>>8 != uint32(Foreground.R) {
 		t.Fatalf("centre pixel %v", img.At(90, 77))
 	}
 	tray, err := png.Decode(bytes.NewReader(TrayPNG(44)))

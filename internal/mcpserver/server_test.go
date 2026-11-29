@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -78,7 +79,9 @@ func newEnv(t *testing.T, mutate func(*Options)) *env {
 		Credentials: func() Credentials {
 			return Credentials{PathSecret: testSecret, Key: testKey, Mode: ModeKey}
 		},
-		Version: "test",
+		RequestURL:   func(id string) string { return "https://example.test/r/" + id },
+		ApprovalWait: 50 * time.Millisecond,
+		Version:      "test",
 	}
 	if mutate != nil {
 		mutate(&opts)
@@ -299,7 +302,7 @@ func TestPendingFlow(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
 	out, isErr := call(t, cs, "start_session", map[string]any{"reason": "fix the build"})
-	if isErr || !strings.Contains(out, "Verification code:") || !strings.Contains(out, "Do not call start_session again yet") {
+	if isErr || !strings.Contains(out, "Verification code:") || !strings.Contains(out, "Then call start_session with request_id") || !strings.Contains(out, "Approval link: https://example.test/r/req_") {
 		t.Fatalf("%q", out)
 	}
 	id := reqIDRe.FindStringSubmatch(out)[1]
@@ -507,8 +510,42 @@ func TestToolListAndInstructions(t *testing.T) {
 	if strings.Join(names, ",") != "end_session,read_file,run_command,start_session,write_file" {
 		t.Fatalf("tools: %v", names)
 	}
-	if ir := cs.InitializeResult(); ir != nil && !strings.Contains(ir.Instructions, "Never call start_session repeatedly") {
+	if ir := cs.InitializeResult(); ir != nil && !strings.Contains(ir.Instructions, "that call waits until the user approves") {
 		t.Fatalf("instructions: %q", ir.Instructions)
+	}
+}
+
+// start_session(request_id) waits for the decision and returns as soon as
+// the user approves, so Claude carries on without being told.
+func TestClaimWaitsForApproval(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.ApprovalWait = 10 * time.Second })
+	cs := e.authed()
+	out, _ := call(t, cs, "start_session", map[string]any{"reason": "wait test"})
+	id := reqIDRe.FindStringSubmatch(out)[1]
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		e.gate.Approve(id, gate.MethodPasskey)
+	}()
+	start := time.Now()
+	out, isErr := call(t, cs, "start_session", map[string]any{"request_id": id})
+	if isErr || !tokenRe.MatchString(out) {
+		t.Fatalf("after approval: %q", out)
+	}
+	if d := time.Since(start); d < 250*time.Millisecond || d > 3*time.Second {
+		t.Fatalf("returned after %v; want right after the approval", d)
+	}
+
+	// A denial ends the wait too.
+	out, _ = call(t, cs, "start_session", map[string]any{"reason": "deny test"})
+	id = reqIDRe.FindStringSubmatch(out)[1]
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		e.gate.Deny(id)
+	}()
+	start = time.Now()
+	out, isErr = call(t, cs, "start_session", map[string]any{"request_id": id})
+	if !isErr || !strings.Contains(out, "denied") || time.Since(start) > 3*time.Second {
+		t.Fatalf("after denial: %q (%v)", out, time.Since(start))
 	}
 }
 
@@ -594,21 +631,24 @@ func TestApprovalWaysInMessage(t *testing.T) {
 
 	// Nothing set up: no request is created; Claude is told what to do.
 	out, isErr := call(t, cs, "start_session", nil)
-	if !isErr || !strings.Contains(out, "isn't set up") || len(e.gate.Pending()) != 0 {
+	if !isErr || !strings.Contains(out, "no way to approve") || len(e.gate.Pending()) != 0 {
 		t.Fatalf("nothing set up: %q", out)
 	}
 
 	ap = Approvers{TouchID: true}
 	out, _ = call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "with Touch ID on their computer") || strings.Contains(out, "phone") {
+	if !strings.Contains(out, "with Touch ID from the Sesame icon") || strings.Contains(out, "link") {
 		t.Fatalf("Touch ID only: %q", out)
 	}
 
-	ap = Approvers{Phones: 1, PushDevices: 1, TouchID: true}
+	ap = Approvers{Passkeys: 1, TouchID: true}
 	e.totp.enrolled = true
 	out, _ = call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "on their phone (they'll get a notification), with Touch ID on their computer (Session Gate menu-bar icon), or by telling you the 6-digit code") {
+	if !strings.Contains(out, "by opening the link (on their phone or computer) and confirming with their passkey, with Touch ID from the Sesame icon in their computer's menu bar, or by telling you the 6-digit code") {
 		t.Fatalf("all methods: %q", out)
+	}
+	if !strings.Contains(out, "Approval link: https://example.test/r/req_") {
+		t.Fatalf("link: %q", out)
 	}
 }
 
@@ -712,7 +752,7 @@ func TestOAuthMode(t *testing.T) {
 	})
 	cs := e2.client(map[string]string{"Authorization": "Bearer sga_good"})
 	out, _ := call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "Approval requested") || len(e2.gate.Pending()) != 1 {
+	if !strings.Contains(out, "Approval needed") || len(e2.gate.Pending()) != 1 {
 		t.Fatalf("OAuth must not skip session approval: %q", out)
 	}
 }

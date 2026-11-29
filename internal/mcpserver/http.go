@@ -54,13 +54,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok || strings.TrimSpace(tok) == "" {
 			// Not a failure: this is how Claude discovers that it must sign in.
 			w.Header().Set("WWW-Authenticate", s.opts.OAuth.Challenge(false))
-			http.Error(w, "Session Gate: sign-in required.", http.StatusUnauthorized)
+			http.Error(w, "Sesame: sign-in required.", http.StatusUnauthorized)
 			return
 		}
 		if _, err := s.opts.OAuth.Verify(strings.TrimSpace(tok)); err != nil {
 			s.authFailed(ipKey, "MCP request with an invalid or expired OAuth access token")
 			w.Header().Set("WWW-Authenticate", s.opts.OAuth.Challenge(true))
-			http.Error(w, "Session Gate: the access token is invalid or expired.", http.StatusUnauthorized)
+			http.Error(w, "Sesame: the access token is invalid or expired.", http.StatusUnauthorized)
 			return
 		}
 		s.keyLockout.Succeed("ip:" + ipKey)
@@ -72,7 +72,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.authFailed(ipKey, "MCP request with a missing or wrong connector key")
 			// 403 rather than 401: in key mode a 401 would make Claude.ai
 			// start an OAuth sign-in that can't succeed.
-			http.Error(w, "Session Gate: missing or wrong connector key. Check the connector's request header against the key shown in Session Gate's setup page.", http.StatusForbidden)
+			http.Error(w, "Sesame: missing or wrong connector key. Check the request header in Claude against the key shown in Sesame (Settings → Advanced).", http.StatusForbidden)
 			return
 		}
 		s.keyLockout.Succeed("ip:" + ipKey)
@@ -142,5 +142,5 @@ func allowed(list []netip.Prefix, a netip.Addr) bool {
 
 func tooMany(w http.ResponseWriter, retry time.Duration) {
 	w.Header().Set("Retry-After", fmt.Sprint(int(math.Ceil(retry.Seconds()))))
-	http.Error(w, "Session Gate: too many requests, slow down.", http.StatusTooManyRequests)
+	http.Error(w, "Sesame: too many requests, slow down.", http.StatusTooManyRequests)
 }
