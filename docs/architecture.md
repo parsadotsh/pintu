@@ -470,6 +470,45 @@ authentication failures. An entry has:
 
 Output content is not logged. The newest 50,000 entries are kept.
 
+### 9.2 The owner's own MCP servers (`internal/router`)
+
+Sesame can offer the tools of the owner's local MCP servers (a Discord
+bridge, Paseo, a notes app) through its one connector, behind the same
+session approval. Sesame is each server's MCP client:
+
+* **stdio servers** are commands Sesame starts: found on the login shell's
+  PATH (an app opened from Finder only has `/usr/bin:/bin`), with their env
+  vars, in their own process group (stopping one stops what it started).
+  Their stderr is kept (last 200 lines) for the Tools page's log.
+* **HTTP servers** must be on this computer (`localhost`); streamable HTTP,
+  with SSE as a fallback.
+* **Adding:** paste a command, an `mcpServers` JSON block or a URL; or import
+  from Claude Desktop, Claude Code (user-level servers) and Cursor. Their
+  configs are only read. Every server is started and its tools listed before
+  it's saved ("Save anyway" keeps one that fails).
+* **Names Claude sees:** a tool keeps its own name unless Sesame or an
+  earlier server has it; then it is `<server>__<tool>`. Names are given out
+  over every tool a server last listed (kept in its config), whether the
+  tool or server is on or not, so switching something off never renames
+  anything else. Titles are `<Server>: <Tool>`; the server's annotations
+  (read-only, destructive) are kept, so Claude's per-tool "Always allow"
+  works.
+* **Calls:** every routed tool gets a required `session_token`. Sesame checks
+  it like its own tools' (§5), removes it, and forwards the call. A server
+  that has stopped keeps its tools listed and is restarted once on the next
+  call; if that fails, Claude gets a plain error that names the server.
+* **Audit:** each call is logged with the server, the tool, a short form of
+  the arguments (300 characters at most) and the outcome. Results are not
+  logged.
+* **Claude's tool list:** Claude.ai fetches it when a chat starts. Sesame
+  remembers when Claude last called `tools/list` and when the routed tools
+  last changed, and tells the owner when Claude hasn't seen the latest.
+* **Secrets:** env vars and headers live in the server's record, which is
+  sealed in the database (§8). The Tools page only gets their names;
+  showing a value needs Touch ID.
+* **Approval** covers everything: "If you approve" names the servers a
+  session would also reach.
+
 ## 10. Threats and mitigations
 
 | threat | mitigation |
@@ -492,6 +531,8 @@ Output content is not logged. The newest 50,000 entries are kept.
 | Database tampering | AEAD detects modified, moved or renumbered rows; whoever can read the keychain can forge rows (below) |
 | Same-user local malware | **out of scope** (see below) |
 | Database rollback (resurrecting a removed passkey) | not mitigated in v1 |
+| A routed MCP server is called without approval | its tools need the session token like Sesame's own; the OAuth token alone never reaches them |
+| A routed server misbehaves (prompt injection in results, crashes) | results go to Claude as the server returned them, as in any MCP client; crashes are contained to that server; the owner chose to add it |
 
 Same-user local malware can already do anything the owner can. In particular,
 `zalando/go-keyring` on macOS shells out to `/usr/bin/security`. The keychain

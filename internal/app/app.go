@@ -29,6 +29,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/mcpserver"
 	"github.com/parsadotsh/session-gate/internal/netx"
 	"github.com/parsadotsh/session-gate/internal/oauth"
+	"github.com/parsadotsh/session-gate/internal/router"
 	"github.com/parsadotsh/session-gate/internal/secrets"
 	"github.com/parsadotsh/session-gate/internal/store"
 	"github.com/parsadotsh/session-gate/internal/tools"
@@ -90,6 +91,7 @@ type App struct {
 	tools   *tools.Tools
 	totp    *totp.Authenticator
 	network network
+	servers *router.Router // the owner's MCP servers
 
 	shell       *desktop.App // nil when headless
 	trayMu      sync.Mutex
@@ -123,6 +125,10 @@ func Run(ctx context.Context, opts Options) error {
 	defer a.db.Close()
 	a.stop = cancel
 	appForHarness = a
+	if err := a.servers.Start(); err != nil {
+		a.logger.Error("starting MCP servers", "err", err)
+	}
+	defer a.servers.Close()
 
 	errc := make(chan error, 1)
 	go func() { errc <- a.network.Run(ctx, a.router()) }()
@@ -238,6 +244,7 @@ func (a *App) uiDeps() localui.Deps {
 		DataDir: a.opts.DataDir, ApprovalPage: a.cfg.ApprovalPage,
 		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
 		OnChanged: a.updateTray,
+		Router:    a.servers, ToolsListedAt: a.mcp.ToolsListedAt,
 	}
 }
 
@@ -299,7 +306,12 @@ func build(opts Options) (*App, error) {
 	}
 	a.web = webapp.New(webapp.Options{Gate: a.gate, Audit: a.audit, DB: db, Logger: logger, PathSecret: appSecret,
 		TailnetOnly: cfg.ApprovalPage == config.ApprovalTailnet, TouchID: touchIDAvailable,
-		ComputerName: computerName()})
+		ComputerName: computerName(), ToolServers: func() []string {
+			if a.servers == nil {
+				return nil
+			}
+			return a.servers.Names()
+		}})
 	a.web.OnEnrolled(a.updateTray)
 
 	switch {
@@ -348,10 +360,17 @@ func build(opts Options) (*App, error) {
 	allow, _ := cfg.AllowedPrefixes()
 	a.tools = tools.New(tcfg)
 	a.pruneOutputs() // remove leftovers from sessions that ended while we were not running
+	// The owner's own MCP servers: their tools are offered through Sesame,
+	// behind the same session approval.
+	a.servers = router.New(router.Options{DB: db, Logger: logger, Version: opts.Version, OnChange: func() {
+		if a.mcp != nil {
+			a.mcp.SyncRouted()
+		}
+	}})
 	a.mcp = mcpserver.New(mcpserver.Options{
 		Gate: a.gate, Tools: a.tools, Audit: a.audit, TOTP: a.totp, Logger: logger,
 		Credentials: a.conn.Credentials, OAuth: oauthVerifier{a.oauth}, Allowlist: allow, Approvers: a.approvers,
-		RequestURL: a.web.RequestURL, Version: opts.Version,
+		RequestURL: a.web.RequestURL, Version: opts.Version, Router: a.servers,
 	})
 
 	logger.Info("Sesame started", "version", opts.Version, "mode", cfg.Mode, "data", opts.DataDir,

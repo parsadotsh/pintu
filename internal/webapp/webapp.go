@@ -66,7 +66,9 @@ type Options struct {
 	TouchID func() bool
 	// ComputerName is shown on the request page ("Let Claude use …?").
 	ComputerName string
-	Now          func() time.Time
+	// ToolServers names the owner's MCP servers a session would also cover.
+	ToolServers func() []string
+	Now         func() time.Time
 }
 
 // App is the approval page. It implements http.Handler for paths under

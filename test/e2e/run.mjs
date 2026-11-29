@@ -11,7 +11,7 @@ import { chromium, webkit } from "playwright";
 import { join } from "node:path";
 import { rmSync } from "node:fs";
 import assert from "node:assert/strict";
-import { Harness, build, sleep, registerClient, authorizeURL, exchangeCode, MCP, totp, audit, ensureDir, root } from "./lib.mjs";
+import { Harness, build, buildFakeMCP, fakeHome, sleep, registerClient, authorizeURL, exchangeCode, MCP, totp, audit, ensureDir, root } from "./lib.mjs";
 
 const shots = ensureDir(join(root, "test", "e2e", "shots"));
 for (const f of ["light", "dark"]) rmSync(join(shots, f), { recursive: true, force: true });
@@ -57,7 +57,10 @@ async function authenticator(page, credentials = []) {
 async function main() {
   console.log("Building the harness…");
   build(bin);
-  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891" });
+  const fakemcp = join(root, "test", "e2e", ".fakemcp");
+  buildFakeMCP(fakemcp);
+  // Other apps' MCP configs (for the import flow) come from a made-up home.
+  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891", env: { SESAME_HARNESS_HOME: fakeHome(fakemcp) } });
   const launch = await hs.start();
   // Microsoft Edge (Chromium) if Playwright's own Chromium isn't installed.
   const browser = await chromium.launch(process.env.CHANNEL === "chromium" ? {} : { channel: process.env.CHANNEL || "msedge" });
@@ -359,6 +362,91 @@ async function main() {
     await c2.waitForURL(/claude\.ai/, { timeout: 8000 });
     assert.ok(!p4.url().includes("claude.ai"), "phone stays on Sesame");
     ok("approved on the phone; the computer's browser went back to Claude");
+
+    // ---------- tools: the owner's MCP servers ----------
+    console.log("\nTools");
+    await mac.bringToFront();
+    await mac.click('.navi:has-text("Tools")');
+    await mac.waitForSelector("text=No MCP servers added yet");
+    await mac.waitForSelector(".discover");
+    assert.match(await mac.locator(".discover").textContent(), /Found 2 MCP servers on this Mac.*From Claude Desktop and Claude Code/);
+    await shot(mac, "tools-empty");
+    await mac.click("text=Review & import…");
+    await mac.waitForSelector("dialog.sheet");
+    assert.equal(await mac.locator("dialog.sheet .row.pick.off").count(), 1, "the remote server can't be imported");
+    await shot(mac, "tools-import");
+    await mac.click("dialog.sheet >> text=Import 2 servers");
+    await mac.waitForFunction(() => document.querySelectorAll(".row.srv .dot.ok").length === 2, null, { timeout: 20000 });
+    ok("imported two servers from Claude Desktop and Claude Code; both running");
+    let listed = (await claude.rpc("tools/list", {})).tools.map((t) => t.name);
+    for (const n of ["post_message", "list_channels", "chat__read_file", "notes__post_message", "read_file"]) assert.ok(listed.includes(n), "Claude sees " + n + ": " + listed);
+    const post = (await claude.rpc("tools/list", {})).tools.find((t) => t.name === "post_message");
+    assert.equal(post.title, "Chat: Post message");
+    assert.ok(post.inputSchema.required.includes("session_token"));
+    ok("Claude sees the servers' tools by name; clashes are renamed; each needs session_token");
+    await mac.click('.srv-main:has-text("Chat")');
+    await mac.waitForSelector("text=Exposed as chat__read_file to avoid a name clash with Sesame.");
+    await shot(mac, "tools-server");
+    // Turning a tool off takes it away from Claude.
+    await mac.locator('.tool:has-text("Delete message") input').click();
+    await mac.waitForSelector('.tool.off:has-text("Delete message")');
+    listed = (await claude.rpc("tools/list", {})).tools.map((t) => t.name);
+    assert.ok(!listed.includes("delete_message") && listed.includes("notes__delete_message"), "switched-off tool gone: " + listed);
+    ok("a tool switched off is gone from Claude's list");
+    // Its env secret stays hidden until Touch ID.
+    await mac.click('.srv-body >> text=Edit');
+    await mac.waitForSelector("dialog.sheet");
+    assert.equal(await mac.locator("dialog.sheet .kv-row .v").inputValue(), "");
+    await mac.click("dialog.sheet >> text=Show saved values");
+    await mac.waitForFunction(() => document.querySelector("dialog.sheet .kv-row .v").value === "s3cret-token");
+    await mac.click("dialog.sheet >> text=Cancel");
+    ok("saved secrets show only after Touch ID");
+    // Add one by pasting its command.
+    await mac.click("text=Add server");
+    await mac.locator("dialog.sheet textarea").fill(`CAL_TOKEN=abc ${fakemcp} -name calendar`);
+    await mac.locator("dialog.sheet textarea").dispatchEvent("paste");
+    await mac.waitForSelector("text=Filled in from your pasted command.");
+    assert.equal(await mac.locator("dialog.sheet .kv-row").count(), 1);
+    await mac.locator("dialog.sheet .field input").first().fill("Calendar");
+    await shot(mac, "tools-add");
+    await mac.click("dialog.sheet >> text=Test & add");
+    await mac.waitForSelector("dialog.sheet", { state: "detached", timeout: 20000 });
+    await mac.waitForSelector('.srv-main:has-text("Calendar")');
+    ok("added a server by pasting its command");
+    // One that can't start: a clear error, and a way to save it anyway.
+    await mac.click("text=Add server");
+    await mac.locator("dialog.sheet textarea").fill("sesame-no-such-mcp-xyz --stdio");
+    await mac.locator("dialog.sheet textarea").dispatchEvent("paste");
+    await mac.waitForSelector("text=Filled in from your pasted command.");
+    await mac.click("dialog.sheet >> text=Test & add");
+    await mac.waitForSelector("text=Couldn't find “sesame-no-such-mcp-xyz”");
+    assert.ok(await mac.locator("dialog.sheet >> text=Save anyway").isVisible());
+    await shot(mac, "tools-add-failed");
+    await mac.click("dialog.sheet >> text=Cancel");
+    ok("a server that can't start says why");
+    // Claude hasn't fetched the new list yet: Sesame says so until it does.
+    await mac.waitForSelector("text=Claude hasn't picked up your latest tool changes yet.");
+    await shot(mac, "tools-stale");
+    await claude.rpc("tools/list", {});
+    await mac.waitForSelector("text=Claude hasn't picked up", { state: "detached", timeout: 8000 });
+    ok("the refresh note goes away once Claude lists the tools");
+    // Claude uses a routed tool in its session.
+    res = await claude.call("post_message", { session_token: token, channel: "sesame", text: "Deploy is done" });
+    assert.ok(!res.isError && res.text === "Posted to #sesame: Deploy is done", res.text);
+    res = await claude.call("list_channels", {});
+    assert.ok(res.isError && /session_token/.test(res.text), "no token, no call: " + res.text);
+    await mac.click('.navi:has-text("All activity")');
+    await mac.click(".seg >> text=Tools");
+    await mac.waitForSelector('.log-tbl .tr:has-text("Post message")');
+    assert.match(await mac.locator(".log-tbl .tr").first().textContent(), /Chat.*Post message.*channel="sesame"/);
+    await shot(mac, "activity-tools");
+    ok("a routed call runs in the session and shows in the activity log");
+    await mac.click('.navi:has-text("Tools")');
+    if (await mac.locator('.srv-main:has-text("Calendar")').getAttribute("aria-expanded") !== "true") await mac.click('.srv-main:has-text("Calendar")');
+    await mac.click('.srv-body:has-text("calendar") >> text=Remove');
+    await mac.click("dialog.ask button.primary");
+    await mac.waitForSelector('.srv-main:has-text("Calendar")', { state: "detached" });
+    ok("removed a server");
 
     // ---------- settings ----------
     console.log("\nSettings");

@@ -16,7 +16,12 @@ it in one of these ways:
   in voice chats.
 
 Use whichever is handy; the first one approves the request, and Claude
-carries on by itself. Sessions end after an hour idle (12 hours at most),
+carries on by itself.
+
+**Your own MCP servers too.** On the Tools page, add the MCP servers you
+already use (paste a command or import them from Claude Desktop, Claude
+Code or Cursor). Claude gets their tools by name, through the same
+connector, behind the same session approval. Sessions end after an hour idle (12 hours at most),
 and you can end them at any time. Everything Claude does is in the activity
 log.
 

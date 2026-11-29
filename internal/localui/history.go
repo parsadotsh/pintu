@@ -28,6 +28,7 @@ type SessionSummary struct {
 	IdleEndsAt  *time.Time `json:"idle_ends_at,omitempty"`
 	EndsAt      *time.Time `json:"ends_at,omitempty"`
 	Commands    int        `json:"commands"`
+	Tools       int        `json:"tools"` // calls to the owner's own MCP servers
 	Reads       int        `json:"reads"`
 	Writes      int        `json:"writes"`
 }
@@ -122,6 +123,10 @@ func (s *Server) history(since time.Time) ([]SessionSummary, error) {
 					ss.Reads++
 				case "write_file":
 					ss.Writes++
+				default:
+					if e.Detail["server"] != nil && e.Outcome != audit.OutcomeDenied {
+						ss.Tools++
+					}
 				}
 			}
 		case audit.EventSessionEnded:

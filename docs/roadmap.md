@@ -17,10 +17,7 @@ before that.
 * **Read-only command tool.** Shell commands under `sandbox-exec` with file
   writes denied (except a temp folder), optionally no network, so reads don't
   need the write window.
-* **Sesame as an MCP gateway.** Proxy the owner's local MCP servers under
-  their real tool names, each with a `session_token` that Sesame checks and
-  strips. The OAuth token must not count as approval (it is shared by every
-  chat on the account).
+* ~~**Sesame as an MCP gateway.**~~ Done: the Tools page (architecture §9.2).
 * **On-screen overlay** showing each command and file access live.
 * **Windows Hello** for local approval; polkit on Linux.
 * Maybe: ntfy for phone notifications.

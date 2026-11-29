@@ -15,10 +15,32 @@ export function build(out) {
     { cwd: root, stdio: ["ignore", "inherit", "pipe"] });
 }
 
+// buildFakeMCP builds the pretend chat app's MCP server (test/fakemcp).
+export function buildFakeMCP(out) {
+  execFileSync("go", ["build", "-o", out, "./test/fakemcp"], { cwd: root, stdio: ["ignore", "inherit", "pipe"] });
+}
+
+// fakeHome makes a home folder whose Claude Desktop and Claude Code configs
+// list MCP servers, for the import flow.
+export function fakeHome(fakemcp) {
+  const home = mkdtempSync(join(tmpdir(), "sesame-home-"));
+  const desktop = process.platform === "darwin" ? join(home, "Library", "Application Support", "Claude") : join(home, ".config", "Claude");
+  mkdirSync(desktop, { recursive: true });
+  writeFileSync(join(desktop, "claude_desktop_config.json"), JSON.stringify({ mcpServers: {
+    "chat-mcp": { command: fakemcp, args: ["-name", "chat"], env: { FAKEMCP_TOKEN: "s3cret-token" } },
+    notion: { url: "https://mcp.notion.com/mcp" },
+  } }, null, 2));
+  writeFileSync(join(home, ".claude.json"), JSON.stringify({ numStartups: 4, mcpServers: {
+    notes: { type: "stdio", command: fakemcp, args: ["-name", "notes"] },
+  } }, null, 2));
+  return home;
+}
+
 // Harness is a running Sesame (harness build) in a fresh data folder.
 export class Harness {
-  constructor(bin, { port, control }) {
+  constructor(bin, { port, control, env = {} }) {
     this.bin = bin;
+    this.env = env;
     this.port = port;
     this.control = "http://" + control;
     this.controlAddr = control;
@@ -30,7 +52,7 @@ export class Harness {
 
   start() {
     this.proc = spawn(this.bin, ["--headless", "--data-dir", this.dir, "--secrets", "file"], {
-      env: { ...process.env, SESAME_HARNESS_CONTROL: this.controlAddr },
+      env: { ...process.env, ...this.env, SESAME_HARNESS_CONTROL: this.controlAddr },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const onData = (d) => {
@@ -165,7 +187,8 @@ export async function audit(page) {
     if (document.documentElement.scrollWidth > window.innerWidth + 1) problems.push(`horizontal scroll (${document.documentElement.scrollWidth} > ${window.innerWidth})`);
     const text = document.body.innerText;
     for (const bad of ["undefined", "NaN", "[object Object]", "null", "Session Gate"]) {
-      if (new RegExp("\\b" + bad.replace(/[[\]]/g, "\\$&") + "\\b").test(text)) problems.push(`text contains "${bad}"`);
+      const m = new RegExp("\\b" + bad.replace(/[[\]]/g, "\\$&") + "\\b").exec(text);
+      if (m) problems.push(`text contains "${bad}": …${text.slice(Math.max(0, m.index - 50), m.index + 20).replace(/\s+/g, " ")}`);
     }
     for (const el of document.querySelectorAll("[hidden]")) {
       if (getComputedStyle(el).display !== "none") problems.push("hidden element shown: " + el.id);

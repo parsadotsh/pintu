@@ -568,7 +568,7 @@ function stepDone(s, list) {
           row(okSt(), label("Connected to Claude", g ? "Approved with " + (viaShort[g.approved_via] || g.approved_via) : "")),
           row(okSt(), k.length ? label("Passkey ready", k[k.length - 1].device) : label(`${W.local} on ${W.computer}`, "Add a passkey anytime in Settings"))),
         s.totp.enrolled ? null : h("p", { class: "tip" }, icon("info"), h("span", {}, "Use voice chats? Add an ", h("b", {}, "authenticator app"), " in Settings to approve by speaking a 6-digit code."))))],
-    bbar: [msg(desktop ? `Sesame stays in the ${W.tray}. Requests open it automatically.` : ""),
+    bbar: [msg(desktop ? `Sesame stays in the ${W.tray}. Requests open automatically.` : ""),
       h("button", { class: "btn primary", type: "button", onclick: () => { mode = "app"; ui.sel = "all"; render(); } }, "Open Dashboard", icon("arrowRight"))],
   };
 }
@@ -602,11 +602,12 @@ function earlierList(s) {
   return hist.filter((x) => !running.has(x.id) && x.ended && new Date(x.ended).getTime() >= startOfToday())
     .sort((a, b) => new Date(b.ended) - new Date(a.ended)).slice(0, 8);
 }
-const actions = (x) => (x.commands || 0) + (x.reads || 0) + (x.writes || 0);
+const actions = (x) => (x.commands || 0) + (x.reads || 0) + (x.writes || 0) + (x.tools || 0);
 const sessTitle = (x) => x.reason || "Session " + (x.request_code || x.code || "");
 
 function select(sel) {
   if (sel !== ui.sel) for (const k of Object.keys(notes)) delete notes[k];
+  if (sel === "tools" && ui.sel !== "tools") loadDiscover();
   ui.sel = sel;
   if (sel.startsWith("sess:")) loadSession(sel.slice(5));
   render();
@@ -635,6 +636,7 @@ function appSide(s) {
       early.map((x) => navi("sess:" + x.id, h("span", { class: "hollow" }), sessTitle(x),
         `Ended ${clock(x.ended)} · ${plural(actions(x), "action", "actions")}`, { cls: "ended" }))] : null,
     h("div", { class: "side-spacer" }),
+    toolsNavi(),
     h("button", { class: "navi settings-row" + (ui.sel === "settings" ? " on" : ""), type: "button", onclick: () => select("settings") },
       icon("sliders"), h("span", { class: "t" }, "Settings"), h("span", { class: "kbd" }, W.settingsKey)),
     sideFoot(s),
@@ -648,8 +650,9 @@ function renderApp() {
   for (const r of wait) {
     if (!ui.seen.has(r.id)) {
       ui.seen.add(r.id);
-      // A new request: show it, unless the owner is busy elsewhere.
-      if (ui.sel === "all" || ui.sel.startsWith("sess:")) ui.sel = "req:" + r.id;
+      // A new request: show it, unless the owner is in the middle of
+      // something (a dialog, or another request).
+      if (!ui.sel.startsWith("req:") && !document.querySelector("dialog[open]")) ui.sel = "req:" + r.id;
     }
   }
   if (ui.sel.startsWith("req:") && !wait.some((r) => "req:" + r.id === ui.sel)) {
@@ -659,10 +662,11 @@ function renderApp() {
     if (started) loadSession(started.id);
   }
   patch($("side"), JSON.stringify(["app", ui.sel, wait.map((r) => [r.id, r.reason]), (s.sessions || []).map((x) => [x.id, x.idle_expires_at]),
-    hist.map((x) => [x.id, x.ended, actions(x)]), status(s), s.network.machine, W.settingsKey]), () => appSide(s));
+    hist.map((x) => [x.id, x.ended, actions(x)]), status(s), s.network.machine, W.settingsKey, toolsBadge()]), () => appSide(s));
 
   let v;
   if (ui.sel === "settings") v = viewSettings(s);
+  else if (ui.sel === "tools") v = viewTools(s);
   else if (ui.sel.startsWith("req:")) v = viewRequest(s, wait.find((r) => "req:" + r.id === ui.sel));
   else if (ui.sel.startsWith("sess:")) v = viewSession(s, ui.sel.slice(5));
   else v = viewAll(s);
@@ -680,10 +684,13 @@ const ACT = {
 };
 function actOf(e) {
   const k = e.tool || e.event;
+  if (e.tool && !ACT[e.tool] && e.detail && e.detail.server) {
+    return { ic: "plug", verb: e.detail.server, tone: e.outcome === "error" || e.outcome === "denied" ? "bad" : "" };
+  }
   let [ic, verb, tone] = ACT[k] || ["info", e.event];
   if (k === "connection") {
     const t = e.summary || "";
-    if (e.outcome === "denied" || /denied|refused/i.test(t)) { verb = "Refused"; tone = "bad"; }
+    if (e.outcome === "denied" || /denied|refused/i.test(t)) { verb = "Denied"; tone = "bad"; }
     else if (/disconnect|revok/i.test(t)) { ic = "logOut"; verb = "Disconnected"; }
     else if (/registered/i.test(t)) verb = "Registered";
     else if (/approved/i.test(t)) { ic = "shield"; verb = "Approved"; tone = "gold"; }
@@ -700,6 +707,10 @@ function details(e) {
   if (d.error) extra.push(d.error);
   if (e.duration_ms >= 1000) extra.push((e.duration_ms / 1000).toFixed(e.duration_ms >= 10000 ? 0 : 1) + " s");
   const x = extra.length ? h("span", { class: "x" }, extra.join(" · ")) : null;
+  if (e.tool && !ACT[e.tool] && d.server) {
+    const more = [d.args, d.error].filter(Boolean).join(" · ");
+    return [h("span", { class: "tool-title" }, d.title || d.tool), more ? h("span", { class: "x mono" }, more) : null, x];
+  }
   if (e.tool === "run_command") return [h("code", {}, d.command || e.summary), x];
   if (e.tool === "read_file" || e.tool === "write_file") return [h("code", {}, d.path || e.summary), x];
   if (e.event === "session_approved" || e.event === "session_started") {
@@ -741,6 +752,7 @@ const KINDS = {
   all: () => true,
   commands: (e) => e.tool === "run_command",
   files: (e) => e.tool === "read_file" || e.tool === "write_file",
+  tools: (e) => e.event === "tool_call" && !!(e.detail && e.detail.server),
   approvals: (e) => ["session_requested", "session_approved", "session_denied", "session_started", "connection"].includes(e.event) && !e.tool,
 };
 const act = { items: [], more: false, top: -1, loading: false };
@@ -768,7 +780,7 @@ function viewAll(s) {
   const f = KINDS[ui.filter];
   const q = ui.query.trim().toLowerCase();
   const items = act.items.filter((e) => f(e) && (!q || JSON.stringify([e.summary, e.detail, sessionName(e)]).toLowerCase().includes(q)));
-  const seg = h("div", { class: "seg", role: "tablist" }, [["all", "All"], ["commands", "Commands"], ["files", "Files"], ["approvals", "Approvals"]].map(([k, t]) =>
+  const seg = h("div", { class: "seg", role: "tablist" }, [["all", "All"], ["commands", "Commands"], ["files", "Files"], ...(hist.some((x) => x.tools) || (tl.data && tl.data.servers.length) ? [["tools", "Tools"]] : []), ["approvals", "Approvals"]].map(([k, t]) =>
     h("button", { type: "button", role: "tab", class: ui.filter === k ? "on" : "", "aria-selected": ui.filter === k ? "true" : "false", onclick: () => { ui.filter = k; render(); } }, t)));
   const showTry = !ui.tryDismissed && !hist.length && !(s.sessions || []).length;
   const prompt = `Use Sesame to check what's on ${W.my}.`;
@@ -800,13 +812,15 @@ function viewRequest(s, r) {
   const idle = s.limits.idle_seconds, max = s.limits.max_seconds;
   const today = hist.filter((x) => new Date(x.started).getTime() >= startOfToday()).slice(0, 5);
   return {
-    key: ["req", r.id, s.touch_id.available, today.map((x) => [x.id, x.active])],
+    key: ["req", r.id, s.touch_id.available, today.map((x) => [x.id, x.active]), s.tool_servers],
     title: r.kind === "connect" ? "Connection request" : "Session request",
     tb: [h("span", { class: "meta" }, icon("clock"), h("span", {}, "Expires ", live("until", r.expires_at)))],
     pane: [
       requestCard(r, r.kind, s),
       r.kind === "session" ? sec("If you approve", null, h("div", { class: "group icons" },
-        row(tile("terminal"), label("Claude can run commands and read or write files with your permissions.")),
+        row(tile("terminal"), label((s.tool_servers || []).length
+          ? `Claude can run commands, read or write files, and use ${serversPhrase(s.tool_servers)} with your permissions.`
+          : "Claude can run commands and read or write files with your permissions.")),
         row(tile("timer"), label(`Ends after ${duration(idle)} idle, or ${duration(max)} at most.`)),
         row(tile("stop"), label(desktop ? `You can end it anytime, here or from the ${W.tray}.` : "You can end it anytime, here.")))) : null,
       r.kind === "session" && today.length ? sec("Earlier requests from Claude today", null, h("div", { class: "group" }, today.map((x) =>
@@ -839,7 +853,7 @@ function viewSession(s, id) {
   const counter = (ic, n, one, many) => h("div", { class: "counter" }, tile(ic), h("div", {}, h("b", {}, String(n)), h("span", {}, n === 1 ? one : many)));
   const lastUsed = x.last_used_at || x.last_used;
   return {
-    key: ["sess", id, x.active, x.ended, x.idle_expires_at, x.commands, x.reads, x.writes, items && items.length, items && items[0] && items[0].seq],
+    key: ["sess", id, x.active, x.ended, x.idle_expires_at, x.commands, x.reads, x.writes, x.tools, items && items.length, items && items[0] && items[0].seq],
     title: [h("span", { class: "selectable" }, sessTitle(x)), h("span", { class: "tag" + (x.active ? " ok" : "") }, x.active ? "Active" : "Ended")],
     tb: [h("span", { class: "meta" }, x.active ? `Ends ${clock(x.idle_expires_at)} if idle` : x.ended ? "Ended " + clock(x.ended) : ""), end],
     paneClass: "flush",
@@ -855,7 +869,8 @@ function viewSession(s, id) {
         h("div", { class: "group counters" },
           counter("terminal", x.commands || 0, "command", "commands"),
           counter("fileText", x.reads || 0, "file read", "files read"),
-          counter("filePen", x.writes || 0, "file written", "files written"))),
+          counter("filePen", x.writes || 0, "file written", "files written"),
+          x.tools ? counter("plug", x.tools, "tool call", "tool calls") : null)),
       items === null ? h("div", { class: "log-empty" }, h("span", { class: "waiting center-row" }, spinner(), "Loading…"))
         : items.length ? h("div", { class: "log-tbl" }, table(items, { withSession: false }))
           : h("p", { class: "log-empty" }, x.active ? "Session started. Commands and file access appear here live." : "Nothing happened in this session."),
@@ -1068,7 +1083,7 @@ function renderErased() {
   $("side").replaceChildren(h("div", { class: "side-top" }), h("div", { class: "brand" }, mark(), h("b", {}, "Sesame")),
     h("div", { class: "side-foot" }, h("span", { class: "dot gold pulse" }), h("div", { class: "who" }, h("b", {}, "Restarting"))));
   show({
-    key: "erased", title: "Sesame was erased", paneClass: "center-pane",
+    key: "erased", title: "", paneClass: "center-pane",
     pane: [h("div", { class: "erased" },
       h("div", { class: "seal" }, icon("check")),
       h("h2", { class: "mt-16" }, "Sesame was erased"),
@@ -1076,6 +1091,350 @@ function renderErased() {
       h("p", { class: "foot mt-16" }, "To finish cleaning up in Tailscale, remove the old machine and (if nothing else uses Funnel) the funnel lines in your policy."),
       h("div", { class: "actions center-row" }, ext(s.fix.machines_url, "Tailscale machines", "btn small"), ext(s.fix.policy_url, "Access controls", "btn small")))],
   });
+}
+
+// ---------- app: tools (the owner's MCP servers) ----------
+
+const tl = { data: null, found: null, open: new Set(), logs: {}, dismissed: "" };
+try { tl.dismissed = localStorage.getItem("sesame_discover_dismissed") || ""; } catch { /* ignore */ }
+
+async function loadTools() {
+  try { tl.data = await api("tools"); } catch { /* keep the last */ }
+}
+async function loadDiscover() {
+  try { tl.found = (await api("tools/discover")).found || []; } catch { tl.found = []; }
+  render();
+}
+const importable = () => (tl.found || []).filter((f) => !f.already && !f.unsupported);
+const discoverSig = () => importable().map((f) => f.source + "/" + f.key).sort().join("|");
+const attention = (v) => v.enabled && (v.status === "error" || v.status === "offline");
+
+// "Discord", "Discord and Paseo", "Discord, Paseo and Notes", "Discord, Paseo and 2 more"
+function serversPhrase(names) {
+  if (names.length <= 1) return names[0] || "";
+  if (names.length === 2) return names.join(" and ");
+  if (names.length === 3) return `${names[0]}, ${names[1]} and ${names[2]}`;
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
+
+function toolsBadge() {
+  const sv = tl.data ? tl.data.servers : [];
+  return [sv.length, sv.some(attention)];
+}
+
+function toolsNavi() {
+  const sv = tl.data ? tl.data.servers : [];
+  const warn = sv.some(attention);
+  return h("button", { class: "navi" + (ui.sel === "tools" ? " on" : ""), type: "button", onclick: () => select("tools") },
+    icon("plug"), h("span", { class: "t" }, "Tools"),
+    warn ? h("span", { class: "dot err", title: "A server needs attention" }) : sv.length ? h("span", { class: "kbd" }, String(sv.length)) : null);
+}
+
+const shellQuote = (w) => /^[A-Za-z0-9_@%+=:,./~-]+$/.test(w) ? w : "'" + w.replace(/'/g, "'\\''") + "'";
+const commandLine = (v) => [v.command, ...(v.args || [])].filter((x) => x != null && x !== "").map(shellQuote).join(" ");
+const hostOf = (u) => { try { return new URL(u).host; } catch { return u; } };
+
+function statusText(v) {
+  switch (v.status) {
+    case "ready": {
+      const on = v.tools.filter((t) => t.enabled).length;
+      return on === v.tools.length ? plural(on, "tool", "tools") : `${on} of ${v.tools.length} tools`;
+    }
+    case "starting": return "Starting…";
+    case "offline": return "Offline";
+    case "error": return "Stopped";
+    case "empty": return "No tools found";
+    default: return "Off";
+  }
+}
+const statusTone = { ready: "ok", starting: "gold", offline: "gold", error: "err", empty: "gold", off: "" };
+
+function viewTools(s) {
+  const d = tl.data;
+  const servers = d ? d.servers : [];
+  const imp = importable();
+  const showDiscover = imp.length > 0 && discoverSig() !== tl.dismissed;
+  const sources = [...new Set(imp.map((f) => f.source))];
+  const addBtn = (cls = "btn primary small") => h("button", { class: cls, type: "button", onclick: () => openServerForm(null) }, icon("plus"), "Add server");
+  const importBtn = (cls = "btn small") => h("button", { class: cls, type: "button", onclick: () => openImport() }, icon("download"), "Import…");
+  return {
+    key: ["tools", d, tl.found && discoverSig(), tl.dismissed, [...tl.open], tl.logs],
+    tbKey: "tools",
+    title: "Tools",
+    tb: [importBtn(), addBtn()],
+    pane: [
+      h("p", { class: "lead-line" }, "Everything Claude can use once you approve a session."),
+      d && d.stale ? h("div", { class: "callout warn mb-16" }, icon("info"), h("span", {},
+        h("b", {}, "Claude hasn't picked up your latest tool changes yet. "),
+        "Start a new chat in Claude — or if the new tools don't appear, toggle Sesame off and on in Customize → Connectors.")) : null,
+      showDiscover ? h("div", { class: "group icons discover" }, row(tile("download"),
+        label(`Found ${plural(imp.length, "MCP server", "MCP servers")} on ${W.computer}`, "From " + serversPhrase(sources)),
+        h("span", { class: "side" },
+          h("button", { class: "btn quiet small", type: "button", onclick: () => { tl.dismissed = discoverSig(); remember("sesame_discover_dismissed", tl.dismissed); render(); } }, "Dismiss"),
+          h("button", { class: "btn primary small", type: "button", onclick: () => openImport() }, "Review & import…")))) : null,
+      sec("Built-in", null, h("div", { class: "group icons" }, row(tile("laptop"),
+        label(W.Computer, "Run shell commands, read files, and write files with your permissions."),
+        h("span", { class: "val faint" }, "Always on · 3 tools")))),
+      sec("MCP servers", servers.length ? plural(servers.length, "server", "servers") : null,
+        !d ? h("div", { class: "group" }, row(h("span", { class: "waiting" }, spinner(), "Loading…")))
+          : servers.length ? h("div", { class: "group servers" }, servers.map(serverRow))
+            : h("div", { class: "group empty-servers" },
+              h("div", { class: "empty-in" }, tile("plug"), h("b", {}, "No MCP servers added yet"),
+                h("p", {}, "Connect your local MCP servers (like Discord, Paseo, or Obsidian) so Claude can use their tools by name behind the same Sesame approval."),
+                h("div", { class: "actions center-row" }, importBtn("btn"), addBtn("btn primary"))))),
+    ],
+  };
+}
+
+function serverRow(v) {
+  const open = tl.open.has(v.id);
+  const toggle = () => { if (open) tl.open.delete(v.id); else tl.open.add(v.id); render(); };
+  const sw = h("input", { type: "checkbox", role: "switch", checked: v.enabled, "aria-label": `Use ${v.name}` });
+  sw.onchange = async () => {
+    try { await api(`tools/servers/${encodeURIComponent(v.id)}/enable`, { on: sw.checked }); } catch (e) { toast(e.message, "err"); }
+    await loadTools(); render();
+  };
+  const where = v.transport === "http" ? hostOf(v.url) : commandLine(v);
+  return [
+    h("div", { class: "row srv" + (open ? " open" : "") },
+      h("span", { class: "dot " + (statusTone[v.status] || "") + (v.status === "starting" ? " pulse" : "") }),
+      h("button", { class: "srv-main", type: "button", onclick: toggle, "aria-expanded": open ? "true" : "false" },
+        h("span", { class: "t" }, v.name),
+        h("span", { class: "s" }, statusText(v), " · ", h("code", {}, where))),
+      h("label", { class: "switch" }, sw, h("span", { class: "knob", "aria-hidden": "true" })),
+      h("button", { class: "btn quiet small chev", type: "button", onclick: toggle, "aria-label": open ? "Hide details" : "Show details" }, icon(open ? "chevronDown" : "chevronRight"))),
+    open ? serverBody(v) : null,
+  ];
+}
+
+function serverWarning(v) {
+  switch (v.status) {
+    case "empty": return "Connected, but this server reported no tools. It may need a sign-in or an API key in its environment variables.";
+    case "offline": return v.detail || `Can't reach ${v.url}. Make sure the server is running, then click Retry.`;
+    case "error": return /[.!?]$/.test(v.detail || "") ? v.detail : `This server stopped unexpectedly (${v.detail || "no details"}).`;
+  }
+  return "";
+}
+
+function serverBody(v) {
+  const id = encodeURIComponent(v.id);
+  const warn = v.enabled ? serverWarning(v) : "";
+  const retry = v.status === "error" || v.status === "offline";
+  const act = (ic, text, f, cls = "btn small") => h("button", { class: cls, type: "button", onclick: (ev) => busy(ev.currentTarget, f) }, icon(ic), text);
+  const log = tl.logs[v.id];
+  const many = v.tools.length >= 15;
+  const list = h("div", { class: "tool-list" }, v.tools.map((t) => toolRow(v, t)));
+  return h("div", { class: "row inset srv-body" },
+    warn ? h("div", { class: "callout " + (v.status === "error" ? "err" : "warn") }, icon("alert"), h("span", {}, warn)) : null,
+    h("div", { class: "srv-actions" },
+      act("pencil", "Edit", async () => openServerForm(v)),
+      v.enabled ? act("rotate", retry ? "Retry" : "Restart", async () => { await api(`tools/servers/${id}/restart`, {}); await loadTools(); render(); }) : null,
+      act("scroll", log ? "Hide log" : "View log", async () => {
+        if (log) delete tl.logs[v.id]; else tl.logs[v.id] = (await api(`tools/servers/${id}/log`)).lines;
+        render();
+      }),
+      h("span", { class: "grow" }),
+      act("trash", "Remove", async () => {
+        if (!await ask({ title: `Remove ${v.name}?`, body: `Claude will stop seeing ${v.name}'s tools, and its saved settings and secrets will be deleted.`, ok: "Remove", danger: true })) return;
+        try { await api(`tools/servers/${id}/remove`, {}); toast(`${v.name} removed.`); } catch (e) { toast(e.message, "err"); }
+        tl.open.delete(v.id); await loadTools(); render();
+      }, "btn small danger")),
+    log ? h("pre", { class: "log-box selectable" }, log.length ? log.join("\n") : "No log output yet.") : null,
+    v.tools.length ? [
+      h("div", { class: "tool-head" },
+        h("span", {}, plural(v.tools.length, "tool", "tools")),
+        many ? h("input", { class: "tool-filter", type: "search", placeholder: "Filter tools", "aria-label": "Filter tools", oninput: (ev) => {
+          const q = ev.target.value.trim().toLowerCase();
+          for (const el of list.children) el.hidden = q && !el.textContent.toLowerCase().includes(q);
+        } }) : null,
+        h("button", { class: "link small", type: "button", onclick: () => setTools(v, "", true) }, "Enable all"),
+        h("button", { class: "link small", type: "button", onclick: () => setTools(v, "", false) }, "Disable all")),
+      list] : null);
+}
+
+async function setTools(v, tool, on) {
+  try { await api(`tools/servers/${encodeURIComponent(v.id)}/tool`, { tool, on }); } catch (e) { toast(e.message, "err"); }
+  await loadTools(); render();
+}
+
+function toolRow(v, t) {
+  const sw = h("input", { type: "checkbox", role: "switch", checked: t.enabled, "aria-label": `Let Claude use ${t.title}` });
+  sw.onchange = () => setTools(v, t.name, sw.checked);
+  return h("div", { class: "tool" + (t.enabled ? "" : " off") },
+    h("span", { class: "tl" },
+      h("span", { class: "tt" }, h("b", {}, t.title), h("code", {}, t.exposed || t.name),
+        t.read_only ? h("span", { class: "tag" }, "Read-only") : t.destructive ? h("span", { class: "tag warn" }, "Modifies data") : null),
+      t.description ? h("span", { class: "td" }, t.description) : null,
+      t.exposed ? h("span", { class: "td note-clash" }, `Exposed as ${t.exposed} to avoid a name clash with ${t.clash_with}.`) : null),
+    h("label", { class: "switch sm" }, sw, h("span", { class: "knob", "aria-hidden": "true" })));
+}
+
+// A sheet: a dialog over the window, with a title, a body and actions.
+function sheet(title, body, actions, { wide = false } = {}) {
+  const dlg = h("dialog", { class: "sheet" + (wide ? " wide" : ""), "aria-label": title },
+    h("header", {}, h("h2", {}, title)), h("div", { class: "sheet-body" }, body), h("footer", {}, actions));
+  dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+  function close() { dlg.close(); dlg.remove(); }
+  document.body.append(dlg);
+  dlg.showModal();
+  return { dlg, close };
+}
+
+function kvRows(kind, entries, revealed) {
+  const box = h("div", { class: "kv" });
+  const add = (k = "", v = "", saved = false) => {
+    const key = h("input", { class: "k", value: k, placeholder: kind === "env" ? "NAME" : "Header", spellcheck: "false", autocomplete: "off", "aria-label": "Name" });
+    const val = h("input", { class: "v", value: v, placeholder: saved ? "Saved — leave empty to keep" : "Value", spellcheck: "false", autocomplete: "off", type: saved ? "password" : "text", "aria-label": "Value" });
+    val.dataset.saved = saved ? "1" : "";
+    const rm = h("button", { class: "btn quiet small", type: "button", "aria-label": "Remove", onclick: () => line.remove() }, icon("x"));
+    const line = h("div", { class: "kv-row" }, key, val, rm);
+    box.append(line);
+  };
+  for (const [k, v] of entries) add(k, v, v === null);
+  return { box, add, read: () => {
+    const out = {};
+    for (const line of box.children) {
+      const [k, v] = line.querySelectorAll("input");
+      if (!k.value.trim()) continue;
+      out[k.value.trim()] = v.dataset.saved && !v.value ? null : v.value;
+    }
+    return out;
+  }, fill: (vals) => {
+    for (const line of box.children) {
+      const [k, v] = line.querySelectorAll("input");
+      if (k.value in vals) { v.value = vals[k.value]; v.type = "text"; v.dataset.saved = ""; }
+    }
+  } };
+}
+
+function openServerForm(v) {
+  const editing = !!v;
+  let transport = v ? v.transport : "stdio";
+  const paste = h("textarea", { class: "paste", rows: 2, spellcheck: "false", placeholder: "Paste a JSON snippet, a shell command (e.g. npx -y …), or a local URL" });
+  const pasteNote = h("p", { class: "note" });
+  const name = h("input", { value: v ? v.name : "", placeholder: "e.g. Discord, Paseo", spellcheck: "false" });
+  const cmd = h("input", { class: "mono-in", value: v && v.transport === "stdio" ? commandLine(v) : "", placeholder: "e.g. bun run ~/mcp/server.ts", spellcheck: "false", autocomplete: "off" });
+  const url = h("input", { class: "mono-in", value: v && v.transport === "http" ? v.url : "", placeholder: "e.g. http://localhost:3456/mcp", spellcheck: "false", autocomplete: "off" });
+  const cwd = h("input", { class: "mono-in", value: v ? v.cwd || "" : "", placeholder: "Default: your home folder", spellcheck: "false" });
+  const env = kvRows("env", v ? (v.env_keys || []).map((k) => [k, null]) : []);
+  const headers = kvRows("headers", v ? (v.header_keys || []).map((k) => [k, null]) : []);
+  const result = h("div", { class: "test-result", role: "status" });
+  const field = (lab, input, hint) => h("label", { class: "field" }, h("span", { class: "fl" }, lab), input, hint ? h("span", { class: "fh" }, hint) : null);
+  const seg = h("div", { class: "seg", role: "tablist" });
+  const stdioPart = h("div", {}, field("Command", cmd));
+  const httpPart = h("div", {}, field("URL", url), h("div", { class: "field" }, h("span", { class: "fl" }, "Headers"), headers.box,
+    h("button", { class: "link small", type: "button", onclick: () => headers.add() }, "Add header")));
+  const envPart = h("div", { class: "field" }, h("span", { class: "fl" }, "Environment variables"), env.box,
+    h("span", { class: "kv-actions" },
+      h("button", { class: "link small", type: "button", onclick: () => env.add() }, "Add variable"),
+      editing && ((v.env_keys || []).length || (v.header_keys || []).length) ? h("button", { class: "link small", type: "button", onclick: async () => {
+        try { const sec = await api(`tools/servers/${encodeURIComponent(v.id)}/secrets`, {}); env.fill(sec.env); headers.fill(sec.headers); } catch (e) { toast(e.message, "err"); }
+      } }, "Show saved values") : null),
+    h("span", { class: "fh" }, "Stored encrypted on " + W.computer + "."));
+  const adv = h("details", { class: "more" }, h("summary", {}, "Advanced"), h("div", { class: "body" }, field("Working folder", cwd)));
+  const setTransport = (t) => {
+    transport = t;
+    seg.replaceChildren(...[["stdio", "Command (stdio)"], ["http", "Local URL (HTTP)"]].map(([k, l]) =>
+      h("button", { type: "button", class: transport === k ? "on" : "", onclick: () => setTransport(k) }, l)));
+    stdioPart.hidden = envPart.hidden = adv.hidden = t !== "stdio";
+    httpPart.hidden = t !== "http";
+  };
+  setTransport(transport);
+  const fillFrom = (p) => {
+    const sv = p.server;
+    if (!name.value.trim() || !editing) name.value = sv.name || name.value;
+    setTransport(sv.transport);
+    if (sv.transport === "stdio") cmd.value = commandLine(sv); else url.value = sv.url || "";
+    env.box.replaceChildren();
+    headers.box.replaceChildren();
+    for (const [k, val] of Object.entries(sv.env || {})) env.add(k, val);
+    for (const [k, val] of Object.entries(sv.headers || {})) headers.add(k, val);
+    if (sv.cwd) cwd.value = sv.cwd;
+    say(pasteNote, `Filled in from your pasted ${p.kind}.`, "ok");
+  };
+  let parsed = "";
+  const parse = async () => {
+    if (!paste.value.trim() || paste.value === parsed) return;
+    parsed = paste.value;
+    try { fillFrom(await api("tools/parse", { text: paste.value })); } catch (e) { say(pasteNote, e.message, "err"); }
+  };
+  paste.addEventListener("paste", () => setTimeout(parse, 0));
+  paste.addEventListener("blur", parse);
+
+  const save = h("button", { class: "btn primary", type: "button" }, editing ? "Test & save" : "Test & add");
+  const anyway = h("button", { class: "btn", type: "button", hidden: true }, "Save anyway");
+  const cancel = h("button", { class: "btn quiet", type: "button" }, "Cancel");
+  const body = [
+    editing ? null : h("div", { class: "field" }, h("span", { class: "fl" }, "Quick paste"), paste, pasteNote),
+    field("Name", name, "Shown in Claude before each tool name (e.g. “Discord: Post message”)."),
+    h("div", { class: "field" }, h("span", { class: "fl" }, "Connection"), seg),
+    stdioPart, httpPart, envPart, adv, result,
+  ];
+  const { close } = sheet(editing ? `Edit ${v.name}` : "Add MCP server", body, [cancel, h("span", { class: "grow" }), anyway, save], { wide: true });
+  cancel.onclick = close;
+  const submit = (force) => busy(force ? anyway : save, async () => {
+    const server = { name: name.value, transport, command_line: cmd.value, url: url.value, env: env.read(), headers: headers.read(), cwd: cwd.value };
+    result.replaceChildren(h("span", { class: "waiting" }, spinner(), "Starting server and checking tools…"));
+    result.scrollIntoView({ block: "nearest" });
+    try {
+      const r = await api(editing ? `tools/servers/${encodeURIComponent(v.id)}/update` : "tools/add", { server, force });
+      if (!r.ok) {
+        result.replaceChildren(...[h("div", { class: "callout err" }, icon("alert"), h("span", {}, r.error)),
+          r.log && r.log.length ? h("pre", { class: "log-box" }, r.log.join("\n")) : null].filter(Boolean));
+        anyway.hidden = false;
+        result.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        return;
+      }
+      close();
+      tl.open.add(r.id);
+      toast(editing ? `${r.name} saved.` : `${r.name} added · ${plural(r.tools, "tool", "tools")}.`);
+      await loadTools(); select("tools");
+    } catch (e) {
+      result.replaceChildren(h("div", { class: "callout err" }, icon("alert"), h("span", {}, e.message)));
+    }
+  }, "Starting…");
+  save.onclick = () => submit(false);
+  anyway.onclick = () => submit(true);
+  setTimeout(() => (editing ? name : paste).focus(), 0);
+}
+
+async function openImport() {
+  if (!tl.found) await loadDiscover();
+  const found = tl.found || [];
+  const groups = [...new Set(found.map((f) => f.source))];
+  const picks = new Map();
+  const count = h("span");
+  const go = h("button", { class: "btn primary", type: "button" });
+  const update = () => {
+    const n = [...picks.values()].filter((c) => c.checked).length;
+    go.disabled = n === 0;
+    go.textContent = n === 1 ? "Import 1 server" : `Import ${n} servers`;
+  };
+  const body = found.length ? [
+    h("p", { class: "muted" }, `Choose servers already configured on ${W.computer}. Sesame copies their setup and stores any secrets encrypted. Your original configs aren't touched.`),
+    groups.map((src) => sec("From " + src, null, h("div", { class: "group" }, found.filter((f) => f.source === src).map((f) => {
+      const can = !f.already && !f.unsupported;
+      const cb = h("input", { type: "checkbox", checked: can, disabled: !can, onchange: update });
+      if (can) picks.set(f, cb);
+      const sv = f.server;
+      return h("label", { class: "row pick" + (can ? "" : " off") }, cb,
+        h("span", { class: "label" }, sv.name, h("code", { class: "sub" }, sv.transport === "http" ? sv.url : commandLine(sv))),
+        f.already ? h("span", { class: "tag" }, "Already in Sesame") : f.unsupported ? h("span", { class: "val faint small" }, f.unsupported) : null);
+    })))),
+  ] : [h("p", { class: "muted" }, "No MCP servers were found in Claude Desktop, Claude Code, or Cursor.")];
+  const cancel = h("button", { class: "btn quiet", type: "button" }, found.length ? "Cancel" : "Close");
+  const { close } = sheet("Import MCP servers", body, found.length ? [cancel, h("span", { class: "grow" }), count, go] : [h("span", { class: "grow" }), cancel], { wide: true });
+  cancel.onclick = close;
+  update();
+  go.onclick = () => busy(go, async () => {
+    const items = [...picks.entries()].filter(([, c]) => c.checked).map(([f]) => ({ source: f.source, key: f.key }));
+    try {
+      const r = await api("tools/import", { items });
+      close();
+      toast(r.imported === 1 ? "Imported 1 server." : `Imported ${r.imported} servers.`);
+      await loadTools(); await loadDiscover(); select("tools");
+    } catch (e) { toast(e.message, "err"); }
+  }, "Importing…");
 }
 
 // ---------- frame ----------
@@ -1114,6 +1473,7 @@ window.sesameShow = (v) => {
   if (mode !== "app") return;
   if (v === "settings") select("settings");
   else if (v === "dashboard") select("all");
+  else if (v === "tools") select("tools");
   else if (/^(req|sess):[\w-]+$/.test(v)) select(v);
 };
 document.addEventListener("keydown", (e) => {
@@ -1160,6 +1520,7 @@ async function refresh() {
     const v = viewingStep(list);
     if (list[v] && list[v].id === "passkey") startEnroll("phone", "setup");
   }
+  if (mode === "app") await loadTools();
   // History and activity, when something happened.
   const seq = state.activity_seq || 0;
   const sess = JSON.stringify((state.sessions || []).map((x) => x.id));

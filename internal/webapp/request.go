@@ -115,9 +115,20 @@ func (a *App) requestView(req gate.Request) map[string]any {
 		"id": req.ID, "code": req.Code, "reason": req.Reason, "state": req.State, "computer": a.opts.ComputerName,
 		"approved_via": req.ApprovedVia, "created_at": req.CreatedAt, "expires_at": req.ExpiresAt,
 		"passkeys": a.HasPasskeys(), "touch_id": a.opts.TouchID(),
+		"tool_servers": a.toolServers(),
 		"idle_seconds": int64(a.opts.Gate.Config().IdleTimeout.Seconds()),
 		"max_seconds":  int64(a.opts.Gate.Config().MaxLifetime.Seconds()),
 		// For "approve on your phone": the same link as a QR code.
 		"link": link, "qr": qrcode.DataURL(link),
 	}
+}
+
+func (a *App) toolServers() []string {
+	if a.opts.ToolServers == nil {
+		return []string{}
+	}
+	if n := a.opts.ToolServers(); n != nil {
+		return n
+	}
+	return []string{}
 }

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/parsadotsh/session-gate/internal/router"
 	"io"
 	"log/slog"
 	"net"
@@ -77,6 +78,10 @@ func init() {
 			return localauth.ErrCancelled
 		}
 		return nil
+	}
+	// Other apps' MCP configs are read from here, not the real home folder.
+	if home := os.Getenv("SESAME_HARNESS_HOME"); home != "" {
+		router.Home = func() string { return home }
 	}
 	if os.Getenv("SESAME_HARNESS_QUIET") != "" {
 		harnessQuiet = true

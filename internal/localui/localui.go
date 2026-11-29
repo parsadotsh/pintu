@@ -39,6 +39,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/netx"
 	"github.com/parsadotsh/session-gate/internal/oauth"
 	"github.com/parsadotsh/session-gate/internal/qrcode"
+	"github.com/parsadotsh/session-gate/internal/router"
 	"github.com/parsadotsh/session-gate/internal/totp"
 	"github.com/parsadotsh/session-gate/internal/webapp"
 )
@@ -100,6 +101,10 @@ type Deps struct {
 	ApprovalPage string // "public" or "tailnet"
 	Sessions     SessionLimits
 	OnChanged    func() // e.g. to refresh the tray
+	// Router runs the owner's MCP servers; ToolsListedAt is when Claude
+	// last fetched the tool list.
+	Router        *router.Router
+	ToolsListedAt func() time.Time
 }
 
 // Desktop is what the page can ask of the desktop app around it (the Wails
@@ -454,6 +459,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 
+	case route == "tools" || strings.HasPrefix(route, "tools/"):
+		s.apiTools(w, r, strings.TrimPrefix(strings.TrimPrefix(route, "tools"), "/"))
+
 	case strings.HasPrefix(route, "desktop/") && post:
 		s.apiDesktop(w, r, strings.TrimPrefix(route, "desktop/"))
 
@@ -602,6 +610,7 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"touch_id":         map[string]any{"available": touch, "detail": detail},
 		"pending":          s.d.Gate.Pending(),
 		"activity_seq":     s.activitySeq(),
+		"tool_servers":     s.toolServers(),
 		"sessions":         s.d.Gate.Sessions(),
 		"limits": map[string]int64{
 			"idle_seconds": int64(s.d.Sessions.Idle.Seconds()), "max_seconds": int64(s.d.Sessions.Max.Seconds()),

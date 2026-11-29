@@ -59,6 +59,7 @@ func (a *App) reset() error {
 		time.Sleep(700 * time.Millisecond) // let the page get its response
 		// Not a.stop(): Run would return and the process exit before the
 		// restart. exec replaces the whole process anyway.
+		a.servers.Close()
 		a.db.Close()
 		if err := wipe(a.opts.DataDir, a.secrets); err != nil {
 			a.logger.Error("erasing Sesame", "err", err)

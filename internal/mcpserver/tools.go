@@ -318,7 +318,7 @@ func (s *Server) sessionStarted(res gate.ClaimResult, src string) *mcp.CallToolR
 
 session_token: %s
 
-Pass session_token to run_command, read_file and write_file. The session ends after %s without use, %s after it started at the latest (%s), or when the user revokes it. Call end_session when you are done.`,
+Pass session_token to every other Sesame tool. The session ends after %s without use, %s after it started at the latest (%s), or when the user revokes it. Call end_session when you are done.`,
 		sess.ApprovedVia.Describe(), res.Token, humanDuration(cfg.IdleTimeout), humanDuration(cfg.MaxLifetime), sess.EndsAt.UTC().Format("2006-01-02 15:04 UTC"))
 }
 

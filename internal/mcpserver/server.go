@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -55,6 +56,9 @@ type Options struct {
 	// user's decision. Default 2 minutes; Claude.ai gives up on a tool call
 	// after about 4.
 	ApprovalWait time.Duration
+
+	// Router offers the owner's own MCP servers' tools; nil for none.
+	Router Router
 
 	Version string
 	Now     func() time.Time
@@ -103,7 +107,9 @@ type Server struct {
 	totpLockout *ratelimit.Lockout
 	startLimit  *ratelimit.Limiter
 
-	lastSeen atomic.Int64 // unix nanos of the last authenticated request
+	lastSeen    atomic.Int64 // unix nanos of the last authenticated request
+	toolsListed atomic.Int64 // unix nanos of Claude's last tools/list
+	routed      routed
 }
 
 // LastSeen is when Claude last made an authenticated request.
@@ -151,6 +157,8 @@ func New(opts Options) *Server {
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "sesame", Title: "Sesame", Version: opts.Version},
 		&mcp.ServerOptions{Instructions: instructions, Logger: sdkLog})
 	s.addTools()
+	s.watchToolsList()
+	s.SyncRouted()
 	s.mcpHandler = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s.mcp }, &mcp.StreamableHTTPOptions{
 		// Claude.ai's session behaviour is undocumented and the 2026-07-28
 		// protocol is sessionless; nothing here depends on Mcp-Session-Id.
@@ -222,7 +230,7 @@ func (s *Server) authorize(req *mcp.CallToolRequest, tool, token string) (gate.S
 	})
 	msg := strings.TrimSuffix(err.Error(), ".") + "."
 	if token == "" {
-		msg = "session_token is missing. Call start_session to request a session (the user has to approve it)."
+		msg = "this tool needs a session_token. Call start_session to request a session (the user has to approve it)."
 	}
 	return gate.Session{}, toolError("%s Do not retry automatically.", capitalize(msg))
 }
@@ -242,6 +250,8 @@ func capitalize(s string) string {
 }
 
 func humanDuration(d time.Duration) string { return human.Duration(d) }
+
+func sortStrings(s []string) { sort.Strings(s) }
 
 func truncate(s string, n int) string {
 	if len(s) <= n {

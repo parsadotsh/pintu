@@ -24,6 +24,13 @@ function fit() {
   }, 0);
 }
 
+// "Discord", "Discord and Paseo", "Discord, Paseo and 2 more"
+function serversPhrase(names) {
+  if (names.length <= 2) return names.join(" and ");
+  if (names.length === 3) return `${names[0]}, ${names[1]} and ${names[2]}`;
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
+
 const show = (view) => api("desktop/show", view ? { text: view } : {}).catch(() => {});
 
 function requestCard(r) {
@@ -68,7 +75,9 @@ function requestCard(r) {
     err && err !== "Approved" && err !== "Denied" ? h("p", { class: "note err" }, err) : null,
     !local && r.kind === "connect" ? h("p", { class: "note" }, "Approve it with your passkey on the page Claude opened.") : null,
     r.kind === "session" ? h("p", { class: "fine" }, icon("info"),
-      h("span", {}, "If you approve, Claude can run commands and read or write files with your permissions until the session ends.")) : null);
+      h("span", {}, (s.tool_servers || []).length
+        ? `If you approve, Claude can use commands, files and ${serversPhrase(s.tool_servers)} with your permissions until the session ends.`
+        : "If you approve, Claude can run commands and read or write files with your permissions until the session ends.")) : null);
 }
 
 function sessionRow(x) {
@@ -107,7 +116,7 @@ function render() {
 
   let key, body;
   if (reqs.length) {
-    key = JSON.stringify(["reqs", reqs.map((r) => r.id), [...busyIds], [...notes], s.touch_id.available]);
+    key = JSON.stringify(["reqs", reqs.map((r) => r.id), [...busyIds], [...notes], s.touch_id.available, s.tool_servers]);
     body = () => reqs.map(requestCard);
   } else if (hadPending) {
     const outcome = [...notes.values()].pop();

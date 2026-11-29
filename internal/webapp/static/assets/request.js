@@ -12,6 +12,12 @@ let info = null;
 let poll = null;
 let acting = false;
 
+function serversPhrase(names) {
+  if (names.length <= 2) return names.join(" and ");
+  if (names.length === 3) return `${names[0]}, ${names[1]} and ${names[2]}`;
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
+
 function show(view) {
   for (const v of ["loading", "pending", "done"]) $("view-" + v).hidden = v !== view;
 }
@@ -42,7 +48,8 @@ function render() {
   if ($("p-code").dataset.code !== r.code) { $("p-code").dataset.code = r.code; $("p-code").replaceChildren(keys(r.code)); }
   $("p-when").textContent = ago(r.created_at);
   $("p-fine").replaceChildren(icon("info"), h("span", {}, h("b", {}, "If you approve, "),
-    `Claude can run commands and read or write files with your permissions. Ends after ${duration(r.idle_seconds)} idle, or ${duration(r.max_seconds)} at most. You can end it anytime.`));
+    ((r.tool_servers || []).length ? `Claude can run commands, read or write files, and use ${serversPhrase(r.tool_servers)} with your permissions.` : "Claude can run commands and read or write files with your permissions.") +
+    ` Ends after ${duration(r.idle_seconds)} idle, or ${duration(r.max_seconds)} at most. You can end it anytime.`));
   if (!$("p-approve").childNodes.length) $("p-approve").replaceChildren(icon("key"), "Approve with passkey");
   $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, r.code), " with Touch ID from the Sesame icon in the menu bar.");
   const reason = $("p-reason");
