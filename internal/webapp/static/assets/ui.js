@@ -309,7 +309,7 @@ export function ask({ title, body, ok = "OK", cancel = "Cancel", danger = false 
     const okBtn = h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "button", value: "ok" }, ok);
     const cancelBtn = h("button", { class: "btn", type: "button", value: "" }, cancel);
     const dlg = h("dialog", { class: "ask", "aria-labelledby": "ask-title" },
-      h("h2", { id: "ask-title" }, title), body ? h("p", {}, body) : null,
+      h("h2", { id: "ask-title" }, title), body ? [].concat(body).filter(Boolean).map((t) => h("p", {}, t)) : null,
       h("div", { class: "actions" }, cancelBtn, okBtn));
     const close = (v) => { dlg.close(); dlg.remove(); resolve(v); };
     okBtn.onclick = () => close(true);
@@ -319,6 +319,12 @@ export function ask({ title, body, ok = "OK", cancel = "Cancel", danger = false 
     dlg.showModal();
     cancelBtn.focus();
   });
+}
+
+// dismissToast hides a toast early (moving to another view).
+export function dismissToast() {
+  const el = document.getElementById("toast");
+  if (el) { clearTimeout(el._t); el.className = "toast"; }
 }
 
 // toast shows a short confirmation at the bottom of the window.

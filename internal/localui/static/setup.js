@@ -5,7 +5,7 @@
 
 import {
   $, h, icon, spinner, client, say, busy, patch, copyButton, ago, until, clock, duration, short,
-  viaShort, viaTitle, ask, toast, words, setCopier, keys, mark, ring,
+  viaShort, viaTitle, ask, toast, dismissToast, words, setCopier, keys, mark, ring,
 } from "/assets/ui.js";
 
 const api = client("/api/");
@@ -115,7 +115,7 @@ function status(s) {
 
 function sideFoot(s) {
   const st = status(s);
-  const name = s.network.machine || "";
+  const name = s.network.machine || (s.network.route && s.network.route !== "funnel" ? host(s) : "");
   return h("div", { class: "side-foot" }, h("span", { class: "dot " + st.tone }),
     h("div", { class: "who" }, h("b", {}, st.text), name ? h("code", {}, name) : h("span", {}, "Sesame " + s.version)));
 }
@@ -152,7 +152,7 @@ function viewingStep(list) {
   return i >= 0 && i < cur ? i : cur;
 }
 
-function goStep(id) { ui.step = id; render(); $("pane").scrollTop = 0; }
+function goStep(id) { ui.step = id; dismissToast(); render(); $("pane").scrollTop = 0; }
 
 function setupSide(s, list) {
   const cur = currentStep(list), view = viewingStep(list);
@@ -338,7 +338,7 @@ function stepOnline(s) {
 // Tailscale step (not in local development mode).
 function withOtherWays(s, v) {
   if (s.network.local || s.network.phase === "ready") return v;
-  const link = h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; render(); } }, "Other ways to go online…");
+  const link = h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; dismissToast(); render(); } }, "Other ways to go online…");
   const bb = (v.bbar || []).filter(Boolean);
   return { ...v, bbar: [link, ...(bb.length ? bb : [h("span", { class: "msg" })])] };
 }
@@ -370,8 +370,8 @@ async function chooseRoute(s, mode) {
     const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
     const ok = await ask({
       title: "Move Sesame to a new address?",
-      body: "Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Sesame in Claude and add your passkeys again. " +
-        keeps + (from === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : ""),
+      body: ["Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Sesame in Claude and add your passkeys again.",
+        keeps + (from === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "")],
       ok: "Continue",
     });
     if (!ok) return;
@@ -451,6 +451,25 @@ function viewProxy(s, { app = false } = {}) {
   }, "Checking…");
   verify.onclick = go;
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+  // Once the address works (and isn't being changed), the next step is to
+  // be done, not to verify again.
+  const check = h("button", { class: "btn", type: "button" }, "Check again");
+  check.onclick = () => busy(check, async () => {
+    try {
+      const r = await api("network/check", {});
+      ui.probe = { ...r, host: hostOfOrigin(n.origin) };
+      if (r.code === "ok") toast(`Reachable at ${hostOfOrigin(n.origin)}.`);
+    } catch (e) { toast(e.message, "err"); }
+    await refresh();
+  }, "Checking…");
+  const done = h("button", { class: "btn primary", type: "button", onclick: () => select("settings") }, "Done");
+  const settle = () => {
+    const verified = n.phase === "ready" && input.value.trim().replace(/\/$/, "") === n.origin;
+    verify.hidden = verified;
+    check.hidden = done.hidden = !(verified && app);
+  };
+  input.addEventListener("input", settle);
+  settle();
 
   // What to say: a fresh check, or the running status.
   let result = null;
@@ -496,8 +515,8 @@ function viewProxy(s, { app = false } = {}) {
       result ? h("div", { class: "probe-result" }, result) : null,
     ],
     bbar: [app ? h("button", { class: "btn", type: "button", onclick: () => select("settings") }, "Back to Settings")
-      : h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; render(); } }, "Other ways to go online…"),
-    h("span", { class: "msg" }), verify],
+      : h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; dismissToast(); render(); } }, "Other ways to go online…"),
+    h("span", { class: "msg" }), check, verify, done],
   };
 }
 
@@ -522,7 +541,7 @@ function viewCloudflare(s, { app = false } = {}) {
   const live = n.route === "cloudflare";
   const host = (n.origin || "").replace(/^https?:\/\//, "");
   const back = app ? h("button", { class: "btn", type: "button", onclick: () => { ui.cfSetup = false; ui.cfEdit = false; select("settings"); } }, "Back to Settings")
-    : h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; render(); } }, "Other ways to go online…");
+    : h("button", { class: "btn quiet other-ways", type: "button", onclick: () => { ui.chooser = true; dismissToast(); render(); } }, "Other ways to go online…");
   const base = { where: "cloudflare", title: app ? "Cloudflare Tunnel" : "Go online", tb: app ? [] : undefined };
 
   // Running: say how the tunnel is doing.
@@ -608,8 +627,8 @@ function viewCloudflare(s, { app = false } = {}) {
     if (hasSetup(s) && n.route !== "cloudflare") {
       const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
       if (!await ask({ title: "Move Sesame to a new address?", ok: "Continue",
-        body: "Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Sesame in Claude and add your passkeys again. " + keeps +
-          (n.route === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "") })) return;
+        body: ["Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Sesame in Claude and add your passkeys again.",
+          keeps + (n.route === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "")] })) return;
     }
     try {
       await api("network/cloudflare", { token: token.value, host: hostIn.value });
@@ -920,7 +939,7 @@ const actions = (x) => (x.commands || 0) + (x.reads || 0) + (x.writes || 0) + (x
 const sessTitle = (x) => x.reason || "Session " + (x.request_code || x.code || "");
 
 function select(sel) {
-  if (sel !== ui.sel) for (const k of Object.keys(notes)) delete notes[k];
+  if (sel !== ui.sel) { for (const k of Object.keys(notes)) delete notes[k]; dismissToast(); }
   if (sel === "tools" && ui.sel !== "tools") loadDiscover();
   ui.sel = sel;
   if (sel.startsWith("sess:")) loadSession(sel.slice(5));
