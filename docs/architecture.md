@@ -128,9 +128,10 @@ of organisations (checked Nov 2026). The allowed header names include
   connector credential.
 * **Rotation.** *Replace URL and key* on the setup page creates a new path
   and key and ends all sessions, without a restart.
-* **OAuth (later).** Claude.ai supports CIMD, DCR or a client of your own. The
-  binary would be its own authorization server, with a passkey assertion as
-  the consent step.
+* **OAuth (next on the roadmap).** Claude.ai supports CIMD, DCR or a client of
+  your own. The binary would be its own authorization server, with a passkey
+  assertion as the consent step. See [roadmap.md](roadmap.md) §1. Until then,
+  URL-only mode is the expected setup for most accounts.
 
 ## 5. Sessions (`internal/gate`)
 
@@ -388,8 +389,10 @@ Same-user local malware can already do anything the owner can. In particular,
 `zalando/go-keyring` on macOS shells out to `/usr/bin/security`. The keychain
 items' access list therefore trusts that tool, and any same-user process can
 read them without a prompt. Touch ID stops synthetic clicks in the menu bar;
-it does not stop a process that reads the keychain. The hardening path is to
-call Security.framework directly (cgo) from a signed binary.
+it does not stop a process that reads the keychain.
+
+**Planned:** once binaries are signed, call Security.framework directly (cgo),
+with items restricted to the signed app ([roadmap.md](roadmap.md) §2).
 
 ## 11. Verified vs. unverified
 

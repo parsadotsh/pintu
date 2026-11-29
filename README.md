@@ -22,7 +22,8 @@ public HTTPS address, and notifications go straight to Apple's or Google's
 push service, encrypted end to end.
 
 > **Status:** v1, not yet audited. Read [`docs/architecture.md`](docs/architecture.md),
-> especially §10 *Threats* and §11 *Verified vs. unverified*.
+> especially §10 *Threats* and §11 *Verified vs. unverified*. What's next is in
+> [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Using it
 
@@ -72,8 +73,11 @@ session-gate --version
 
 * Data folder (database, `config.json`, log): `~/Library/Application Support/session-gate` on macOS.
 * `config.json` is created on the first run. It holds the timeouts, the IP
-  allowlist, the Tailscale host name, and command and file limits. Unknown keys
-  are rejected.
+  allowlist, the Tailscale host name, whether the approval page is `public` or
+  `tailnet`-only, and command and file limits. Unknown keys are rejected.
+* Long command output is never dropped. Claude gets the first and last 20 KB
+  inline, plus the path of a file holding the rest. Such files are deleted
+  when the session ends.
 
 ### Development mode (no Tailscale, no keychain)
 
