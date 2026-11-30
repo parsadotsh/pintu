@@ -5,7 +5,7 @@
 
 import {
   $, h, icon, spinner, client, say, busy, patch, copyButton, ago, until, clock, duration, short,
-  viaShort, viaTitle, ask, toast, dismissToast, words, setCopier, keys, mark, ring, idlePick, replaceCheck,
+  viaShort, viaTitle, ask, toast, dismissToast, words, setCopier, keys, mark, ring, idlePick, replaceCheck, pollEvery,
 } from "/assets/ui.js";
 
 const api = client("/api/");
@@ -2104,6 +2104,6 @@ async function refresh() {
 }
 
 refresh();
-const timer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);
+const timer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, pollEvery(2000));
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
 window.pintuRefresh = refresh;

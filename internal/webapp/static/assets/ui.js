@@ -118,6 +118,10 @@ export function replaceCheck(r, set) {
       h("span", { class: "sub" }, `Uncheck if you're connecting a second ${c} account.`)));
 }
 
+// How often a page checks for changes (ms). Tests set window.__pintuPoll to
+// check faster: the same code, without waiting out real time.
+export const pollEvery = (ms) => window.__pintuPoll || ms;
+
 // An idle-time ring: how much of the idle window is left (0..1).
 export function ring(fraction, { size = 18, stroke = 2.2, label = "" } = {}) {
   const c = size / 2, r = (size - stroke) / 2, len = 2 * Math.PI * r;

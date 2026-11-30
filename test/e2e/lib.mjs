@@ -1,7 +1,8 @@
 // Helpers for Pintu's browser tests: start the harness build, act as
 // Claude (OAuth + MCP), compute authenticator codes, and check pages.
 
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,14 +11,17 @@ import { fileURLToPath } from "node:url";
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-export function build(out) {
-  execFileSync("go", ["build", "-tags", "harness", "-ldflags", "-X main.version=v0.2.0", "-o", out, "./cmd/session-gate"],
-    { cwd: root, stdio: ["ignore", "inherit", "pipe"] });
+const run = promisify(execFile);
+
+// build builds the harness (resolves once built; the builds can run side by
+// side).
+export async function build(out) {
+  await run("go", ["build", "-tags", "harness", "-ldflags", "-X main.version=v0.2.0", "-o", out, "./cmd/session-gate"], { cwd: root });
 }
 
 // buildFakeMCP builds the pretend chat app's MCP server (test/fakemcp).
-export function buildFakeMCP(out) {
-  execFileSync("go", ["build", "-o", out, "./test/fakemcp"], { cwd: root, stdio: ["ignore", "inherit", "pipe"] });
+export async function buildFakeMCP(out) {
+  await run("go", ["build", "-o", out, "./test/fakemcp"], { cwd: root });
 }
 
 // fakeCloudflared writes a stand-in for cloudflared that "connects" and
@@ -25,7 +29,7 @@ export function buildFakeMCP(out) {
 export function fakeCloudflared() {
   const dir = mkdtempSync(join(tmpdir(), "pintu-cf-"));
   const bin = join(dir, "cloudflared");
-  writeFileSync(bin, "#!/bin/sh\necho 'INF Starting tunnel tunnelID=4a1c2b3d' >&2\nsleep 1\necho 'INF Registered tunnel connection connIndex=0 location=lhr01 protocol=quic' >&2\nexec sleep 3600\n", { mode: 0o755 });
+  writeFileSync(bin, "#!/bin/sh\necho 'INF Starting tunnel tunnelID=4a1c2b3d' >&2\nsleep 0.2\necho 'INF Registered tunnel connection connIndex=0 location=lhr01 protocol=quic' >&2\nexec sleep 3600\n", { mode: 0o755 });
   return bin;
 }
 
@@ -60,6 +64,7 @@ export class Harness {
     writeFileSync(join(this.dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:" + port, proxy_addr: "127.0.0.1:" + (port + 2) }));
     this.out = "";
     this.launches = [];
+    this.offset = 0; // how far the harness's clock was moved forward (ms)
   }
 
   start() {
@@ -96,6 +101,12 @@ export class Harness {
     await fetch(this.control + "/touchid", { method: "POST", body: JSON.stringify({ answer, delay_ms }) });
   }
   async prompts() { return (await fetch(this.control + "/touchid/prompts")).json(); }
+  // clock moves the harness's clock forward (authenticator codes).
+  async clock(ms) {
+    const r = await fetch(this.control + "/clock", { method: "POST", body: JSON.stringify({ advance_ms: ms }) });
+    if (!r.ok) throw new Error("control /clock: " + r.status);
+    this.offset += ms;
+  }
 
   stop() { if (this.proc) this.proc.kill(); }
 }

@@ -2,7 +2,7 @@
 // once opened with one, shows requests, whether the computer is locked (and
 // unlocks or locks it), and activity. Every decision is made by the server.
 
-import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShort, isMobile, ask, keys, idlePick, duration } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShort, isMobile, ask, keys, idlePick, duration, pollEvery } from "/assets/ui.js";
 import { createPasskey, usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const base = location.pathname.replace(/[^/]*$/, "");
@@ -114,7 +114,7 @@ async function dashboard() {
   $("audit-list").replaceChildren();
   await Promise.all([refresh(), loadAudit()]);
   stopRefresh();
-  refreshTimer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 4000);
+  refreshTimer = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, pollEvery(4000));
 }
 function stopRefresh() { clearInterval(refreshTimer); refreshTimer = null; }
 

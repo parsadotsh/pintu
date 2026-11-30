@@ -3,7 +3,7 @@
 // decides. Opened on a phone from the QR code ("elsewhere"), it approves
 // but leaves returning to Claude to the browser that started it.
 
-import { $, h, icon, client, say, busy, until, isMobile, keys, replaceCheck } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, until, isMobile, keys, replaceCheck, pollEvery } from "/assets/ui.js";
 import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const id = location.pathname.split("/").filter(Boolean).pop();
@@ -124,4 +124,4 @@ $("deny").addEventListener("click", () => {
 
 
 refresh();
-poll = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);
+poll = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, pollEvery(2000));

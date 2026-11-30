@@ -41,7 +41,7 @@ func (a *App) makeNetwork(cfg config.Config) network {
 }
 
 func (a *App) newProxy(cfg config.Config, route string) *netx.Proxy {
-	p := &netx.Proxy{Addr: cfg.ProxyAddr, URL: cfg.PublicURL, Route: route, Logger: a.logger}
+	p := &netx.Proxy{Addr: cfg.ProxyAddr, URL: cfg.PublicURL, Route: route, Logger: a.logger, Retry: harnessProbeRetry}
 	if harnessProbeClient != nil {
 		p.Client = harnessProbeClient(p)
 	}

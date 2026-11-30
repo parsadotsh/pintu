@@ -2,7 +2,7 @@
 // (without taking the keyboard) when Claude asks for something, shows the
 // request with its code, and closes itself once the request is decided.
 
-import { $, h, icon, client, ago, until, short, words, spinner, keys, mark, ring, patch, viaTitle, idlePick, replaceCheck } from "/assets/ui.js";
+import { $, h, icon, client, ago, until, short, words, spinner, keys, mark, ring, patch, viaTitle, idlePick, replaceCheck, pollEvery } from "/assets/ui.js";
 
 const api = client("/api/");
 let state = null;
@@ -216,4 +216,4 @@ window.pintuRefresh = refresh;
 // The Wails runtime lets the app refresh this panel when a request arrives.
 import("/wails/runtime.js").catch(() => {});
 refresh();
-setInterval(refresh, 1500);
+setInterval(refresh, pollEvery(1500));

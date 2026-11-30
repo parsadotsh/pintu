@@ -2,7 +2,7 @@
 // in the chat. It shows the request and runs a passkey ceremony; the server
 // decides.
 
-import { $, h, icon, client, say, ago, until, duration, busy, isMobile, keys, idlePick } from "/assets/ui.js";
+import { $, h, icon, client, say, ago, until, duration, busy, isMobile, keys, idlePick, pollEvery } from "/assets/ui.js";
 import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const id = location.pathname.split("/").filter(Boolean).pop();
@@ -144,5 +144,5 @@ $("show-other").addEventListener("click", () => {
 });
 
 refresh();
-poll = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 2000);
+poll = setInterval(() => { if (document.visibilityState === "visible") refresh(); }, pollEvery(2000));
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });

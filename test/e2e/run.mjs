@@ -1,21 +1,29 @@
 // Pintu end-to-end: drives every page in a real browser against the
-// harness build, acting as Claude where needed, and screenshots each state.
+// harness build, acting as Claude where needed.
 //
 //   cd test/e2e && npm install && npx playwright install chromium webkit
-//   node run.mjs                 # all checks + screenshots in test/e2e/shots/
-//   SHOTS=dark node run.mjs      # also dark mode
+//   node run.mjs           # quick: every check, no screenshots (everyday)
+//   node run.mjs --full    # also screenshots of each state, light and dark,
+//                          # in test/e2e/shots/ (before a release)
+//
+// Both modes run the same steps and checks, including the page audits
+// (broken images, overflow, "undefined"…). Nothing waits out real time:
+// pages poll fast (window.__pintuPoll), the harness's simulated delays are
+// short, and its clock moves forward for the authenticator step.
 //
 // Fails (exit 1) on any page problem, console error or broken expectation.
 
 import { chromium, webkit } from "playwright";
 import { join } from "node:path";
-import { rmSync } from "node:fs";
+import { rmSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { Harness, build, buildFakeMCP, fakeHome, fakeCloudflared, tunnelToken, sleep, registerClient, authorizeURL, exchangeCode, MCP, totp, audit, ensureDir, root } from "./lib.mjs";
 
-const shots = ensureDir(join(root, "test", "e2e", "shots"));
-for (const f of ["light", "dark"]) rmSync(join(shots, f), { recursive: true, force: true });
+const FULL = process.argv.includes("--full") || process.env.E2E === "full";
+const started = Date.now();
+const shots = join(root, "test", "e2e", "shots");
+if (FULL) for (const f of ["light", "dark"]) rmSync(join(shots, f), { recursive: true, force: true });
 const bin = join(root, "test", "e2e", ".pintu-harness");
 const failures = [];
 const consoleErrors = [];
@@ -24,14 +32,19 @@ let shotN = 0;
 function fail(msg) { failures.push(msg); console.log("  ✗ " + msg); }
 function ok(msg) { console.log("  ✓ " + msg); }
 
+// A state worth seeing: audited in both modes (once its images have
+// loaded and it has painted), screenshotted in light and dark in full mode.
 async function shot(page, name, { full = true } = {}) {
-  await page.waitForTimeout(250);
-  // Pintu's window and panel fill the viewport and scroll inside.
-  if (await page.evaluate(() => /\b(app|panel-page)\b/.test(document.body.className))) full = false;
+  await page.waitForFunction(() => [...document.images].every((i) => i.complete), null, { timeout: 3000 }).catch(() => {});
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const problems = await audit(page);
   for (const p of problems) fail(`${name}: ${p}`);
   const n = String(++shotN).padStart(2, "0");
-  for (const scheme of process.env.SHOTS === "dark" ? ["light", "dark"] : ["light"]) {
+  if (!FULL) return;
+  // Pintu's window and panel fill the viewport and scroll inside.
+  if (await page.evaluate(() => /\b(app|panel-page)\b/.test(document.body.className))) full = false;
+  await page.waitForTimeout(150);
+  for (const scheme of ["light", "dark"]) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.waitForTimeout(120);
     await page.screenshot({ path: join(ensureDir(join(shots, scheme)), `${n}-${name}.png`), fullPage: full });
@@ -56,19 +69,24 @@ async function authenticator(page, credentials = []) {
 }
 
 async function main() {
-  console.log("Building the harness…");
-  build(bin);
+  console.log(`Building the harness… (${FULL ? "full: with screenshots" : "quick: no screenshots; --full for them"})`);
   const fakemcp = join(root, "test", "e2e", ".fakemcp");
-  buildFakeMCP(fakemcp);
-  // Other apps' MCP configs (for the import flow) come from a made-up home.
-  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891", env: { PINTU_HARNESS_HOME: fakeHome(fakemcp), PINTU_HARNESS_CLOUDFLARED: fakeCloudflared() } });
-  const launch = await hs.start();
   // Microsoft Edge (Chromium) if Playwright's own Chromium isn't installed.
-  const browser = await chromium.launch(process.env.CHANNEL === "chromium" ? {} : { channel: process.env.CHANNEL || "msedge" });
+  const launching = chromium.launch(process.env.CHANNEL === "chromium" ? {} : { channel: process.env.CHANNEL || "msedge" });
+  await Promise.all([build(bin), buildFakeMCP(fakemcp)]);
+  // Other apps' MCP configs (for the import flow) come from a made-up home.
+  // The one-click Funnel approval takes 0.8 s instead of 2.5.
+  const hs = new Harness(bin, { port: 8811, control: "127.0.0.1:8891", env: { PINTU_HARNESS_HOME: fakeHome(fakemcp), PINTU_HARNESS_CLOUDFLARED: fakeCloudflared(), PINTU_HARNESS_ENABLE_MS: "800" } });
+  const launch = await hs.start();
+  await hs.touchID("approve", 100); // a quick (simulated) Touch ID
+  const browser = await launching;
   const desk = await browser.newContext({ viewport: { width: 1180, height: 900 }, deviceScaleFactor: 2 });
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true,
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1" });
   await desk.grantPermissions(["clipboard-read", "clipboard-write"]);
+  // Pages check for changes every 0.4 s instead of every few seconds (any
+  // faster, and the pages left open together trip Pintu's rate limits).
+  for (const ctx of [desk, phone]) await ctx.addInitScript(() => { window.__pintuPoll = 400; });
   // Claude's callback: capture the code instead of leaving for claude.ai.
   const callbacks = [];
   for (const ctx of [desk, phone]) {
@@ -263,8 +281,9 @@ async function main() {
     const st1 = await mac.evaluate(() => fetch("/api/state").then((r) => r.json()));
     assert.ok((st1.sessions || []).some((x) => x.idle_seconds === 900), "15 minutes: " + JSON.stringify(st1.sessions));
     ok("approving on the phone unlocked Claude: its next call worked, with the chosen 15 minutes (the second choice)");
-    // Every step is in Pintu's log with its timing, the phone's included.
-    await sleep(500);
+    // Every step is in Pintu's log with its timing, the phone's included
+    // (which the phone sends just after approving).
+    for (let i = 0; i < 50 && !readFileSync(join(hs.dir, "session-gate.log"), "utf8").includes("phone timings"); i++) await sleep(100);
     const timeline = execFileSync("go", ["run", "./scripts/unlocktimeline", hs.dir], { cwd: root }).toString();
     for (const step of ["Claude asked to unlock", "unlock page opened", "passkey started", "approved with a passkey", "on the phone: page load", "Claude continued"]) {
       assert.ok(timeline.includes(step), "timeline has " + step + ":\n" + timeline);
@@ -280,6 +299,8 @@ async function main() {
     // Once unlocked, the window shows it, with what Claude did.
     await mac.waitForSelector(".counters");
     await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length >= 7);
+    await mac.waitForFunction(() => [...document.querySelectorAll(".counter b")].map((b) => b.textContent).join() === "4,1,1", null, { timeout: 5000 })
+      .catch(() => {});
     const counts = await mac.locator(".counter b").allTextContents();
     assert.deepEqual(counts, ["4", "1", "1"], "unlock counters: 4 commands, 1 read, 1 write");
     await shot(mac, "dashboard-session");
@@ -529,9 +550,10 @@ async function main() {
     await mac.waitForSelector("text=Authenticator app is active");
     ok("authenticator app set up");
     // A code given up front unlocks at once.
-    // (The confirmation used this 30-second step's code; codes work once.)
-    await sleep(30000 - (Date.now() % 30000) + 200);
-    res = await claude.call("unlock", { totp_code: totp(secret) });
+    // (The confirmation used this 30-second step's code, and codes work
+    // once: move Pintu's clock to the next step instead of waiting for it.)
+    await hs.clock(30000);
+    res = await claude.call("unlock", { totp_code: totp(secret, Date.now() + hs.offset) });
     assert.ok(!res.isError && res.text.startsWith("Pintu is unlocked for Claude (approved with an authenticator code)"), res.text);
     ok("a code given up front unlocks at once");
     await mac.click("text=Advanced sign-in options");
@@ -646,18 +668,22 @@ async function main() {
     await wk.close();
     }
   } finally {
-    await browser.close();
+    // Edge can take ~25 s to shut down after this run (it closes in a
+    // fraction of a second otherwise); don't wait for it: it's killed when
+    // the test exits.
+    await Promise.race([browser.close(), sleep(1500)]);
     hs.stop();
   }
 
   const ignorable = (e) => /Failed to load resource: the server responded with a status of (404|409|403)/.test(e);
   for (const e of consoleErrors.filter((e) => !ignorable(e))) fail("console: " + e);
-  console.log(`\n${shotN} screenshots in ${shots}`);
+  console.log(FULL ? `\n${shotN} states audited and screenshotted (light and dark) in ${shots}` : `\n${shotN} states audited (no screenshots; --full for them)`);
   if (failures.length) {
     console.log(`\n${failures.length} problem(s):\n` + failures.map((f) => "  - " + f).join("\n"));
     process.exit(1);
   }
-  console.log("All good.");
+  console.log(`All good in ${Math.round((Date.now() - started) / 1000)} s.`);
+  process.exit(0);
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

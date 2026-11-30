@@ -87,11 +87,14 @@ every platform cross-compiles. Builds are reproducible: see
 * `go test -race ./...`: unit and integration tests.
 * `test/e2e`: real-browser tests (Playwright) of every page and state,
   against a harness build with simulated Tailscale and Touch ID, virtual
-  passkeys, and real OAuth and MCP calls. They take screenshots of each
-  state in `test/e2e/shots/`.
+  passkeys, and real OAuth and MCP calls. Every state is audited (broken
+  images, overflow, stray "undefined"…). Nothing waits out real time, so
+  the everyday run takes about 30 s (plus the build after a code change).
 
   ```sh
-  cd test/e2e && npm install && node run.mjs      # SHOTS=dark for dark mode too
+  cd test/e2e && npm install
+  node run.mjs          # quick: every check, no screenshots
+  node run.mjs --full   # also screenshots, light and dark, in test/e2e/shots/ (~1 min)
   ```
 
   It uses Microsoft Edge if Playwright's own Chromium isn't installed

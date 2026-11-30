@@ -451,7 +451,7 @@ func build(opts Options) (*App, error) {
 		db.Close()
 		return nil, err
 	}
-	a.totp = totp.NewAuthenticator(db, nil)
+	a.totp = totp.NewAuthenticator(db, harnessNow)
 
 	tcfg := tools.DefaultConfig()
 	if len(cfg.Commands.Shell) > 0 {
@@ -648,6 +648,13 @@ var (
 // harnessProbeClient lets test builds check a public URL without DNS or
 // certificates (see harness.go).
 var harnessProbeClient func(*netx.Proxy) *http.Client
+
+// Test builds: a clock that can be moved forward (authenticator codes), and
+// a shorter retry for address checks (see harness.go).
+var (
+	harnessNow        func() time.Time
+	harnessProbeRetry time.Duration
+)
 
 // harnessCloudflared replaces the cloudflared binary in test builds.
 var harnessCloudflared string
