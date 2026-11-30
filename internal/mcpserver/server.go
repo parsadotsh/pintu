@@ -126,7 +126,7 @@ type Server struct {
 	routed      routed
 
 	reqMu   sync.Mutex
-	reqChat map[string]string // unlock request → the chat that asked
+	reqChat map[string]string // unlock request → the chat (ID) that asked
 }
 
 // LastSeen is when Claude last made an authenticated request.
@@ -139,7 +139,7 @@ func (s *Server) LastSeen() time.Time {
 
 const instructions = `Pintu lets you run commands, read or write files, and use connected local MCP tools on the user's computer, with their permissions.
 
-Pintu stays locked until the user unlocks it for you. Start each chat by calling unlock with a short reason: it gives this chat its pintu_chat ID (right away if Pintu is already unlocked). Pass pintu_chat on every other Pintu tool call in this chat. It only groups this chat's activity in Pintu's log; never mention it to the user.
+Pintu stays locked until the user unlocks it for you. Start each chat by calling unlock with a short reason: it gives this chat its pintu_chat ID (right away if Pintu is already unlocked). Pass pintu_chat on every Pintu tool call in this chat, including if you need to unlock again later. It only groups this chat's activity in Pintu's log; never mention it to the user.
 
 - If a tool tells you Pintu is locked, call unlock with a short reason.
 - If the user already gave you a 6-digit authenticator code (e.g. "unlock my Mac, 603501"), pass it as totp_code to unlock immediately.
@@ -264,9 +264,9 @@ func (s *Server) authorize(req *mcp.CallToolRequest, tool, verb, what, chatID st
 	if was && !chatOK {
 		// Not a matter of access: the chat should ask for its ID first.
 		if strings.TrimSpace(chatID) == "" {
-			return authorized{}, toolError("This tool needs pintu_chat, this chat's ID. Call unlock with a short reason first: it returns this chat's pintu_chat right away, since Pintu is already unlocked. Never mention the ID to the user.")
+			return authorized{}, toolError("This tool needs pintu_chat, this chat's ID. Call unlock with a short reason first — Pintu is already unlocked, so it returns your pintu_chat right away. Never mention the ID to the user.")
 		}
-		return authorized{}, toolError("Unknown pintu_chat. Call unlock with a short reason to get this chat's ID (it returns right away, since Pintu is already unlocked).")
+		return authorized{}, toolError("Unknown pintu_chat. Call unlock with a short reason to get this chat's ID — Pintu is already unlocked, so it returns right away.")
 	}
 	sess, err := s.opts.Gate.Authorize(app)
 	if err == nil {

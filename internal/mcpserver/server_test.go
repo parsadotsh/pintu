@@ -842,3 +842,32 @@ func TestChatIDs(t *testing.T) {
 		t.Fatalf("same chat after unlocking again: %q", out)
 	}
 }
+
+// A chat becomes a chat once its unlock succeeds: a denied request leaves
+// no empty chat behind, and an approved one keeps the ID its request was
+// logged with.
+func TestChatOnlyOnceUnlocked(t *testing.T) {
+	e := newEnv(t, nil)
+	cs := e.authed()
+	out, _ := call(t, cs, "unlock", map[string]any{"reason": "Something you'll deny"})
+	id := reqIDRe.FindStringSubmatch(out)[1]
+	e.gate.Deny(id)
+	call(t, cs, "unlock", map[string]any{"request_id": id})
+	if l := e.srv.opts.Chats.List(time.Time{}); len(l) != 0 {
+		t.Fatalf("a denied request made a chat: %+v", l)
+	}
+
+	out, _ = call(t, cs, "unlock", map[string]any{"reason": "Fix the build"})
+	id = reqIDRe.FindStringSubmatch(out)[1]
+	items, _ := e.audit.Page(0, 1)
+	reserved, _ := items[0].Detail["chat"].(string)
+	e.gate.Approve(id, gate.MethodPasskey, 0)
+	out, _ = call(t, cs, "unlock", map[string]any{"request_id": id})
+	c := chatRe.FindStringSubmatch(out)
+	if c == nil || c[1] != reserved {
+		t.Fatalf("chat %v, request logged with %q", c, reserved)
+	}
+	if l := e.srv.opts.Chats.List(time.Time{}); len(l) != 1 || l[0].Title != "Fix the build" {
+		t.Fatalf("chats: %+v", l)
+	}
+}

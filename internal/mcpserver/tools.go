@@ -71,7 +71,7 @@ func (s *Server) addTools() {
 	addTool(s, &mcp.Tool{
 		Name:        "lock",
 		Title:       "Lock Pintu",
-		Description: "Lock Pintu right away when you are done using the user's computer.",
+		Description: "Lock Pintu right away when you are done using the user's computer (locks Pintu for all of your chats).",
 		Annotations: &mcp.ToolAnnotations{Title: "Lock Pintu", DestructiveHint: ptr(false), IdempotentHint: true, OpenWorldHint: ptr(false)},
 	}, s.lock)
 
@@ -242,15 +242,20 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 	if err != nil {
 		return toolError("%s. Do not retry automatically.", capitalize(err.Error()))
 	}
-	// The chat that asked: it gets its ID once unlocked.
-	c := s.chatFor(app, chatID, reason)
+	// The chat that asked: its own ID, or one reserved for it, which
+	// becomes a chat only if the unlock succeeds (a denied request leaves
+	// no empty chat behind).
+	cid := chats.NewID()
+	if c, ok := s.opts.Chats.Use(chatID, app); ok {
+		cid = c.ID
+	}
 	s.reqMu.Lock()
-	s.reqChat[r.ID] = c.ID
+	s.reqChat[r.ID] = cid
 	s.reqMu.Unlock()
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventSessionRequested, Outcome: audit.OutcomeOK, RequestID: r.ID, Source: src,
 		Summary: fmt.Sprintf("%s asked to unlock (%s): %s", app.Name, r.Code, orDash(r.Reason)),
-		Detail:  map[string]any{"code": r.Code, "reason": r.Reason, "app": app.Name, "chat": c.ID},
+		Detail:  map[string]any{"code": r.Code, "reason": r.Reason, "app": app.Name, "chat": cid},
 	})
 	link := ""
 	if ap.Passkeys > 0 && s.opts.RequestURL != nil {
@@ -362,13 +367,18 @@ func (s *Server) claim(ctx context.Context, app gate.App, id, chatID, src string
 
 Do not retry on your own. Ask the user to unlock using the link and code from your earlier message (or give you a 6-digit code) and tell you when they're done. Then call unlock with request_id again.`, res.Request.Code)
 	}
-	// The chat: the ID it passes, or the one that asked.
-	if _, ok := s.opts.Chats.Use(chatID, app); !ok {
+	// The chat: the ID it passes, or the one that asked (a chat from now on).
+	c, ok := s.opts.Chats.Use(chatID, app)
+	if !ok {
 		s.reqMu.Lock()
-		chatID = s.reqChat[id]
+		reserved := s.reqChat[id]
 		s.reqMu.Unlock()
+		if reserved != "" {
+			c = s.opts.Chats.StartAs(reserved, app, res.Request.Reason)
+		} else {
+			c = s.opts.Chats.Start(app, res.Request.Reason)
+		}
 	}
-	c := s.chatFor(app, chatID, res.Request.Reason)
 	if !res.Started {
 		return text("Pintu is unlocked for %s.\n\n%s\n\nGo ahead and use any tool.", app.Name, chatLine(c))
 	}

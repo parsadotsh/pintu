@@ -71,11 +71,19 @@ func New(now func() time.Time, p Persister, restored []Chat) *Registry {
 }
 
 // Start begins a chat for app, titled with what it asked for.
-func (r *Registry) Start(app gate.App, title string) Chat {
+func (r *Registry) Start(app gate.App, title string) Chat { return r.StartAs(NewID(), app, title) }
+
+// StartAs begins a chat with an ID reserved earlier (NewID): a chat that
+// asked to unlock gets its ID with the request, but only becomes a chat
+// once the unlock succeeds. If the chat exists already, it is returned.
+func (r *Registry) StartAs(id string, app gate.App, title string) Chat {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if c, ok := r.byID[id]; ok && c.App.ID == app.ID {
+		return *c
+	}
 	t := r.now()
-	c := &Chat{ID: newID(), App: app, Title: truncate(strings.TrimSpace(title), 120), CreatedAt: t, LastUsedAt: t}
+	c := &Chat{ID: id, App: app, Title: truncate(strings.TrimSpace(title), 120), CreatedAt: t, LastUsedAt: t}
 	r.byID[c.ID] = c
 	r.saveLocked(c, true)
 	return *c
@@ -159,9 +167,9 @@ func (r *Registry) saveLocked(c *Chat, force bool) {
 
 var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
-// newID returns an ID like "c7kq2m4xb": short enough for Claude to repeat
-// exactly, never a secret.
-func newID() string {
+// NewID returns a new chat ID like "c7kq2m4xb": short enough for Claude to
+// repeat exactly, never a secret.
+func NewID() string {
 	b := make([]byte, 5)
 	if _, err := rand.Read(b); err != nil {
 		panic(err)
