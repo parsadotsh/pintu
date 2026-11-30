@@ -267,6 +267,12 @@ func serveControl(addr string, fn *fakeNetwork) {
 		}
 		w.WriteHeader(204)
 	})
+	mux.HandleFunc("POST /hide", func(w http.ResponseWriter, r *http.Request) {
+		if shellForHarness != nil {
+			shellForHarness.HideMain()
+		}
+		w.WriteHeader(204)
+	})
 	mux.HandleFunc("GET /network", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(fn.Status())
 	})

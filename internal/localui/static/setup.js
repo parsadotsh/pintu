@@ -176,9 +176,20 @@ function setupSide(s, list) {
   ];
 }
 
+// A setup step that finishes elsewhere (Tailscale sign-in in the browser,
+// Claude connecting, a passkey made in a browser tab) brings Pintu back to
+// the front, so the next step is right there.
+let lastStepDone = -1;
+function comeBackOnProgress(list) {
+  const cur = currentStep(list);
+  if (lastStepDone >= 0 && cur > lastStepDone && desktop && !document.hasFocus()) api("desktop/show", {}).catch(() => {});
+  lastStepDone = cur;
+}
+
 function renderSetup() {
   const s = state;
   const list = setupSteps(s);
+  comeBackOnProgress(list);
   const cur = currentStep(list), view = viewingStep(list);
   const step = view < list.length ? list[view] : null;
   const revisit = view < cur;

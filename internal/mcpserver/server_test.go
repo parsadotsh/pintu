@@ -871,3 +871,17 @@ func TestChatOnlyOnceUnlocked(t *testing.T) {
 		t.Fatalf("chats: %+v", l)
 	}
 }
+
+// Claude shows the connector with Pintu's own icon (inline), not the
+// favicon of the address's domain (ts.net → Tailscale's logo).
+func TestServerIcon(t *testing.T) {
+	e := newEnv(t, nil)
+	ir := e.authed().InitializeResult()
+	if ir == nil || ir.ServerInfo == nil || len(ir.ServerInfo.Icons) == 0 {
+		t.Fatal("no server icons")
+	}
+	ic := ir.ServerInfo.Icons[0]
+	if !strings.HasPrefix(ic.Source, "data:image/png;base64,iVBOR") || ic.MIMEType != "image/png" || ir.ServerInfo.Title != "Pintu" {
+		t.Fatalf("icon: %+v %q", ic, ir.ServerInfo.Title)
+	}
+}

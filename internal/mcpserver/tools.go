@@ -242,6 +242,7 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 	if err != nil {
 		return toolError("%s. Do not retry automatically.", capitalize(err.Error()))
 	}
+	s.opts.Logger.Info("unlock requested", "app", app.Name, "code", r.Code)
 	// The chat that asked: its own ID, or one reserved for it, which
 	// becomes a chat only if the unlock succeeds (a denied request leaves
 	// no empty chat behind).
@@ -349,12 +350,18 @@ func (s *Server) approveWithCode(id, code, src string) *mcp.CallToolResult {
 }
 
 func (s *Server) claim(ctx context.Context, app gate.App, id, chatID, src string) *mcp.CallToolResult {
+	called := time.Now()
 	if r, ok := s.opts.Gate.Request(id); ok && r.State == gate.StatePending && s.approvalWait() > 0 {
 		wctx, cancel := context.WithTimeout(ctx, s.approvalWait())
 		s.opts.Gate.Wait(wctx, id)
 		cancel()
 	}
 	res, err := s.opts.Gate.Claim(id)
+	// Where the time went: when Claude came back for the request, how long
+	// this call waited, and the state it found.
+	s.opts.Logger.Info("unlock request: Claude asked for the result", "code", res.Request.Code, "state", string(res.Request.State),
+		"since_asked", time.Since(res.Request.CreatedAt).Round(100*time.Millisecond).String(),
+		"waited", time.Since(called).Round(100*time.Millisecond).String())
 	switch {
 	case errors.Is(err, gate.ErrDenied):
 		return toolError("The user denied unlock request %s. Do not retry automatically.", res.Request.Code)

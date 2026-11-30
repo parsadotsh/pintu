@@ -101,7 +101,8 @@ func routedTool(e router.Exposed) *mcp.Tool {
 		a.Title = title
 		ann = &a
 	}
-	return &mcp.Tool{Name: e.Name, Title: title, Description: desc, InputSchema: schema, Annotations: ann}
+	// The server's own icons for its tools, if it has any.
+	return &mcp.Tool{Name: e.Name, Title: title, Description: desc, InputSchema: schema, Annotations: ann, Icons: up.Icons}
 }
 
 func (s *Server) routedHandler(name string) mcp.ToolHandler {

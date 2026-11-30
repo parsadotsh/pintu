@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
 	"github.com/parsadotsh/session-gate/internal/clientip"
@@ -40,6 +41,9 @@ func (a *App) serveRequest(w http.ResponseWriter, r *http.Request, rest string) 
 		}
 		// Unknown and expired requests still get the page, which then says
 		// so in words rather than with a bare 404.
+		if req, ok := a.opts.Gate.Request(id); ok {
+			a.logTiming("unlock request page opened", req)
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		serveFile(w, r, a.static, "request.html")
 		return
@@ -72,6 +76,7 @@ func (a *App) serveRequest(w http.ResponseWriter, r *http.Request, rest string) 
 				writeError(w, http.StatusServiceUnavailable, capitalize(err.Error())+".")
 				return
 			}
+			a.logTiming("unlock request: passkey started", req)
 			writeJSON(w, map[string]any{"ceremony": cid, "options": opts})
 		case "passkey/finish":
 			_, target, err := a.FinishAssertion(r, r.URL.Query().Get("ceremony"), src, actionApprove)
@@ -88,6 +93,7 @@ func (a *App) serveRequest(w http.ResponseWriter, r *http.Request, rest string) 
 				writeError(w, http.StatusConflict, "Request "+req.Code+" was "+req.Outcome()+".")
 				return
 			}
+			a.logTiming("unlock request approved with a passkey", req)
 			a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: req.ID, Source: src,
 				Summary: fmt.Sprintf("Request %s approved with a passkey", req.Code)})
 			writeJSON(w, a.requestView(req))
@@ -140,4 +146,13 @@ func clientName(a gate.App) string {
 		return "Claude"
 	}
 	return a.Name
+}
+
+// logTiming logs a step of an unlock request with the time since Claude
+// asked, so a slow unlock shows where the time went (the owner, the
+// passkey, or Claude coming back for it).
+func (a *App) logTiming(what string, req gate.Request) {
+	if a.opts.Logger != nil {
+		a.opts.Logger.Info(what, "code", req.Code, "since_asked", time.Since(req.CreatedAt).Round(100*time.Millisecond).String())
+	}
 }

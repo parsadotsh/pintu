@@ -73,7 +73,7 @@ type Options struct {
 	Apps func() []gate.App
 	// Chats names the chats in the activity (optional).
 	Chats *chats.Registry
-	Now  func() time.Time
+	Now   func() time.Time
 }
 
 // App is the approval page. It implements http.Handler for paths under

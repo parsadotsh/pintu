@@ -4,6 +4,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/chats"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/human"
+	"github.com/parsadotsh/session-gate/internal/icon"
 	"github.com/parsadotsh/session-gate/internal/ratelimit"
 	"github.com/parsadotsh/session-gate/internal/tools"
 )
@@ -175,7 +177,9 @@ func New(opts Options) *Server {
 	// The SDK logs every (stateless) connection at Info; keep only its
 	// warnings and errors in Pintu's log.
 	sdkLog := slog.New(minLevel{opts.Logger.Handler(), slog.LevelWarn})
-	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "pintu", Title: "Pintu", Version: opts.Version},
+	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "pintu", Title: "Pintu", Version: opts.Version,
+		Description: "Let Claude use your computer, only when you unlock it.", WebsiteURL: "https://pintu.computer",
+		Icons: serverIcons()},
 		&mcp.ServerOptions{Instructions: instructions, Logger: sdkLog})
 	s.addTools()
 	s.watchToolsList()
@@ -191,6 +195,18 @@ func New(opts Options) *Server {
 		Logger:                     sdkLog,
 	})
 	return s
+}
+
+// serverIcons is Pintu's door, inline: without an icon of its own, Claude
+// shows the favicon of the address's domain (for a Tailscale address, ts.net:
+// Tailscale's logo), and it doesn't fetch icons from URLs.
+func serverIcons() []mcp.Icon {
+	var out []mcp.Icon
+	for _, n := range []int{64, 128} {
+		out = append(out, mcp.Icon{Source: "data:image/png;base64," + base64.StdEncoding.EncodeToString(icon.AppPNG(n)),
+			MIMEType: "image/png", Sizes: []string{fmt.Sprintf("%dx%d", n, n)}})
+	}
+	return out
 }
 
 // minLevel drops records below a level.

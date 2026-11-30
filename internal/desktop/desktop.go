@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
-	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 // Options configure the shell.
@@ -58,10 +56,8 @@ type App struct {
 
 	mu            sync.Mutex
 	pending       int
-	unlocked      bool // the menu-bar door is open
-	notes         *notifications.NotificationService
-	notesOnce     sync.Once
-	notesOK       bool
+	unlocked      bool   // the menu-bar door is open
+	notes         *notes // native notifications (macOS app bundle only)
 	quitting      bool
 	fakeAutostart bool // when AutostartID is empty
 }
@@ -77,17 +73,28 @@ func New(opts Options) *App {
 	// Native notifications need an app bundle (a bundle identifier); a bare
 	// binary (development, tests) goes without.
 	var services []application.Service
-	if bundled() {
-		d.notes = notifications.New()
-		services = append(services, application.NewService(d.notes))
-	}
+	d.notes, services = newNotes(d)
 	d.app = application.New(application.Options{
 		Name:        "Pintu",
 		Description: "Let Claude use this computer, only when you unlock it.",
 		Services:    services,
-		Icon:        opts.AppIcon,
-		Logger:      opts.Logger,
-		Assets:      application.AssetOptions{Handler: opts.Handler},
+		// Quit from the Dock (or the system): ask first, as Quit in the menu
+		// does, while an app is unlocked. The question can't be asked here
+		// (this runs on the main thread), so this attempt is cancelled and
+		// Quit asks, then quits for real.
+		ShouldQuit: func() bool {
+			if d.isQuitting() || d.opts.ConfirmQuit == nil {
+				return true
+			}
+			if title, _, _ := d.opts.ConfirmQuit(); title == "" {
+				return true
+			}
+			d.Quit()
+			return false
+		},
+		Icon:   opts.AppIcon,
+		Logger: opts.Logger,
+		Assets: application.AssetOptions{Handler: opts.Handler},
 		Mac: application.MacOptions{
 			// A tray app: no Dock icon, and closing the window doesn't quit.
 			ActivationPolicy: application.ActivationPolicyAccessory,
@@ -129,6 +136,13 @@ func New(opts Options) *App {
 			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
 		},
 	})
+	// While the window is open Pintu is in the Dock and Cmd-Tab, so it can't
+	// get lost behind the browser or Claude; closed, it's a menu-bar app.
+	if !opts.Quiet {
+		d.main.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) { inDock(true) })
+		d.main.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) { inDock(false) })
+		d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.ShowMain("") })
+	}
 	// Closing the window hides it; Pintu keeps running in the tray.
 	d.main.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if d.isQuitting() {
@@ -204,68 +218,8 @@ func New(opts Options) *App {
 // Run shows the tray and blocks until Pintu quits. It must run on the
 // main goroutine.
 func (d *App) Run() error {
-	if d.notes != nil {
-		d.notes.OnNotificationResponse(func(r notifications.NotificationResult) {
-			if r.Error != nil {
-				return
-			}
-			id, _ := r.Response.UserInfo["session"].(string)
-			if r.Response.ActionIdentifier == "lock" {
-				if d.opts.OnLock != nil && id != "" {
-					d.opts.OnLock(id)
-				}
-				return
-			}
-			d.ShowMain("sess:" + id)
-		})
-	}
+	d.notes.listen()
 	return d.app.Run()
-}
-
-func bundled() bool {
-	exe, err := os.Executable()
-	return err == nil && runtime.GOOS == "darwin" && strings.Contains(exe, ".app/Contents/MacOS/")
-}
-
-// AskToNotify asks macOS, once, whether Pintu may show notifications. It is
-// called at the first unlock, when the question makes sense.
-func (d *App) AskToNotify() {
-	if d.notes == nil {
-		return
-	}
-	go d.notesReady()
-}
-
-func (d *App) notesReady() bool {
-	d.notesOnce.Do(func() {
-		_ = d.notes.RegisterNotificationCategory(notifications.NotificationCategory{ID: "resumed",
-			Actions: []notifications.NotificationAction{{ID: "lock", Title: "Lock now"}}})
-		ok, _ := d.notes.CheckNotificationAuthorization()
-		if !ok {
-			ok, _ = d.notes.RequestNotificationAuthorization()
-		}
-		d.notesOK = ok
-	})
-	return d.notesOK
-}
-
-// NotifyResumed tells the owner an app is using the computer again after a
-// while, with Lock now; clicking it opens that unlock in Pintu.
-func (d *App) NotifyResumed(sessionID, title, subtitle, body string) {
-	if d.notes == nil {
-		return
-	}
-	go func() {
-		if !d.notesReady() {
-			return
-		}
-		if err := d.notes.SendNotificationWithActions(notifications.NotificationOptions{
-			ID: "resumed-" + sessionID, Title: title, Subtitle: subtitle, Body: body, CategoryID: "resumed",
-			Data: map[string]any{"session": sessionID},
-		}); err != nil {
-			d.opts.Logger.Warn("notification", "err", err)
-		}
-	}()
 }
 
 // ShowMain brings the main window forward, optionally on a view
@@ -308,6 +262,9 @@ func (d *App) ShowPanel() {
 		d.tray.ShowWindow()
 	})
 }
+
+// HideMain hides the main window (as closing it does).
+func (d *App) HideMain() { application.InvokeAsync(func() { d.main.Hide() }) }
 
 // HidePanel hides the tray panel.
 func (d *App) HidePanel() { application.InvokeAsync(func() { d.panel.Hide() }) }
