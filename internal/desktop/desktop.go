@@ -21,9 +21,9 @@ import (
 
 // Options configure the shell.
 type Options struct {
-	Handler  http.Handler // serves "/" (main window), "/panel" and "/api/…"
-	AppIcon  []byte       // PNG
-	TrayIcon []byte       // PNG; a black template image on macOS
+	Handler  http.Handler           // serves "/" (main window), "/panel" and "/api/…"
+	AppIcon  []byte                 // PNG
+	TrayIcon func(open bool) []byte // PNG, closed or open door; a black template image on macOS
 	Logger   *slog.Logger
 	// ShowMain opens the main window at start (first run).
 	ShowMain bool
@@ -54,6 +54,7 @@ type App struct {
 
 	mu            sync.Mutex
 	pending       int
+	unlocked      bool // the menu-bar door is open
 	quitting      bool
 	fakeAutostart bool // when AutostartID is empty
 }
@@ -158,11 +159,7 @@ func New(opts Options) *App {
 	})
 
 	d.tray = d.app.SystemTray.New()
-	if runtime.GOOS == "darwin" {
-		d.tray.SetTemplateIcon(opts.TrayIcon)
-	} else {
-		d.tray.SetIcon(opts.TrayIcon)
-	}
+	d.setTrayIcon(false)
 	d.tray.SetTooltip("Pintu")
 	menu := d.app.NewMenu()
 	menu.Add("Open Pintu").OnClick(func(*application.Context) { d.ShowMain("") })
@@ -242,6 +239,25 @@ func (d *App) SetPanelHeight(h int) {
 	h = min(max(h, 160), 640)
 	d.opts.Logger.Debug("panel size", "height", h)
 	application.InvokeAsync(func() { d.panel.SetSize(panelWidth, h) })
+}
+
+func (d *App) setTrayIcon(open bool) {
+	if runtime.GOOS == "darwin" {
+		d.tray.SetTemplateIcon(d.opts.TrayIcon(open))
+	} else {
+		d.tray.SetIcon(d.opts.TrayIcon(open))
+	}
+}
+
+// SetUnlocked shows the door open in the menu bar while an app is unlocked.
+func (d *App) SetUnlocked(open bool) {
+	d.mu.Lock()
+	changed := d.unlocked != open
+	d.unlocked = open
+	d.mu.Unlock()
+	if changed {
+		application.InvokeAsync(func() { d.setTrayIcon(open) })
+	}
 }
 
 // SetPending shows how many requests are waiting, next to the tray icon.

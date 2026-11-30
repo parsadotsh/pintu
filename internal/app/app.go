@@ -169,7 +169,7 @@ func Run(ctx context.Context, opts Options) error {
 			OS: runtime.GOOS,
 		}),
 		AppIcon:     icon.AppPNG(512),
-		TrayIcon:    trayIcon(),
+		TrayIcon:    trayIcon,
 		Logger:      a.logger,
 		ShowMain:    a.needsSetup(),
 		ConfirmQuit: a.confirmQuit,
@@ -713,11 +713,12 @@ func desktopAvailable() bool {
 	return true
 }
 
-// trayIcon is a black template image on macOS (the system tints it) and a
-// coloured icon elsewhere.
-func trayIcon() []byte {
+// trayIcon is a black template image on macOS (the system tints it): the
+// door closed, or open while an app is unlocked. Elsewhere it is the app
+// icon (the tooltip says whether it's unlocked).
+func trayIcon(open bool) []byte {
 	if runtime.GOOS == "darwin" {
-		return icon.TrayPNG(44)
+		return icon.TrayPNG(44, open)
 	}
 	return icon.AppPNG(64)
 }
@@ -765,6 +766,7 @@ func (a *App) updateTray() {
 	default:
 		headline = "Connecting…"
 	}
+	a.shell.SetUnlocked(len(a.gate.Sessions()) > 0)
 	a.shell.SetPending(len(ids), headline)
 	if arrived {
 		a.shell.RequestArrived()

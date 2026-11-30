@@ -83,12 +83,13 @@ export function icon(name) {
   return el;
 }
 
-// The Pintu mark: a graphite tile with a gold seed.
+// The Pintu mark: a graphite tile with a gold door (the same numbers as
+// internal/icon).
 let markN = 0;
 export function mark() {
   const id = "pintu-mark-" + (++markN);
   const doc = new DOMParser().parseFromString(
-    `<svg xmlns="http://www.w3.org/2000/svg" class="mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B3B41"/><stop offset="1" stop-color="#17171A"/></linearGradient></defs><rect x=".5" y=".5" width="23" height="23" rx="6.2" fill="url(#${id})" stroke="rgba(255,255,255,.08)"/><path d="M12 5.4C14.9 8 16.1 11.5 16.1 13.9a4.1 4.1 0 0 1-8.2 0C7.9 11.5 9.1 8 12 5.4z" fill="#E4B65A"/></svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" class="mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B3B41"/><stop offset="1" stop-color="#17171A"/></linearGradient></defs><rect x=".5" y=".5" width="23" height="23" rx="6.2" fill="url(#${id})" stroke="rgba(255,255,255,.08)"/><path fill-rule="evenodd" d="M9.6 5.2h4.8a1.8 1.8 0 0 1 1.8 1.8v11.8H7.8V7a1.8 1.8 0 0 1 1.8-1.8zM15 12.4a.95 .95 0 1 0-1.9 0a.95 .95 0 1 0 1.9 0z" fill="#E4B65A"/></svg>`,
     "image/svg+xml");
   return document.importNode(doc.documentElement, true);
 }
