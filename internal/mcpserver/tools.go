@@ -64,17 +64,15 @@ func (s *Server) addTools() {
 - Call it at the start of each chat: it gives this chat its pintu_chat ID, which every other Pintu tool needs. If Pintu is already unlocked for you, it returns right away.
 - If the user gave you a 6-digit authenticator code, pass totp_code right away to unlock immediately.
 - Otherwise, call unlock with a short reason. You get an unlock link, a verification code, and a request_id.
-- The user can't see tool results, so they can't unlock until you tell them how: write the link and code in your reply BEFORE calling any other tool. In voice, say the code and that the link is in the chat; don't read the link aloud. Then call unlock with request_id: it waits up to %s and returns as soon as they unlock.
-- If it is still waiting after that, ask the user to unlock and let you know when done (or give you a 6-digit code), then call unlock with request_id again.`, humanDuration(s.approvalWait())),
+- Then reply to the user with the link and code, and stop. They can't see tool results: they can only unlock with what you write. Don't call any more tools until they say they've unlocked.
+- When they say they have, call unlock with request_id to continue. It returns right away once they've unlocked (if they haven't yet, it waits up to %s).`, humanDuration(s.approvalWait())),
 		Annotations: &mcp.ToolAnnotations{Title: "Unlock Pintu", ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
-		Meta:        unlockCardMeta,
 	}, s.unlock)
-	s.addUnlockCard()
 
 	addTool(s, &mcp.Tool{
 		Name:        "lock",
 		Title:       "Lock Pintu",
-		Description: "Lock Pintu right away when you are done using the user's computer (locks Pintu for all of your chats).",
+		Description: "Lock Pintu right away (for all of your chats). Only when the user asks you to: otherwise Pintu locks itself once idle, so they don't have to unlock again for a follow-up.",
 		Annotations: &mcp.ToolAnnotations{Title: "Lock Pintu", DestructiveHint: ptr(false), IdempotentHint: true, OpenWorldHint: ptr(false)},
 	}, s.lock)
 
@@ -266,24 +264,22 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 		link = s.opts.RequestURL(r.ID)
 	}
 	var b strings.Builder
-	b.WriteString("Unlock needed. The user can't see this result, so they can't unlock until you tell them how.\n\n")
+	b.WriteString("Unlock needed. The user can't see this result: they can only unlock with what you write in your reply.\n\n")
 	if link != "" {
 		fmt.Fprintf(&b, "Unlock link: %s\n", link)
 	}
 	fmt.Fprintf(&b, "Verification code: %s\nrequest_id: %s\n\n", r.Code, r.ID)
+	// Claude replies with the link and stops, rather than waiting in the
+	// same turn: Claude's voice mode leaves links out of what it says
+	// while it works, and shows them when it answers.
 	if link != "" {
-		fmt.Fprintf(&b, "Before calling any tool, write the unlock link and code %s in your reply, and let the user know they can unlock %s. In voice, say the code and that the link is in the chat; don't read the link aloud. ", r.Code, joinOr(ways))
+		fmt.Fprintf(&b, "Now reply to the user with the link and code as a Markdown link, like: [Unlock Pintu](%s), code %s. Let them know they can unlock %s. In voice, say the code but not the link (it shows in the chat). ", link, r.Code, joinOr(ways))
 	} else {
-		fmt.Fprintf(&b, "Before calling any tool, tell the user the code %s in your reply, and ask them to unlock %s. ", r.Code, joinOr(ways))
+		fmt.Fprintf(&b, "Now tell the user the code %s, and ask them to unlock %s. ", r.Code, joinOr(ways))
 	}
-	fmt.Fprintf(&b, "Then call unlock with request_id%s: it waits up to %s and returns as soon as they unlock.\nExpires in %s.",
-		totpHint(s), humanDuration(s.approvalWait()), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
-	res := text("%s", b.String())
-	if link != "" {
-		// For the unlock card (shown to the user, not to Claude).
-		res.Meta = mcp.Meta{unlockCardKey: map[string]any{"link": link, "code": r.Code, "reason": r.Reason, "app": app.Name}}
-	}
-	return res
+	fmt.Fprintf(&b, "Then stop: don't call any more tools in this reply. When they say they've unlocked, call unlock with request_id%s to continue.\nExpires in %s.",
+		totpHint(s), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
+	return text("%s", b.String())
 }
 
 func (s *Server) approvers() Approvers {
@@ -415,7 +411,7 @@ func (s *Server) unlocked(app gate.App, sess gate.Session, requestID string, c c
 
 %s
 
-You can now call run_command, read_file, write_file, and any enabled MCP tools. Locks automatically after %s idle, at most %s (%s), or when locked by the user. Call lock when you're done.`,
+You can now call run_command, read_file, write_file, and any enabled MCP tools. Locks automatically after %s idle, at most %s (%s), or when locked by the user.`,
 		app.Name, sess.ApprovedVia.Describe(), chatLine(c), humanDuration(time.Duration(sess.IdleSeconds)*time.Second),
 		humanDuration(s.opts.Gate.Config().MaxLifetime), sess.EndsAt.UTC().Format("2006-01-02 15:04 UTC"))
 }

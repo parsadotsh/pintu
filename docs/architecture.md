@@ -314,17 +314,25 @@ ids `ses_…`.)
   code** such as `K7Q-4MZ`, shown by Claude and by every approval surface.
   - With a passkey registered, the reply includes the **unlock link**
     `https://<host>/r/<request id>`: a page for that one request (§6.1).
-  - The reply tells Claude which unlock methods are actually set up, and to
-    show the link and code in its message before calling again.
+  - The reply tells Claude which unlock methods are actually set up, to
+    answer with the link (as a Markdown link) and the code, and to **stop**:
+    no more tools until the user says they've unlocked. Claude.ai's voice
+    mode leaves links out of what it says while it works (and shows them
+    when it answers), and the user can't see tool results; waiting in the
+    same turn meant the link never reached them (tested on iOS, Nov 2026).
+    An inline MCP App card was tried too: it showed, but voice mode can't
+    call a tool that has one and handed every task to a background agent.
   - If nothing is set up (no passkey, no TOTP, no Touch ID), no request is
     created, and Claude is told to ask the user to finish setup.
   - If the app is already unlocked, `unlock` says so (with its idle window
     and the time left) and creates no request.
-* **Waiting.** `unlock(request_id)` **waits** up to 2 minutes (90 s behind
-  Cloudflare, §2.1) for the decision (`Gate.Wait`, woken by every request
-  event) and returns as soon as the request is approved, so Claude carries on
-  without being told. After the wait it returns "still waiting"; Claude asks
-  the user and calls again. Claude.ai allows about 4 minutes per tool call.
+* **Continuing.** When the user says they've unlocked, Claude calls
+  `unlock(request_id)`: it returns at once if they have, and otherwise
+  **waits** up to 2 minutes (90 s behind Cloudflare, §2.1) for the decision
+  (`Gate.Wait`, woken by every request event). After the wait it returns
+  "still waiting", with the link and code again; Claude asks the user and
+  calls again. Claude.ai allows about 4 minutes per tool call (and moves a
+  call to the background after about 12 s).
 * **A request belongs to its app.** Another app that passes the
   `request_id` gets "unknown request_id": it can't wait on the request or
   claim it (tested).
@@ -585,8 +593,10 @@ data folder and its keychain items, and restarts into first run.
 While Pintu is locked for the calling app, every tool but `unlock` and
 `lock` is refused with "Pintu is locked for Claude. Call unlock with a short
 reason…". The server's MCP instructions say the same: no token is needed,
-call `unlock` when locked, show the link and code first, call `lock` when
-done, and say which commands ran and which files were read or changed.
+call `unlock` when locked, answer with the link and code and stop, call
+`lock` only when the user asks (idle auto-lock does the rest, so a follow-up
+needs no new unlock), and say which commands ran and which files were read
+or changed.
 
 Results are plain text (no duplicated structured JSON), to stay under
 Claude.ai's limit of about 150k characters.
@@ -730,8 +740,8 @@ Verified:
 Unverified:
 * **Tailscale's one-click Funnel link** (`QueryFeature("funnel")`) and the
   live checklist against the real control plane, on a fresh machine.
-* **The waiting `unlock`** with the real Claude.ai: that Claude shows the
-  link and code before its second call, in chat and in voice mode.
+* **Link first** with the real Claude.ai: that Claude answers with the
+  link and stops, in chat and in voice mode.
 * **The "resumed" notification** from the app bundle: macOS's permission
   prompt at the first unlock, and *Lock now* from the notification (the
   trigger is unit-tested).

@@ -295,7 +295,7 @@ func TestPendingFlow(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
 	out, isErr := call(t, cs, "unlock", map[string]any{"reason": "fix the build"})
-	if isErr || !strings.Contains(out, "Verification code:") || !strings.Contains(out, "Then call unlock with request_id") || !strings.Contains(out, "Unlock link: https://example.test/r/req_") {
+	if isErr || !strings.Contains(out, "Verification code:") || !strings.Contains(out, "call unlock with request_id") || !strings.Contains(out, "Unlock link: https://example.test/r/req_") {
 		t.Fatalf("%q", out)
 	}
 	id := reqIDRe.FindStringSubmatch(out)[1]
@@ -884,48 +884,5 @@ func TestServerIcon(t *testing.T) {
 	ic := ir.ServerInfo.Icons[0]
 	if !strings.HasPrefix(ic.Source, "data:image/png;base64,iVBOR") || ic.MIMEType != "image/png" || ir.ServerInfo.Title != "Pintu" {
 		t.Fatalf("icon: %+v %q", ic, ir.ServerInfo.Title)
-	}
-}
-
-// The unlock tool comes with the unlock card (an MCP App): Claude shows it
-// in the chat, so the user can unlock whatever Claude writes.
-func TestUnlockCard(t *testing.T) {
-	e := newEnv(t, nil)
-	cs := e.authed()
-	ctx := context.Background()
-	tl, err := cs.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var uri string
-	for _, tool := range tl.Tools {
-		if tool.Name == "unlock" {
-			ui, _ := tool.Meta["ui"].(map[string]any)
-			uri, _ = ui["resourceUri"].(string)
-		}
-	}
-	if uri != unlockCardURI {
-		t.Fatalf("unlock tool's card: %q", uri)
-	}
-	rr, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
-	if err != nil || len(rr.Contents) != 1 || rr.Contents[0].MIMEType != "text/html;profile=mcp-app" || !strings.Contains(rr.Contents[0].Text, `"ui/initialize"`) {
-		t.Fatalf("card resource: %v %+v", err, rr)
-	}
-
-	// The request reaches the card in the result's _meta.
-	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "unlock", Arguments: map[string]any{"reason": "Clean up Downloads"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, _ := res.Meta[unlockCardKey].(map[string]any)
-	id := reqIDRe.FindStringSubmatch(textOf(res))[1]
-	r, _ := e.gate.Request(id)
-	if m["link"] != "https://example.test/r/"+id || m["code"] != r.Code || m["reason"] != "Clean up Downloads" || m["app"] != "Claude" {
-		t.Fatalf("card data: %+v", res.Meta)
-	}
-	// Other unlock results carry nothing for it (the card stays hidden).
-	res, _ = cs.CallTool(ctx, &mcp.CallToolParams{Name: "unlock", Arguments: map[string]any{"request_id": id}})
-	if res.Meta[unlockCardKey] != nil {
-		t.Fatalf("waiting result has card data: %+v", res.Meta)
 	}
 }

@@ -113,9 +113,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mcpHandler.ServeHTTP(w, r)
 }
 
-// logClient logs what a connecting client says about itself (which app and
-// version, and whether it can show Pintu's unlock card), so that what each
-// Claude app supports is visible in the log.
+// logClient logs what a connecting client says about itself (which app,
+// version and protocol extensions), so that what each Claude app supports
+// is visible in the log.
 func (s *Server) logClient(r *http.Request, app gate.App) {
 	if r.Method != http.MethodPost || r.Body == nil {
 		return
@@ -145,8 +145,7 @@ func (s *Server) logClient(r *http.Request, app gate.App) {
 	p := msg.Params
 	exts := slices.Sorted(maps.Keys(p.Capabilities.Extensions))
 	s.opts.Logger.Info("client connected", "app", app.Name, "client", p.ClientInfo.Name+" "+p.ClientInfo.Version,
-		"protocol", p.ProtocolVersion, "extensions", strings.Join(exts, ","),
-		"unlock_card", p.Capabilities.Extensions[uiExtension] != nil, "elicitation", string(p.Capabilities.Elicitation))
+		"protocol", p.ProtocolVersion, "extensions", strings.Join(exts, ","), "elicitation", string(p.Capabilities.Elicitation))
 }
 
 // checkLockout rejects requests from a source (or everyone) locked out after

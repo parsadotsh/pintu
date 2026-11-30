@@ -60,7 +60,7 @@ in setup or Settings → Network.
    on your phone with a QR code.
 
 Then ask Claude to use your computer. Claude shows a link and a code; unlock,
-and it continues.
+tell Claude you're done, and it continues.
 
 ## Building
 
