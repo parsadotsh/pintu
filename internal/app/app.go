@@ -214,18 +214,22 @@ func Run(ctx context.Context, opts Options) error {
 	return a.shell.Run()
 }
 
-// tickTray keeps the time left on the menu-bar pill current.
+// tickTray keeps the time left on the menu-bar pill current, to the second
+// like the panel (the pill only changes when its text does).
 func (a *App) tickTray(ctx context.Context) {
-	t := time.NewTicker(5 * time.Second)
+	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if len(a.gate.Sessions()) > 0 {
-				a.updateTray()
-			}
+			// Under trayMu, in order with updateTray: a tick can't put the
+			// pill back after a lock.
+			a.trayMu.Lock()
+			unlocks := a.gate.Sessions()
+			a.shell.SetUnlocked(len(unlocks) > 0, a.pill(unlocks))
+			a.trayMu.Unlock()
 		}
 	}
 }
@@ -246,16 +250,25 @@ func (a *App) pill(unlocks []gate.Session) desktop.Pill {
 	return desktop.Pill{Left: timeLeft(time.Until(end)), Pulse: pulse}
 }
 
-// timeLeft is a duration for the menu bar, rounded up: "4m", "15m", "2h".
+// timeLeft is a duration for the menu bar, rounded the way Pintu's panel
+// and window round it (short() in ui.js), so they always agree: "<1m",
+// "4m", "1h".
 func timeLeft(d time.Duration) string {
-	if d <= 0 {
+	s := d.Seconds()
+	switch {
+	case s <= 0:
 		return ""
+	case s < 59.5:
+		return "<1m"
 	}
-	m := int(math.Ceil(d.Minutes()))
-	if m < 100 {
-		return fmt.Sprintf("%dm", m)
+	m := math.Round(s / 60)
+	switch {
+	case m < 60:
+		return fmt.Sprintf("%.0fm", m)
+	case m < 2880:
+		return fmt.Sprintf("%.0fh", math.Round(m/60))
 	}
-	return fmt.Sprintf("%dh", (m+59)/60)
+	return fmt.Sprintf("%.0fd", math.Round(m/1440))
 }
 
 // instanceSuffix tells development instances (another data folder) apart

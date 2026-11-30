@@ -5,11 +5,12 @@ import (
 	"time"
 )
 
-// The time left on the menu-bar pill, rounded up so it never says 0m.
+// The time left on the menu-bar pill, rounded like the panel's ("3m" for
+// 3:10, not "4m").
 func TestTimeLeft(t *testing.T) {
 	for d, want := range map[time.Duration]string{
-		0: "", -time.Second: "", 10 * time.Second: "1m", 4*time.Minute + 10*time.Second: "5m",
-		15 * time.Minute: "15m", 99 * time.Minute: "99m", 100 * time.Minute: "2h", 8 * time.Hour: "8h",
+		0: "", -time.Second: "", 10 * time.Second: "<1m", 3*time.Minute + 10*time.Second: "3m", 3*time.Minute + 30*time.Second: "4m",
+		15 * time.Minute: "15m", 60 * time.Minute: "1h", 89 * time.Minute: "1h", 8 * time.Hour: "8h", 49 * time.Hour: "2d",
 	} {
 		if got := timeLeft(d); got != want {
 			t.Errorf("%v: %q, want %q", d, got, want)
