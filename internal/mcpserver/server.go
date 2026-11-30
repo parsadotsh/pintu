@@ -146,6 +146,7 @@ Pintu stays locked until the user unlocks it for you. Start each chat by calling
 - If a tool tells you Pintu is locked, call unlock with a short reason.
 - If the user already gave you a 6-digit authenticator code (e.g. "unlock my Mac, 603501"), pass it as totp_code to unlock immediately.
 - Otherwise, unlock returns an approval link and a verification code. Show both to the user in your reply BEFORE calling unlock again with request_id (which waits until they unlock).
+- Always call unlock directly, never in the background: it returns at once, or the moment the user unlocks.
 - Call lock when you are finished using the user's computer.
 
 Because Claude hides tool details in the UI, always mention in your replies which commands you ran and which files you read or changed.`

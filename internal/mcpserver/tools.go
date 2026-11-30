@@ -60,6 +60,8 @@ func (s *Server) addTools() {
 		Title: "Unlock Pintu",
 		Description: fmt.Sprintf(`Ask the user to unlock their computer so you can use Pintu's tools.
 
+IMPORTANT: always call unlock directly, never in the background. It is quick: without request_id it returns at once, and with request_id it returns the moment the user unlocks.
+
 - Call it at the start of each chat: it gives this chat its pintu_chat ID, which every other Pintu tool needs. If Pintu is already unlocked for you, it returns right away.
 - If the user gave you a 6-digit authenticator code, pass totp_code right away to unlock immediately.
 - Otherwise, call unlock with a short reason. You get an unlock link, a verification code, and a request_id.
@@ -273,7 +275,7 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 	} else {
 		fmt.Fprintf(&b, "Tell the user the code %s in your reply first, and ask them to unlock %s. ", r.Code, joinOr(ways))
 	}
-	fmt.Fprintf(&b, "Then call unlock with request_id%s to wait up to %s for them to unlock.\nExpires in %s.",
+	fmt.Fprintf(&b, "Then call unlock with request_id%s, directly and not in the background: it waits up to %s and returns the moment they unlock.\nExpires in %s.",
 		totpHint(s), humanDuration(s.approvalWait()), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
 	return text("%s", b.String())
 }
