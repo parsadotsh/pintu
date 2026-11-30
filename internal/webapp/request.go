@@ -1,6 +1,7 @@
 package webapp
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -99,6 +100,23 @@ func (a *App) serveRequest(w http.ResponseWriter, r *http.Request, rest string) 
 			writeJSON(w, a.requestView(req))
 		case "deny":
 			a.apiDeny(w, r, id, src)
+		case "timing":
+			// What the page measured on the phone (milliseconds), so a slow
+			// unlock shows whether the time went to loading, the network or
+			// the passkey itself. Numbers only; logged, nothing else.
+			var t struct {
+				Load, Begin, Passkey, Finish int64
+			}
+			if json.NewDecoder(r.Body).Decode(&t) != nil {
+				writeError(w, http.StatusBadRequest, "Bad request.")
+				return
+			}
+			if req, ok := a.opts.Gate.Request(id); ok && a.opts.Logger != nil {
+				ms := func(v int64) string { return (time.Duration(min(max(v, 0), 3600_000)) * time.Millisecond).String() }
+				a.opts.Logger.Info("unlock request: phone timings", "code", req.Code,
+					"page_load", ms(t.Load), "begin_round_trip", ms(t.Begin), "passkey_on_phone", ms(t.Passkey), "finish_round_trip", ms(t.Finish))
+			}
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}

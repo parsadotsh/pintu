@@ -274,6 +274,12 @@ func (d *App) ShowPanel() {
 	})
 }
 
+// QuitNow quits without asking (Pintu was told to stop, e.g. by a signal).
+func (d *App) QuitNow() {
+	d.setQuitting()
+	application.InvokeAsync(func() { d.app.Quit() })
+}
+
 // HoldPanel keeps the panel up while on (Touch ID is being asked for).
 func (d *App) HoldPanel(on bool) {
 	if on {

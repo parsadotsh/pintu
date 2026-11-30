@@ -9,6 +9,11 @@ const root = new URL("../..", import.meta.url).pathname;
 const bin = join(root, "test", "desktop", ".pintu-desktop-harness");
 const ctl = "http://127.0.0.1:8893";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// With the screen locked, nothing can come to the front: say so rather than fail.
+if (/CGSSessionScreenIsLocked"? = (Yes|true)/.test(execFileSync("/bin/sh", ["-c", "ioreg -n Root -d1"]).toString())) {
+  console.log("The screen is locked: window focus can't be tested now. Unlock it and run again.");
+  process.exit(2);
+}
 execFileSync("go", ["build", "-tags", "harness", "-o", bin, "./cmd/session-gate"], { cwd: root, stdio: "inherit" });
 const dir = mkdtempSync(join(tmpdir(), "pintu-focus-"));
 writeFileSync(join(dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:8831" }));

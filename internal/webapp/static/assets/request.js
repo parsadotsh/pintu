@@ -101,9 +101,17 @@ $("p-approve").addEventListener("click", () => {
   say($("p-note"), "");
   busy(btn, async () => {
     try {
+      // Timed, so a slow unlock shows where the time goes (sent to Pintu's
+      // log; numbers only).
+      const t0 = performance.now();
       const begin = await api("passkey/begin", {});
+      const t1 = performance.now();
       const assertion = await usePasskey(begin.options);
+      const t2 = performance.now();
       info = await api("passkey/finish?ceremony=" + encodeURIComponent(begin.ceremony) + "&idle=" + idle, assertion);
+      const t3 = performance.now();
+      const nav = performance.getEntriesByType("navigation")[0];
+      api("timing", { Load: Math.round(nav ? nav.loadEventEnd || nav.responseEnd : 0), Begin: Math.round(t1 - t0), Passkey: Math.round(t2 - t1), Finish: Math.round(t3 - t2) }).catch(() => {});
       done("ok", "Unlocked", `${info.client || "Claude"} is continuing on its own. Pintu will lock automatically after ${duration(idle || info.idle_seconds)} idle — you can close this page.`);
     } catch (e) {
       if (e.status === 409 || e.status === 404) { acting = false; return refresh(); }

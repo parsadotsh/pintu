@@ -13,7 +13,10 @@ func TestIcons(t *testing.T) {
 		t.Fatalf("app icon: %v", err)
 	}
 	px := func(u float64) int { return int(u / 24 * 180) } // 24-unit box → pixels
-	gold := func(x, y int) bool { r, g, _, _ := img.At(x, y).RGBA(); return r>>8 == uint32(Foreground.R) && g>>8 == uint32(Foreground.G) }
+	gold := func(x, y int) bool {
+		r, g, _, _ := img.At(x, y).RGBA()
+		return r>>8 == uint32(Foreground.R) && g>>8 == uint32(Foreground.G)
+	}
 	// The top corner is the tile's top colour; the door is gold; its knob
 	// and the cut-off corner above the door are tile.
 	if r, _, _, _ := img.At(2, 1).RGBA(); r>>8 != uint32(TileTop.R) {

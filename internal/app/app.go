@@ -192,7 +192,8 @@ func Run(ctx context.Context, opts Options) error {
 				a.logger.Error("network stopped", "err", err)
 			}
 		}
-		a.shell.Quit()
+		// Asked to stop (a signal, a reset) or unable to go on: no question.
+		a.shell.QuitNow()
 	}()
 	a.updateTray()
 	return a.shell.Run()

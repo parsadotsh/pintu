@@ -10,6 +10,7 @@
 import { chromium, webkit } from "playwright";
 import { join } from "node:path";
 import { rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { Harness, build, buildFakeMCP, fakeHome, fakeCloudflared, tunnelToken, sleep, registerClient, authorizeURL, exchangeCode, MCP, totp, audit, ensureDir, root } from "./lib.mjs";
 
@@ -256,6 +257,13 @@ async function main() {
     const chat = res.text.match(/pintu_chat: (\S+)/)?.[1];
     assert.ok(chat, "the chat's ID: " + res.text);
     ok("unlock(request_id) returned as soon as the phone approved, with the chosen hour");
+    // Every step is in Pintu's log with its timing, the phone's included.
+    await sleep(500);
+    const timeline = execFileSync("go", ["run", "./scripts/unlocktimeline", hs.dir], { cwd: root }).toString();
+    for (const step of ["Claude asked to unlock", "unlock page opened", "passkey started", "approved with a passkey", "on the phone: page load", "Claude came back for the result"]) {
+      assert.ok(timeline.includes(step), "timeline has " + step + ":\n" + timeline);
+    }
+    ok("the unlock's timeline is in the log: " + timeline.trim().split("\n").length + " lines");
 
     // Some activity: no token anywhere.
     await claude.call("run_command", { pintu_chat: chat, command: "ls ~/Desktop | head -5" });
