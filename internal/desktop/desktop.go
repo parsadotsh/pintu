@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
 // Options configure the shell.
@@ -32,6 +34,8 @@ type Options struct {
 	ConfirmQuit func() (title, message, ok string)
 	// OnQuit runs when the user quits (after any confirmation).
 	OnQuit func()
+	// OnLock locks an unlock (from a notification's Lock now).
+	OnLock func(sessionID string)
 	// InstanceID keeps one Pintu per data folder.
 	InstanceID string
 	// AutostartID registers "open at login"; empty disables it (development
@@ -55,6 +59,9 @@ type App struct {
 	mu            sync.Mutex
 	pending       int
 	unlocked      bool // the menu-bar door is open
+	notes         *notifications.NotificationService
+	notesOnce     sync.Once
+	notesOK       bool
 	quitting      bool
 	fakeAutostart bool // when AutostartID is empty
 }
@@ -67,9 +74,17 @@ const (
 // New prepares the shell. Call Run on the main goroutine.
 func New(opts Options) *App {
 	d := &App{opts: opts}
+	// Native notifications need an app bundle (a bundle identifier); a bare
+	// binary (development, tests) goes without.
+	var services []application.Service
+	if bundled() {
+		d.notes = notifications.New()
+		services = append(services, application.NewService(d.notes))
+	}
 	d.app = application.New(application.Options{
 		Name:        "Pintu",
-		Description: "Let Claude use this computer, only in sessions you approve.",
+		Description: "Let Claude use this computer, only when you unlock it.",
+		Services:    services,
 		Icon:        opts.AppIcon,
 		Logger:      opts.Logger,
 		Assets:      application.AssetOptions{Handler: opts.Handler},
@@ -188,7 +203,70 @@ func New(opts Options) *App {
 
 // Run shows the tray and blocks until Pintu quits. It must run on the
 // main goroutine.
-func (d *App) Run() error { return d.app.Run() }
+func (d *App) Run() error {
+	if d.notes != nil {
+		d.notes.OnNotificationResponse(func(r notifications.NotificationResult) {
+			if r.Error != nil {
+				return
+			}
+			id, _ := r.Response.UserInfo["session"].(string)
+			if r.Response.ActionIdentifier == "lock" {
+				if d.opts.OnLock != nil && id != "" {
+					d.opts.OnLock(id)
+				}
+				return
+			}
+			d.ShowMain("sess:" + id)
+		})
+	}
+	return d.app.Run()
+}
+
+func bundled() bool {
+	exe, err := os.Executable()
+	return err == nil && runtime.GOOS == "darwin" && strings.Contains(exe, ".app/Contents/MacOS/")
+}
+
+// AskToNotify asks macOS, once, whether Pintu may show notifications. It is
+// called at the first unlock, when the question makes sense.
+func (d *App) AskToNotify() {
+	if d.notes == nil {
+		return
+	}
+	go d.notesReady()
+}
+
+func (d *App) notesReady() bool {
+	d.notesOnce.Do(func() {
+		_ = d.notes.RegisterNotificationCategory(notifications.NotificationCategory{ID: "resumed",
+			Actions: []notifications.NotificationAction{{ID: "lock", Title: "Lock now"}}})
+		ok, _ := d.notes.CheckNotificationAuthorization()
+		if !ok {
+			ok, _ = d.notes.RequestNotificationAuthorization()
+		}
+		d.notesOK = ok
+	})
+	return d.notesOK
+}
+
+// NotifyResumed tells the owner an app is using the computer again after a
+// while, with Lock now; clicking it opens that unlock in Pintu.
+func (d *App) NotifyResumed(sessionID, title, body string) {
+	if d.notes == nil {
+		return
+	}
+	go func() {
+		if !d.notesReady() {
+			return
+		}
+		if err := d.notes.SendNotificationWithActions(notifications.NotificationOptions{
+			ID: "resumed-" + sessionID, Title: title, Body: body, CategoryID: "resumed",
+			Data: map[string]any{"session": sessionID},
+		}); err != nil {
+			d.opts.Logger.Warn("notification", "err", err)
+		}
+	}()
+}
 
 // ShowMain brings the main window forward, optionally on a view
 // ("settings", "dashboard").

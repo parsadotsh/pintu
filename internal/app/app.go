@@ -23,6 +23,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/config"
 	"github.com/parsadotsh/session-gate/internal/desktop"
 	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/session-gate/internal/human"
 	"github.com/parsadotsh/session-gate/internal/icon"
 	"github.com/parsadotsh/session-gate/internal/localauth"
 	"github.com/parsadotsh/session-gate/internal/localui"
@@ -174,6 +175,7 @@ func Run(ctx context.Context, opts Options) error {
 		ShowMain:    a.needsSetup(),
 		ConfirmQuit: a.confirmQuit,
 		OnQuit:      cancel,
+		OnLock:      a.lockFromNotification,
 		InstanceID:  "computer.pintu.app" + a.instanceSuffix(),
 		AutostartID: a.autostartID(),
 		Quiet:       harnessQuiet,
@@ -383,6 +385,11 @@ func build(opts Options) (*App, error) {
 		Credentials: a.conn.Credentials, OAuth: oauthVerifier{a.oauth}, Allowlist: allow, Approvers: a.approvers,
 		RequestURL: a.web.RequestURL, Version: opts.Version, Router: a.servers, RequestLimit: a.requestLimit,
 		Origin: func() string { return a.network.Status().Origin },
+		OnResumed: func(app gate.App, sess gate.Session, idle time.Duration, action string) {
+			if a.shell != nil {
+				a.shell.NotifyResumed(sess.ID, app.Name+" resumed", fmt.Sprintf("After %s idle: %s", human.Duration(idle), action))
+			}
+		},
 	})
 
 	logger.Info("Pintu started", "version", opts.Version, "mode", cfg.Mode, "data", opts.DataDir,
@@ -452,6 +459,12 @@ func (a *App) onNetwork(st netx.Status) {
 
 func (a *App) onGateEvent(ev gate.Event) {
 	switch ev.Kind {
+	case gate.EventSessionStarted:
+		// The first unlock is when asking to show notifications makes sense
+		// ("Claude resumed after 8 minutes", with Lock now).
+		if a.shell != nil {
+			a.shell.AskToNotify()
+		}
 	case gate.EventRequestUpdated:
 		if ev.Request.State == gate.StateExpired {
 			a.audit.Record(audit.Entry{Event: audit.EventSessionDenied, Outcome: audit.OutcomeDenied, RequestID: ev.Request.ID,
@@ -793,6 +806,21 @@ func (a *App) updateTray() {
 	if arrived {
 		a.shell.RequestArrived()
 	}
+}
+
+// lockFromNotification is a notification's Lock now.
+func (a *App) lockFromNotification(id string) {
+	var name string
+	for _, s := range a.gate.Sessions() {
+		if s.ID == id {
+			name = s.App.Name
+		}
+	}
+	if a.gate.Revoke(id) == nil {
+		a.audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: "this computer",
+			Summary: "Locked for " + name + " from a notification"})
+	}
+	a.updateTray()
 }
 
 // ---- helpers ----

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/router"
 )
 
@@ -173,5 +175,41 @@ func TestHostCheck(t *testing.T) {
 		if resp.StatusCode != want {
 			t.Errorf("Host %s: %d, want %d", host, resp.StatusCode, want)
 		}
+	}
+}
+
+// A call after a while without any (ResumeAfter) is passed to OnResumed,
+// for the owner's "Claude resumed" notice; calls in quick succession aren't.
+func TestResumeIsNoticed(t *testing.T) {
+	var mu sync.Mutex
+	now := time.Now()
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	got := make(chan string, 4)
+	e := newEnv(t, func(o *Options) {
+		o.Gate = gate.New(gate.DefaultConfig(), clock, nil, nil)
+		o.Now = clock
+		o.OnResumed = func(app gate.App, _ gate.Session, idle time.Duration, action string) {
+			got <- fmt.Sprintf("%s · %v · %s", app.Name, idle, action)
+		}
+	})
+	cs := e.authed()
+	e.startApproved(cs)
+	call(t, cs, "run_command", map[string]any{"command": "true"})
+	advance(4 * time.Minute)
+	call(t, cs, "run_command", map[string]any{"command": "true"})
+	advance(6 * time.Minute)
+	call(t, cs, "run_command", map[string]any{"command": "echo hi"})
+	select {
+	case s := <-got:
+		if s != "Claude · 6m0s · Ran echo hi" {
+			t.Fatalf("resumed: %q", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no resume noticed")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(got) != 0 {
+		t.Fatalf("extra notices: %q", <-got)
 	}
 }

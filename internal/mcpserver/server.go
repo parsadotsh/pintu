@@ -59,6 +59,10 @@ type Options struct {
 
 	// Router offers the owner's own MCP servers' tools; nil for none.
 	Router Router
+	// OnResumed is told when an unlocked app uses the computer again after
+	// a while without (ResumeAfter): idle is how long it was quiet, action
+	// what it does now ("Ran git status").
+	OnResumed func(app gate.App, sess gate.Session, idle time.Duration, action string)
 	// Origin is Pintu's public origin (for the loopback Host check).
 	Origin func() string
 	// RequestLimit is how long one request may take on the current route
@@ -224,12 +228,21 @@ func appOf(req *mcp.CallToolRequest) gate.App {
 	return gate.App{ID: req.Extra.Header.Get(appHeader), Name: name}
 }
 
+// ResumeAfter is how long an unlocked app must have been quiet for its
+// next call to count as resuming (the owner is told).
+const ResumeAfter = 5 * time.Minute
+
 // authorize checks that the calling app is unlocked. If it isn't, it
-// returns a result to send back (and records the denial).
-func (s *Server) authorize(req *mcp.CallToolRequest, tool string) (gate.Session, *mcp.CallToolResult) {
+// returns a result to send back (and records the denial). action says what
+// the call does, for the "resumed" notice.
+func (s *Server) authorize(req *mcp.CallToolRequest, tool, action string) (gate.Session, *mcp.CallToolResult) {
 	app := appOf(req)
+	prev, was := s.opts.Gate.Unlocked(app.ID)
 	sess, err := s.opts.Gate.Authorize(app)
 	if err == nil {
+		if gap := s.opts.Now().Sub(prev.LastUsedAt); was && gap >= ResumeAfter && s.opts.OnResumed != nil {
+			go s.opts.OnResumed(app, sess, gap, action)
+		}
 		return sess, nil
 	}
 	s.opts.Audit.Record(audit.Entry{
