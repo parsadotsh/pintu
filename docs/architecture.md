@@ -116,9 +116,8 @@ Network, and switched live (`netx.Switch`):
 * **The address must be HTTPS, a host name, and the root** (no path; Pintu
   serves OAuth discovery at the root, and WebAuthn needs a host name).
 * **Cloudflare's 100 s limit** (seen from the `cf-ray` header, or the route):
-  `unlock(request_id)` then waits 90 s instead of 2 min, and commands are capped
-  at 90 s; a command cut by the cap tells Claude why and to run long work in
-  the background.
+  commands are then capped at 90 s; a command cut by the cap tells Claude
+  why and to run long work in the background.
 * **Client address.** Behind a proxy on this computer, the client address
   comes from `CF-Connecting-IP` or the last `X-Forwarded-For` hop, trusted
   only from loopback.
@@ -328,11 +327,12 @@ ids `ses_…`.)
     and the time left) and creates no request.
 * **Continuing.** When the user says they've unlocked, Claude calls
   `unlock(request_id)`: it returns at once if they have, and otherwise
-  **waits** up to 2 minutes (90 s behind Cloudflare, §2.1) for the decision
-  (`Gate.Wait`, woken by every request event). After the wait it returns
-  "still waiting", with the link and code again; Claude asks the user and
-  calls again. Claude.ai allows about 4 minutes per tool call (and moves a
-  call to the background after about 12 s).
+  **waits** up to 10 seconds for the decision (`Gate.Wait`, woken by every
+  request event). After the wait it returns "still waiting", with the link
+  and code again; Claude asks the user and calls again. The wait is short on
+  purpose: Claude.ai moves a tool call that runs longer than about 12 s to
+  the background, which in voice mode breaks the conversation (Claude
+  carries on in a background task).
 * **A request belongs to its app.** Another app that passes the
   `request_id` gets "unknown request_id": it can't wait on the request or
   claim it (tested).

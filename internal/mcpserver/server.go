@@ -56,9 +56,8 @@ type Options struct {
 	// RequestURL returns the approval link for a request id ("" while
 	// offline). The link opens a page for that one request.
 	RequestURL func(id string) string
-	// ApprovalWait is how long start_session(request_id) waits for the
-	// user's decision. Default 2 minutes; Claude.ai gives up on a tool call
-	// after about 4.
+	// ApprovalWait is how long unlock(request_id) waits for the user's
+	// decision. Default 10 seconds (see New).
 	ApprovalWait time.Duration
 
 	// Router offers the owner's own MCP servers' tools; nil for none.
@@ -156,7 +155,10 @@ func New(opts Options) *Server {
 		opts.Now = time.Now
 	}
 	if opts.ApprovalWait == 0 {
-		opts.ApprovalWait = 2 * time.Minute
+		// Short: Claude's apps move a tool call that runs longer than about
+		// 12 s to the background, which in voice mode ends the
+		// conversation's flow. The user says when they've unlocked.
+		opts.ApprovalWait = 10 * time.Second
 	}
 	if opts.Chats == nil {
 		opts.Chats = chats.New(opts.Now, nil, nil)
