@@ -1243,8 +1243,8 @@ function viewRequest(s, r) {
       requestCard(r, r.kind, s),
       r.kind === "unlock" ? sec("If you unlock", null, h("div", { class: "group icons" },
         row(tile("terminal"), label((s.tool_servers || []).length
-          ? `${client} can run commands, read or write files, and use ${serversPhrase(s.tool_servers)} on ${W.computer} with your permissions.`
-          : `${client} can run commands and read or write files on ${W.computer} with your permissions.`)),
+          ? `Any chat in ${client} can run commands, read or write files, and use ${serversPhrase(s.tool_servers)} on ${W.computer} with your permissions.`
+          : `Any chat in ${client} can run commands and read or write files on ${W.computer} with your permissions.`)),
         row(tile("timer"), label(`Locks automatically after ${duration(idleChoice(s))} idle, or ${duration(max)} at most.`)),
         row(tile("lock"), label(desktop ? `You can lock anytime, here or from the ${W.tray}.` : "You can lock anytime here.")))) : null,
       r.kind === "unlock" && today.length ? sec("Earlier today", null, h("div", { class: "group" }, today.map((x) =>
@@ -1289,7 +1289,7 @@ function viewSession(s, id) {
           h("div", { class: "what" },
             h("b", {}, `Unlocked for ${appName(x)} with ${viaShort[x.approved_via] || x.approved_via || "—"} at ${clock(started)}`, code ? [" · ", h("code", {}, code)] : null),
             h("span", {}, x.active
-              ? [`Locks after ${duration(idle)} idle, or ${duration(max)} at most${ends ? " (" + clock(ends) + ")" : ""}. Last active `, live("ago", lastUsed), "."]
+              ? [`Any chat in ${appName(x)} has access. Locks after ${duration(idle)} idle, or ${duration(max)} at most${ends ? " (" + clock(ends) + ")" : ""}. Last active `, live("ago", lastUsed), "."]
               : `Ran from ${clock(started)} to ${clock(x.ended)}.`))),
         h("div", { class: "group counters" },
           counter("terminal", x.commands || 0, "command", "commands"),

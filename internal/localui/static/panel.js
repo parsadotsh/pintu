@@ -88,8 +88,8 @@ function requestCard(r) {
     !local && r.kind === "connect" ? h("p", { class: "note" }, "Approve it with your passkey on the page Claude opened.") : null,
     r.kind === "unlock" ? h("p", { class: "fine" }, icon("info"),
       h("span", {}, (s.tool_servers || []).length
-        ? `If you unlock, ${client} can use commands, files, and ${serversPhrase(s.tool_servers)} on ${W.computer} until Pintu locks.`
-        : `If you unlock, ${client} can run commands and read or write files on ${W.computer} until Pintu locks.`)) : null);
+        ? `If you unlock, any chat in ${client} can use commands, files, and ${serversPhrase(s.tool_servers)} on ${W.computer} until Pintu locks.`
+        : `If you unlock, any chat in ${client} can run commands and read or write files on ${W.computer} until Pintu locks.`)) : null);
 }
 
 function unlockedRow(x) {
