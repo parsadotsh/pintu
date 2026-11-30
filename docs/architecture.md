@@ -342,6 +342,20 @@ ids `ses_…`.)
 * **No tokens.** Nothing secret is handed to Claude, and tools take no token.
   The gate keeps one unlock per app, and each request's verified app (§4)
   picks it.
+* **Chats (`internal/chats`).** So that the activity log can be read per
+  chat, each chat gets an ID from `unlock` (`pintu_chat`, like `c7kq2m4xb`)
+  and passes it on every other tool call; the log records it. A chat that
+  calls `unlock` while its app is already unlocked gets its ID at once, with
+  no request, no log entry and no notification. The ID is a **label, not a
+  key**: it grants nothing, and access stays per app. Pintu refuses IDs it
+  never gave out and IDs that belong to another app (so made-up IDs don't
+  create phantom chats, and one app can't file calls under another's
+  chats), with a reply telling Claude to call `unlock` for its ID. While
+  the app is locked, "locked" is what Claude hears, ID or not. A chat keeps
+  its ID across locks and unlocks; IDs survive restarts and are forgotten
+  after a week unused. The title is the reason the chat gave when it first
+  asked. This follows the 2026-07-28 MCP spec's advice for cross-call state:
+  a server-minted handle passed as an ordinary tool argument.
 * **Expiry.** An unlock locks after an **idle window** chosen when unlocking:
   15 minutes (the default, `idle_timeout` in `config.json`) or 1 hour. Every
   allowed tool call restarts it; an unlock with an authenticator code gets
@@ -562,11 +576,11 @@ data folder and its keychain items, and restarts into first run.
 
 | tool | notes |
 |------|-------|
-| `unlock(reason?, totp_code?, request_id?)` | see §5 and §6 |
-| `lock()` | locks Pintu for the calling app |
-| `run_command(command, cwd?, timeout_seconds?)` | Runs in the login shell (`$SHELL -l -c`) with stdin from /dev/null. Has its own process group, killed on timeout (grandchildren too, tested). Sets `PAGER=cat` and `GIT_TERMINAL_PROMPT=0`. Default timeout 60 s, max 220 s: Claude.ai allows 240 s per call. **No output is lost**; see §9.1. |
-| `read_file(path, offset?, max_bytes?)` | Returns UTF-8, or base64 for binary. Never splits a UTF-8 sequence. Returns at most 100 KB per call, with an offset to continue from. |
-| `write_file(path, content, encoding?, mode?, create_dirs?)` | `overwrite` is atomic (temporary file, then rename) and keeps permissions and symlinks. Also `append` and `create`. Up to 2 MB. |
+| `unlock(reason?, totp_code?, request_id?, pintu_chat?)` | see §5 and §6; returns the chat's `pintu_chat` |
+| `lock(pintu_chat?)` | locks Pintu for the calling app |
+| `run_command(pintu_chat, command, cwd?, timeout_seconds?)` | Runs in the login shell (`$SHELL -l -c`) with stdin from /dev/null. Has its own process group, killed on timeout (grandchildren too, tested). Sets `PAGER=cat` and `GIT_TERMINAL_PROMPT=0`. Default timeout 60 s, max 220 s: Claude.ai allows 240 s per call. **No output is lost**; see §9.1. |
+| `read_file(pintu_chat, path, offset?, max_bytes?)` | Returns UTF-8, or base64 for binary. Never splits a UTF-8 sequence. Returns at most 100 KB per call, with an offset to continue from. |
+| `write_file(pintu_chat, path, content, encoding?, mode?, create_dirs?)` | `overwrite` is atomic (temporary file, then rename) and keeps permissions and symlinks. Also `append` and `create`. Up to 2 MB. |
 
 While Pintu is locked for the calling app, every tool but `unlock` and
 `lock` is refused with "Pintu is locked for Claude. Call unlock with a short
@@ -634,10 +648,12 @@ lock. Pintu is each server's MCP client:
   anything else. Titles are `<Server>: <Tool>`; the server's annotations
   (read-only, destructive) are kept, so Claude's per-tool "Always allow"
   works.
-* **Calls:** a routed tool keeps the server's own input schema; Pintu adds
-  no parameter, only a line to the description ("…through Pintu (it must be
-  unlocked)"). Pintu checks that the calling app is unlocked, as for its own
-  tools (§5), and forwards the arguments unchanged. A server that has stopped
+* **Calls:** a routed tool keeps the server's own input schema, plus a
+  required `pintu_chat` (§5; namespaced, so it can't clash with a tool's own
+  `chat_id` and the like) and a line in the description ("…through Pintu
+  (it must be unlocked)"). Pintu checks that the calling app is unlocked and
+  the chat's ID, as for its own tools, then forwards the arguments without
+  `pintu_chat`. A server that has stopped
   keeps its tools listed and is restarted once on the next call; if that
   fails, Claude gets a plain error that names the server.
 * **Audit:** each call is logged with the server, the tool, a short form of

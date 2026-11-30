@@ -28,7 +28,8 @@ locks again after 15 minutes without use (or an hour, if you choose), after
 phone), or when Claude calls `lock`. The menu-bar door is open while
 anything is unlocked. If Claude starts again after five minutes or more, a
 notification on the Mac says what it's doing, with *Lock now*. Everything
-Claude does is in the activity log.
+Claude does is in the activity log, grouped by chat: each chat gets an ID
+from Pintu when it starts, which labels its calls (it grants nothing).
 
 **Your own MCP servers too.** On the Tools page, add the MCP servers you
 already use (paste a command or import them from Claude Desktop, Claude
