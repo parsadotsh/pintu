@@ -272,7 +272,10 @@ function dayLabel(d) {
 // current day across pages ("Show older").
 export function activityRows(items, state = { lastDay: "" }) {
   const out = [];
+  // An approval followed by its unlock reads as one event.
+  const unlocked = new Set(items.filter((e) => e.event === "session_started" && e.request_id).map((e) => e.request_id));
   for (const e of items) {
+    if (e.event === "session_approved" && unlocked.has(e.request_id)) continue;
     const t = new Date(e.time);
     const day = dayLabel(t);
     if (day !== state.lastDay) {
@@ -282,7 +285,10 @@ export function activityRows(items, state = { lastDay: "" }) {
     const bad = e.outcome === "denied" || e.outcome === "error";
     const kind = kinds[e.tool] || kinds[e.event] || e.event;
     let what;
-    if (e.tool === "run_command") {
+    if (e.tool && e.outcome === "denied" && e.detail && e.detail.refused) {
+      // Tried while Pintu was locked: it never ran.
+      what = [h("span", { class: "kind" }, "Refused", " "), h("span", { class: "cmd" }, e.detail.refused)];
+    } else if (e.tool === "run_command") {
       what = [h("span", { class: "kind" }, kind, " "), h("span", { class: "cmd" }, (e.detail && e.detail.command) || e.summary)];
     } else if (e.tool === "read_file" || e.tool === "write_file") {
       what = [h("span", { class: "kind" }, kind, " "), h("span", { class: "cmd" }, (e.detail && e.detail.path) || e.summary)];

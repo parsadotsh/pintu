@@ -978,6 +978,8 @@ function idleChoice(s) {
   return ui.idle;
 }
 const idleHint = (s) => `Extends while active · ${duration(s.limits.max_seconds)} max`;
+// Short enough for the sidebar.
+const viaSide = { passkey: "Passkey", totp: "Code", local: "Touch ID" };
 
 function select(sel) {
   if (sel !== ui.sel) { for (const k of Object.keys(notes)) delete notes[k]; dismissToast(); }
@@ -1004,7 +1006,7 @@ function appSide(s) {
     act.length
       ? [h("div", { class: "side-h" }, h("span", {}, "Unlocked"), h("span", { class: "n" }, String(act.length))),
         act.map((x) => navi("sess:" + x.id, liveRing(x.idle_expires_at, x.idle_seconds), act.length > 1 || x.reason ? windowTitle(x) : appName(x),
-          [live("short", x.idle_expires_at), ` left · ${viaTitle[x.approved_via] || x.approved_via}`]))]
+          [live("short", x.idle_expires_at), ` left · ${viaSide[x.approved_via] || x.approved_via}`]))]
       : [h("div", { class: "side-h" }, h("span", {}, "Locked")), h("p", { class: "side-empty locked" }, icon("doorClosed"), `Nothing can use ${W.computer}`)],
     early.length ? [h("div", { class: "side-h" }, h("span", {}, "Earlier today")),
       early.map((x) => navi("sess:" + x.id, h("span", { class: "hollow" }), windowTitle(x),
@@ -1089,6 +1091,7 @@ function details(e) {
     const more = [d.args, d.error].filter(Boolean).join(" · ");
     return [h("span", { class: "tool-title" }, d.title || d.tool), more ? h("span", { class: "x mono" }, more) : null, x];
   }
+  if (e.tool && e.outcome === "denied" && d.refused) return [h("code", {}, d.refused), h("span", { class: "x" }, "Pintu was locked")];
   if (e.tool === "run_command") return [h("code", {}, d.command || e.summary), x];
   if (e.tool === "read_file" || e.tool === "write_file") return [h("code", {}, d.path || e.summary), x];
   if (e.event === "session_approved" || e.event === "session_started") {
@@ -1109,7 +1112,15 @@ function dayName(d) {
   if (diff === 1) return "Yesterday";
   return new Date(d).toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
 }
+// An approval followed by its unlock reads as one event: "Unlocked … with
+// passkey". (Approved alone still shows until the app comes back for it.)
+function folded(items) {
+  const unlocked = new Set(items.filter((e) => e.event === "session_started" && e.request_id).map((e) => e.request_id));
+  return items.filter((e) => !(e.event === "session_approved" && unlocked.has(e.request_id)));
+}
+
 function table(items, { withSession = true } = {}) {
+  items = folded(items);
   const out = [h("div", { class: "thead" }, h("span", { class: "c-time" }, "Time"), h("span", { class: "c-act" }, "Action"),
     h("span", { class: "c-det" }, "Details"), withSession ? h("span", { class: "c-ses" }, "Window") : null)];
   const counts = new Map();
@@ -1235,7 +1246,7 @@ function viewRequest(s, r) {
           ? `${client} can run commands, read or write files, and use ${serversPhrase(s.tool_servers)} on ${W.computer} with your permissions.`
           : `${client} can run commands and read or write files on ${W.computer} with your permissions.`)),
         row(tile("timer"), label(`Locks automatically after ${duration(idleChoice(s))} idle, or ${duration(max)} at most.`)),
-        row(tile("lock"), label(desktop ? `You can lock anytime, here or from the ${W.tray}.` : "You can lock anytime, here.")))) : null,
+        row(tile("lock"), label(desktop ? `You can lock anytime, here or from the ${W.tray}.` : "You can lock anytime here.")))) : null,
       r.kind === "unlock" && today.length ? sec("Earlier today", null, h("div", { class: "group" }, today.map((x) =>
         row(label(windowTitle(x), `Unlocked with ${viaShort[x.approved_via] || "—"} · ${clock(x.started)}`), h("span", { class: "val faint" }, x.active ? "Unlocked" : "Locked"))))) : null,
     ],

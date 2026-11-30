@@ -344,7 +344,7 @@ func (s *Server) lock(ctx context.Context, req *mcp.CallToolRequest, _ lockIn) (
 // ---- run_command / read_file / write_file ----
 
 func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in runCommandIn) (*mcp.CallToolResult, any, error) {
-	sess, deny := s.authorize(req, "run_command", "Ran "+truncate(in.Command, 120))
+	sess, deny := s.authorize(req, "run_command", "Ran", truncate(in.Command, 120))
 	if deny != nil {
 		return deny, nil, nil
 	}
@@ -445,7 +445,7 @@ func humanBytes(n int) string {
 }
 
 func (s *Server) readFile(ctx context.Context, req *mcp.CallToolRequest, in readFileIn) (*mcp.CallToolResult, any, error) {
-	sess, deny := s.authorize(req, "read_file", "Read "+in.Path)
+	sess, deny := s.authorize(req, "read_file", "Read", in.Path)
 	if deny != nil {
 		return deny, nil, nil
 	}
@@ -480,7 +480,7 @@ func (s *Server) readFile(ctx context.Context, req *mcp.CallToolRequest, in read
 }
 
 func (s *Server) writeFile(ctx context.Context, req *mcp.CallToolRequest, in writeFileIn) (*mcp.CallToolResult, any, error) {
-	sess, deny := s.authorize(req, "write_file", "Wrote "+in.Path)
+	sess, deny := s.authorize(req, "write_file", "Wrote", in.Path)
 	if deny != nil {
 		return deny, nil, nil
 	}

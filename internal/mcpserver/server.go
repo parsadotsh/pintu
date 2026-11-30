@@ -233,10 +233,12 @@ func appOf(req *mcp.CallToolRequest) gate.App {
 const ResumeAfter = 5 * time.Minute
 
 // authorize checks that the calling app is unlocked. If it isn't, it
-// returns a result to send back (and records the denial). action says what
-// the call does, for the "resumed" notice.
-func (s *Server) authorize(req *mcp.CallToolRequest, tool, action string) (gate.Session, *mcp.CallToolResult) {
+// returns a result to send back (and records the denial). verb and what say
+// what the call does ("Ran", "git status"), for the activity log and the
+// "resumed" notice.
+func (s *Server) authorize(req *mcp.CallToolRequest, tool, verb, what string) (gate.Session, *mcp.CallToolResult) {
 	app := appOf(req)
+	action := verb + " " + what
 	prev, was := s.opts.Gate.Unlocked(app.ID)
 	sess, err := s.opts.Gate.Authorize(app)
 	if err == nil {
@@ -247,7 +249,8 @@ func (s *Server) authorize(req *mcp.CallToolRequest, tool, action string) (gate.
 	}
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventToolCall, Tool: tool, Outcome: audit.OutcomeDenied, Source: source(req),
-		Summary: tool + " while Pintu was locked for " + app.Name,
+		Summary: action + " (refused: Pintu was locked for " + app.Name + ")",
+		Detail:  map[string]any{"refused": what, "app": app.Name},
 	})
 	return gate.Session{}, toolError("Pintu is locked for %s. Call unlock with a short reason to ask the user to unlock their computer. Do not retry automatically.", app.Name)
 }

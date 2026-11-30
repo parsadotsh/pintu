@@ -98,7 +98,7 @@ func (s *Server) routedHandler(name string) mcp.ToolHandler {
 				return toolError("The arguments aren't a JSON object."), nil
 			}
 		}
-		sess, deny := s.authorize(req, name, "Used "+name)
+		sess, deny := s.authorize(req, name, "Used", name)
 		if deny != nil {
 			return deny, nil
 		}
