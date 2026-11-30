@@ -10,7 +10,7 @@ const bin = join(root, "test", "desktop", ".pintu-desktop-harness");
 const ctl = "http://127.0.0.1:8893";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // With the screen locked, nothing can come to the front: say so rather than fail.
-if (/CGSSessionScreenIsLocked"? = (Yes|true)/.test(execFileSync("/bin/sh", ["-c", "ioreg -n Root -d1"]).toString())) {
+if (/CGSSessionScreenIsLocked"?\s*=\s*(Yes|true)/.test(execFileSync("/bin/sh", ["-c", "ioreg -n Root -d1"]).toString())) {
   console.log("The screen is locked: window focus can't be tested now. Unlock it and run again.");
   process.exit(2);
 }
@@ -52,4 +52,4 @@ try {
   // one never takes the focus to lose; simulating clicks needs
   // Accessibility permission.)
 } catch (e) { console.log("FAILED", e.message); bad++; }
-finally { app.kill(); console.log(bad ? `${bad} problem(s)` : "All good."); }
+finally { app.kill(); console.log(bad ? `${bad} problem(s)` : "All good."); process.exitCode = bad ? 1 : 0; }
