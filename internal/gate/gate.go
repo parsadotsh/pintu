@@ -569,6 +569,7 @@ func (g *Gate) Unlock(app App, reason string, via Method, idle time.Duration) (S
 		if g.persist != nil {
 			_ = g.persist.SaveSession(SessionRecord{Session: s.Session})
 		}
+		g.joinPendingLocked(s, now, &evs)
 		snap := s.Session
 		g.mu.Unlock()
 		g.emit(evs)
@@ -582,9 +583,23 @@ func (g *Gate) Unlock(app App, reason string, via Method, idle time.Duration) (S
 	}
 	snap := s.Session
 	evs = append(evs, Event{Kind: EventSessionStarted, Session: &snap})
+	g.joinPendingLocked(s, now, &evs)
 	g.mu.Unlock()
 	g.emit(evs)
 	return snap, nil
+}
+
+// joinPendingLocked settles the app's pending requests with its unlock: once
+// the owner unlocks the app directly, a chat waiting on a request gets the
+// unlock right away instead of waiting for an approval that won't come.
+func (g *Gate) joinPendingLocked(s *session, now time.Time, evs *[]Event) {
+	for _, r := range g.requests {
+		if r.State == StatePending && r.App.ID == s.App.ID {
+			r.State, r.SessionID, r.ExpiresAt = StateClaimed, s.ID, now
+			rs := r.Request
+			*evs = append(*evs, Event{Kind: EventRequestUpdated, Request: &rs})
+		}
+	}
 }
 
 // Unlocked returns app's unlock, if it has one (without counting as use).

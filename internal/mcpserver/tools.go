@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -475,6 +476,9 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 		out += fmt.Sprintf("\nNote: Pintu is reached through Cloudflare, which ends any request at %d s, so commands here stop after %d s. Start longer work in the background with its output redirected to a file (nohup … > out.log 2>&1 &), then check the file.\n",
 			int(s.opts.RequestLimit()/time.Second), int(timeout/time.Second))
 	}
+	if res.TimedOut && runtime.GOOS == "darwin" {
+		out += "\nIf it used Desktop, Documents, Downloads, iCloud Drive or another protected place, macOS may be asking on the user's Mac whether Pintu can access it: tell the user to check their Mac and allow it, then try again.\n"
+	}
 	return text("%s", out), nil, nil
 }
 
@@ -623,9 +627,12 @@ func (s *Server) approvalWait() time.Duration {
 	return w
 }
 
-// capTimeout keeps a command within the route's request limit (0 means
-// the default timeout).
+// capTimeout returns a command's timeout (0: the default), kept within the
+// route's request limit.
 func (s *Server) capTimeout(t time.Duration) time.Duration {
+	if t == 0 {
+		t = s.opts.Tools.Config().DefaultTimeout
+	}
 	if s.opts.RequestLimit == nil {
 		return t
 	}
@@ -634,9 +641,6 @@ func (s *Server) capTimeout(t time.Duration) time.Duration {
 		return t
 	}
 	max := l - 10*time.Second
-	if t == 0 {
-		t = s.opts.Tools.Config().DefaultTimeout
-	}
 	if t > max {
 		return max
 	}

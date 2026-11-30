@@ -130,6 +130,11 @@ func TestRequestLimit(t *testing.T) {
 	if w := e.srv.approvalWait(); w != 2*time.Minute {
 		t.Fatalf("no limit: %v", w)
 	}
+	// Without a limit, a command gets its default timeout: not "capped"
+	// (which would blame Cloudflare for a timeout of 0 s).
+	if c, d := e.srv.capTimeout(0), e.srv.opts.Tools.Config().DefaultTimeout; c != d || d == 0 {
+		t.Fatalf("no limit, default timeout: %v, want %v", c, d)
+	}
 	limit = 100 * time.Second
 	if w := e.srv.approvalWait(); w != 90*time.Second {
 		t.Fatalf("Cloudflare: %v", w)

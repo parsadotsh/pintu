@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -176,6 +177,39 @@ func TestRequestJoinsExistingUnlock(t *testing.T) {
 		if e.Kind == EventSessionStarted {
 			t.Fatal("a second unlock started")
 		}
+	}
+}
+
+// Unlocking an app directly (menu bar, phone) answers its waiting requests:
+// a chat waiting on one gets the unlock at once. Other apps' requests stay.
+func TestDirectUnlockAnswersWaitingRequests(t *testing.T) {
+	g, _, _, _ := setup(t)
+	r, _ := g.CreateRequest(claude, "", "")
+	other, _ := g.CreateRequest(chatgpt, "", "")
+	got := make(chan Request, 1)
+	go func() { w, _ := g.Wait(context.Background(), r.ID); got <- w }()
+	time.Sleep(20 * time.Millisecond)
+	s, err := g.Unlock(claude, "Unlocked from the phone", MethodPasskey, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case w := <-got:
+		if w.State != StateClaimed || w.SessionID != s.ID {
+			t.Fatalf("waiter got %+v", w)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the waiting request wasn't answered")
+	}
+	res, err := g.Claim(r.ID)
+	if err != nil || res.Started || res.Session == nil || res.Session.ID != s.ID {
+		t.Fatalf("claim: %+v %v", res, err)
+	}
+	if o, _ := g.Request(other.ID); o.State != StatePending {
+		t.Fatalf("ChatGPT's request: %s", o.State)
+	}
+	if len(g.Pending()) != 1 {
+		t.Fatalf("pending: %d", len(g.Pending()))
 	}
 }
 
