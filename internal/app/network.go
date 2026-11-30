@@ -229,7 +229,7 @@ func (a *App) noteOrigin(origin string) {
 	}
 	a.logger.Info("moved to a new address", "from", last, "to", origin, "sessions", sessions, "connections", grants, "passkeys", len(keys))
 	a.audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu",
-		Summary: fmt.Sprintf("Moved to %s: %d session(s) ended, Claude disconnected, %d passkey(s) removed", origin, sessions, len(keys))})
+		Summary: fmt.Sprintf("Moved to %s: Pintu locked (%d unlock(s) ended), Claude disconnected, %d passkey(s) removed", origin, sessions, len(keys))})
 }
 
 // requestLimit is how long one request may take on the current route:

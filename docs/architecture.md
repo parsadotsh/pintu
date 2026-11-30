@@ -6,26 +6,29 @@ path, data folder, keychain service) still use that name.
 ## 1. Goal and non-goals
 
 A desktop app (one binary) that runs on the owner's computer and exposes a
-remote MCP server to Claude.ai (custom connector). Claude can run commands and read/write
-files **only inside a session the owner approved**. There is no server operated by
-us. The only third party is Tailscale, for coordination and the Funnel relay.
+remote MCP server to Claude.ai (custom connector). Pintu is **locked** until
+the owner **unlocks** it for a connected app; only then can that app run
+commands and read/write files. There is no server operated by us. The only
+third party is Tailscale, for coordination and the Funnel relay.
 
-The owner can approve with:
-- Touch ID on the computer, from the tray panel that opens by itself;
+The owner can unlock with:
+- Touch ID on the computer, from the tray panel that opens by itself when
+  Claude asks, or before Claude asks;
 - a passkey, from the per-request link Claude shows in the chat (phone or
-  computer);
+  computer), or from the phone page;
 - an authenticator code.
 
 Web Push was removed in milestone 1: it was unreliable (silent on iPhone,
 needs a Home Screen install) and only opened the approval page anyway.
 
 Non-goals for v1:
-- sandboxing what an approved session can do;
+- sandboxing what an unlocked app can do;
+- telling one chat from another: while an app is unlocked, every chat and
+  task on that app's account can use the computer (§5);
 - long-running/background commands;
-- proxying other MCP servers;
-- per-session capability limits.
+- per-unlock capability limits.
 
-An approved session has the same power as the owner's user account.
+An unlocked app has the same power as the owner's user account.
 
 ## 2. Components (all in one process)
 
@@ -36,46 +39,48 @@ An approved session has the same power as the owner's user account.
              ┌───────────────────────── HTTP router ─────────────────────────────┐
              │ /mcp/<mcp-secret>     MCP streamable HTTP (stateless, JSON)        │
              │                       IP allowlist → secret path → rate limit →    │
-             │                       connector auth → session token (per tool)    │
+             │                       connector auth → app → unlocked? (per tool)  │
              │ /r/<request-id>       the page for one approval request (passkey)  │
-             │ /app/<app-secret>/…   phone page: passkeys, requests, sessions, log │
+             │ /app/<app-secret>/…   phone page: passkeys, requests, unlocks, log │
              │ /assets/…             shared styles, fonts, scripts (public)       │
              │ /.well-known/…, /oauth/…  OAuth for the connector (oauth mode only) │
              │ anything else         404                                          │
              └────────────────────────────────────────────────────────────────────┘
                       │
-             gate (requests, sessions, expiry, first-wins, waiting for decisions)
+             gate (unlocks per app, requests, expiry, first-wins, waiting for decisions)
              webauthn (passkeys)
              store: SQLite, every row AES-256-GCM sealed
              secrets: OS keychain (master key, Tailscale state key, connector key)
 
  Desktop (Wails): main window + tray panel, both served by the Wails asset
  server from package localui: no network listener. Setup, dashboard,
- settings; the panel shows requests (Touch ID approve / deny) and sessions.
+ settings; the panel shows requests (Touch ID unlock / deny), each app's
+ unlock (Lock now), or Unlock for <app> while locked. The menu-bar icon is a
+ door: closed while locked, open while any app is unlocked.
  Headless / no display: the same page on 127.0.0.1:<random>, one-time link.
 ```
 
 | package     | responsibility | security-critical |
 |-------------|----------------|-------------------|
-| `gate`      | approval requests, session tokens, idle/absolute expiry, revocation, first approval wins | **yes** |
+| `gate`      | unlock requests, unlocks per app, idle/absolute expiry, locking, first approval wins | **yes** |
 | `ratelimit` | token buckets, failure lockout with exponential backoff | **yes** |
 | `totp`      | RFC 6238 with replay protection; persisted enrolment | **yes** |
 | `store`     | encrypted record store on SQLite | **yes** |
 | `secrets`   | keychain (zalando/go-keyring), plus file (development) and memory (test) backends | **yes** |
-| `mcpserver` | MCP tools, HTTP auth chain | **yes** |
+| `mcpserver` | MCP tools, HTTP auth chain, which app is calling | **yes** |
 | `webapp`    | request page, phone page and their API, WebAuthn ceremonies | **yes** |
 | `oauth`     | OAuth authorization server for the connector, consent page | **yes** |
 | `localauth` | macOS LocalAuthentication via cgo | **yes** |
 | `localui`   | Pintu's own page (window, tray panel, or loopback) | yes |
-| `desktop`   | Wails shell: window, tray panel, single instance, open at login | no |
+| `desktop`   | Wails shell: window, tray panel, menu-bar door, notifications, single instance, open at login | no |
 | `tools`     | run_command / read_file / write_file | no: by design it has full power |
 | `audit`     | append-only, encrypted activity log | no |
 | `netx`      | tsnet + Funnel; local development listener | moderate |
-| `icon`, `qrcode`, `human`, `app` | generated icons, QR codes, durations, wiring | no |
+| `icon`, `qrcode`, `human`, `app` | generated icons (the door, closed or open), QR codes, durations, wiring | no |
 
 The phone page is deliberately thin. It renders state and runs WebAuthn
 ceremonies. Every decision is made in Go: whether a request can be approved,
-whether an assertion is valid, whether a token grants access.
+whether an assertion is valid, whether an app is unlocked.
 
 ### 2.1 How Pintu goes online
 
@@ -111,15 +116,15 @@ Network, and switched live (`netx.Switch`):
 * **The address must be HTTPS, a host name, and the root** (no path; Pintu
   serves OAuth discovery at the root, and WebAuthn needs a host name).
 * **Cloudflare's 100 s limit** (seen from the `cf-ray` header, or the route):
-  `start_session` then waits 90 s instead of 2 min, and commands are capped
+  `unlock(request_id)` then waits 90 s instead of 2 min, and commands are capped
   at 90 s; a command cut by the cap tells Claude why and to run long work in
   the background.
 * **Client address.** Behind a proxy on this computer, the client address
   comes from `CF-Connecting-IP` or the last `X-Forwarded-For` hop, trusted
   only from loopback.
 * **Moving.** Passkeys are bound to the address, and Claude's connector URL
-  contains it. When the network is ready at a new address, Pintu ends all
-  sessions, disconnects Claude and removes the passkeys (the owner confirmed
+  contains it. When the network is ready at a new address, Pintu locks every
+  app, disconnects Claude and removes the passkeys (the owner confirmed
   this in a dialog before moving). Touch ID, the authenticator and MCP
   servers are unaffected. The Tailscale sign-in is kept, so moving back is
   quick.
@@ -129,15 +134,15 @@ Network, and switched live (`netx.Switch`):
 | actor | trusted for | not trusted for |
 |-------|-------------|-----------------|
 | Owner at the computer | everything (setup, enrolment) | — |
-| Owner's passkeys (phone or computer) | approving, ending sessions, reading the activity log | — |
-| Owner's authenticator app | approving (code passed through Claude) | — |
-| Claude.ai (connector) | calling tools **within an approved session** | starting a session on its own |
+| Owner's passkeys (phone or computer) | approving, unlocking and locking, reading the activity log | — |
+| Owner's authenticator app | unlocking (code passed through Claude) | — |
+| Claude.ai (connector) | calling tools **while the owner has unlocked it**, from any chat or task on that account (§5) | unlocking on its own |
 | Anthropic infrastructure | carrying tool calls | — |
 | Tailscale | routing; issuing the ts.net certificate; asserting the Funnel client IP | reading traffic |
 | Internet | nothing | everything |
 | Other processes running as the owner | **out of scope** (see §10) | — |
 
-Anthropic's infrastructure sees the connector key, session tokens, TOTP codes
+Anthropic's infrastructure sees the connector key or OAuth tokens, TOTP codes
 and all tool input/output. Tailscale can't read traffic: Funnel relays TCP and
 TLS terminates inside our process.
 
@@ -153,18 +158,25 @@ The cheapest and least revealing checks run first:
 3. **Rate limits.** 5 req/s per source IP (burst 40) and 20 req/s overall,
    otherwise 429.
 4. **Connector authentication**, depending on the mode (§4.1): an OAuth
-   access token, a static key, or nothing beyond the path.
+   access token, a static key, or nothing beyond the path. This also says
+   which app is calling: the grant behind the verified access token, or, in
+   `key` and `url` modes, the one app every client shares, `connector`.
    - Failures count towards a lockout per IP and globally (10 in 10 min, then
      1 min, doubling up to 1 h).
 5. **MCP**, through the official go-sdk with
    `StreamableHTTPHandler{Stateless, JSONResponse}`. Nothing depends on
-   `Mcp-Session-Id`: Claude.ai's session behaviour is undocumented, and the
-   2026-07-28 protocol is sessionless.
-6. **Session token** on every tool except `start_session`. Unknown tokens count
-   towards a lockout (20 in 10 min).
+   `Mcp-Session-Id`: Claude.ai pools one MCP session across all of a user's
+   chats ([claude-ai-mcp#539](https://github.com/anthropics/claude-ai-mcp/issues/539)),
+   and the [2026-07-28 protocol](https://modelcontextprotocol.io/specification/2026-07-28/changelog)
+   removes it.
+6. **Unlocked?** Every tool except `unlock` and `lock` checks that the calling
+   app is unlocked (`Gate.Authorize`), which also counts as use. There is no
+   token to guess, so nothing here counts towards a lockout.
 
-The verified source IP reaches tool handlers in an internal header, which is
-always overwritten, so a client can't spoof it.
+The verified source IP and app reach tool handlers in internal headers
+(`X-Pintu-Source`, `X-Pintu-App`, `X-Pintu-App-Name`). Client-supplied values
+are removed first, so a client can't spoof its address or claim to be
+another app (tested).
 
 The MCP endpoint also answers devices on the owner's tailnet, with the same
 checks. With the IP allowlist on, tailnet addresses (100.64.0.0/10) are not in
@@ -184,17 +196,21 @@ in Settings → Claude → Advanced (changing it asks for Touch ID):
   succeed.
 * **`url`.** The 256-bit secret path is the only connector credential.
 
+In `oauth` mode each connection is its own app. In `key` and `url` modes
+there is no sign-in, so every client shares one app, `connector` (shown as
+"Claude"): whoever has the URL (and the key) shares its unlock.
+
 *Replace URL and key* (Settings) does four things, without a restart:
 - creates a new secret path and key;
-- ends all sessions;
+- locks every app and denies waiting unlock requests;
 - signs out every OAuth connection;
 - cancels pending connection requests.
 
-Whatever the mode, **every session still needs the owner's approval** (§5).
+Whatever the mode, **Pintu stays locked until the owner unlocks it** (§5).
 
 ### 4.2 OAuth (`internal/oauth`)
 
-Session Gate is its own OAuth 2.1 authorization server, following the MCP
+Pintu is its own OAuth 2.1 authorization server, following the MCP
 authorization spec.
 
 * **Discovery.**
@@ -241,8 +257,8 @@ authorization spec.
        The consent page only waits and polls; it never triggers the prompt
        itself, so a stranger's browser can't make Touch ID prompts appear on
        the owner's Mac.
-  - The first decision wins, as for sessions (§6.0), and the browser is sent
-    back to Claude.
+  - The first decision wins, as for unlock requests (§6.0), and the browser
+    is sent back to Claude.
 * **Tokens.**
   - Authorization codes are single use and last 60 s. Replaying a code
     revokes the connection it created.
@@ -256,54 +272,99 @@ authorization spec.
     (`oauth` in `config.json`).
   - Revocation (RFC 7009) is supported. Settings lists connected apps,
     and each can be disconnected.
-* **Unchanged.** `start_session`, `session_token` and per-session approval
-  don't change.
+* **Apps.** Each connection (grant) is an app: its id is what Pintu unlocks,
+  and its client name ("Claude") is what the owner sees. Every MCP request's
+  verified access token says which grant it comes from. Connecting unlocks
+  nothing: a new connection stays locked until the owner unlocks it (§5).
 
-## 5. Sessions (`internal/gate`)
+## 5. Unlocks (`internal/gate`)
+
+Pintu is locked until the owner unlocks it for an app: an OAuth connection,
+or the shared `connector` app in `key` and `url` modes (§4.1, §4.2). An
+unlock covers every request that app makes, in all of its chats, until it
+locks. (In the code an unlock is still called a session: `gate.Session`,
+ids `ses_…`.)
 
 ```
            approve (passkey | TOTP | Touch ID)        claim
- PENDING ────────────────────────────────────▶ APPROVED ──────▶ CLAIMED (session exists)
+ PENDING ────────────────────────────────────▶ APPROVED ──────▶ CLAIMED (the app is unlocked)
     │  deny / 10 min                              │ 10 min
     ▼                                             ▼
  DENIED / EXPIRED                               EXPIRED
 
- start_session(totp_code) ── valid code ──▶ CLAIMED directly (no pending state)
+ unlock(totp_code) ──────── valid code ────────▶ UNLOCKED directly (no request)
+ owner: Touch ID or passkey ───────────────────▶ UNLOCKED directly (no request)
+
+ UNLOCKED ── idle window | 8 h | owner locks | lock() ──▶ LOCKED
 ```
 
-* **`start_session(reason)`** creates a pending request. It has a random 128-bit
-  id and a **verification code** such as `K7Q-4MZ`, shown by Claude and by
-  every approval surface.
-  - With a passkey registered, the reply includes the **approval link**
+* **Per app, not per chat.** Pintu used to give each chat a session token.
+  That promised a per-chat isolation it couldn't keep: other chats on the
+  account could read the token. Nor is there a per-chat signal to bind to
+  instead: Claude.ai pools one MCP session across all of a user's chats, and
+  the 2026-07-28 protocol removes `Mcp-Session-Id` (§4). So Pintu doesn't
+  pretend: **while an app is unlocked, any chat or task on that app's account
+  can use the computer.** What protects the owner is that Pintu is locked by
+  default; that unlocking needs the owner (Touch ID, a passkey or an
+  authenticator code); that unlocks are per app; short idle windows; the open
+  door in the menu bar and the "resumed" notice (§7); and the activity log
+  (§9.1).
+* **`unlock(reason)`**, while the app is locked, creates a pending request
+  that belongs to that app. It has a random 128-bit id and a **verification
+  code** such as `K7Q-4MZ`, shown by Claude and by every approval surface.
+  - With a passkey registered, the reply includes the **unlock link**
     `https://<host>/r/<request id>`: a page for that one request (§6.1).
-  - The reply tells Claude which approval methods are actually set up, and to
+  - The reply tells Claude which unlock methods are actually set up, and to
     show the link and code in its message before calling again.
   - If nothing is set up (no passkey, no TOTP, no Touch ID), no request is
     created, and Claude is told to ask the user to finish setup.
-* **Waiting.** `start_session(request_id)` **waits** up to 2 minutes for the
-  decision (`Gate.Wait`, woken by every request event) and returns the token
-  as soon as the request is approved, so Claude carries on without being told.
-  After the wait it returns "still waiting"; Claude asks the user and calls
-  again. Claude.ai allows about 4 minutes per tool call.
-* **Approval** only flips the state. The claim returns the token **once**; any
-  later claim fails.
-* **Session token.** It is `sgs_` followed by 256 random bits. Only its SHA-256
-  is stored, both in memory and in the encrypted database, and lookup is by hash.
-* **Expiry.** A session ends after an idle timeout (default 60 min) or an
-  absolute lifetime (default 12 h), both configurable. `last_used` is written
-  to the database at most every 30 s. After a crash a session can only look
-  *more* idle, never less.
-* **Ending a session.** Claude can call `end_session`; the owner can end one
-  or all sessions from Pintu's window, the tray panel or the phone page.
-  - Ended sessions are remembered by token hash for 24 h. Claude then gets
-    "session expired after being idle" rather than "invalid token".
-  - Sessions survive a restart. Pending requests don't.
+  - If the app is already unlocked, `unlock` says so (with its idle window
+    and the time left) and creates no request.
+* **Waiting.** `unlock(request_id)` **waits** up to 2 minutes (90 s behind
+  Cloudflare, §2.1) for the decision (`Gate.Wait`, woken by every request
+  event) and returns as soon as the request is approved, so Claude carries on
+  without being told. After the wait it returns "still waiting"; Claude asks
+  the user and calls again. Claude.ai allows about 4 minutes per tool call.
+* **A request belongs to its app.** Another app that passes the
+  `request_id` gets "unknown request_id": it can't wait on the request or
+  claim it (tested).
+* **Approval** only flips the state. The claim (the app's next
+  `unlock(request_id)`) unlocks the app. Claiming again returns the same
+  unlock while it lasts; once it has locked, Claude is told to ask again. If
+  the app was unlocked another way in the meantime (say, from the menu bar),
+  the request joins that unlock. An approval not claimed within 10 minutes
+  expires.
+* **Unlocking directly.** The owner can unlock an app without a request: in
+  Pintu's window or the tray panel with Touch ID (`POST /api/unlock`, §6.3),
+  or on the phone page with a passkey (action `unlock_app`, §6.1). An
+  authenticator code given up front does the same (§6.2). If the app is
+  unlocked already, its unlock is renewed with the new idle window.
+* **No tokens.** Nothing secret is handed to Claude, and tools take no token.
+  The gate keeps one unlock per app, and each request's verified app (§4)
+  picks it.
+* **Expiry.** An unlock locks after an **idle window** chosen when unlocking:
+  15 minutes (the default, `idle_timeout` in `config.json`) or 1 hour. Every
+  allowed tool call restarts it; an unlock with an authenticator code gets
+  the default. It also locks **8 h** after it started, whatever the use
+  (`max_session_lifetime`). `last_used` is written to the database at most
+  every 30 s. After a crash an unlock can only look *more* idle, never less.
+* **Locking.** Besides expiry, the owner can lock one app or all of them from
+  Pintu's window, the tray panel or the phone page, or with *Lock now* on a
+  "resumed" notice (§7). Claude can call `lock`, which locks only its own
+  app.
+  - Locks are remembered per app for 24 h with their reason ("locked after
+    being idle", "reached its maximum unlock time", "locked by the owner",
+    …), so a later call can be told why (`gate.LockedError`). Today Claude's
+    refusal says only that Pintu is locked for that app and to call `unlock`.
+  - Unlocks survive a restart; one that ran out meanwhile ends as "locked
+    while Pintu was not running". Records from before unlocks were per app
+    (with no app) are dropped at start. Pending requests don't survive.
 * **Limits.**
-  - At most 3 requests can be pending at once.
-  - `start_session` is limited to a burst of 5, then 10 per hour.
-  - Sessions opened with a pre-emptive code are not limited by these; only the
+  - At most 3 requests can be pending at once, across all apps.
+  - New requests are limited to a burst of 5, then 10 per hour.
+  - Unlocks with a code given up front are not limited by these; only the
     TOTP lockout applies.
-* **Fail closed.** If a new session can't be persisted, no token is issued.
+* **Fail closed.** If a new unlock can't be persisted, the app stays locked.
 
 ## 6. Approval methods
 
@@ -334,15 +395,18 @@ independently, so any combination can be active.
   - The first passkey needs no Touch ID (it is part of first-run setup);
     adding another asks for it.
 * **The request link** `/r/<request id>` (what Claude shows) serves a page
-  for that one request: code, reason, *Approve with passkey*, *Deny*.
+  for that one request: the app, code, reason, the idle window (15 minutes
+  or 1 hour), *Unlock with passkey*, *Deny*.
   - It never reveals the app's secret path and never unlocks the phone page.
   - Knowing the id (128 random bits) lets you see and deny the request, as
     before; approving needs a passkey assertion bound to that request.
   - "No passkey on this device?" shows the other ways: a QR code of the same
     link for a phone (from a computer only), and Touch ID on the Mac.
-* **The phone page** `/app/<app-secret>/` (bookmark or Home Screen) unlocks
-  with a passkey and shows waiting requests, active sessions and the activity
-  log.
+* **The phone page** `/app/<app-secret>/` (bookmark or Home Screen) opens
+  with a passkey (action `sign_in`; this unlocks nothing) and shows waiting
+  requests, each connected app with *Unlock for <app>* (another passkey
+  assertion, action `unlock_app`, with the idle window) or *Lock now*, *Lock
+  all*, and the activity log.
 * **WebAuthn settings.**
   - RP ID is the Funnel host name; the user name is the computer's name.
   - User verification is **required** (checked server-side via the UV flag).
@@ -350,11 +414,13 @@ independently, so any combination can be active.
   - A sign-counter regression is rejected.
 * **Action binding.** Each assertion is bound to its action. The challenge is
   `SHA-256(nonce ‖ action ‖ target)`, where the action is `approve` (target:
-  the request id), `unlock`, or `authorize` (OAuth consent). Ceremonies are
-  server-side, single use and expire after 2 min. A signature made for
-  request B is rejected for request A (tested).
-* **UI token** (phone page only). *Unlock*, and also an approval from the
-  phone page, returns a token that lasts 15 min idle and 2 h at most.
+  the request id), `sign_in` (opening the phone page), `unlock_app` (target:
+  the app id), or `authorize` (OAuth consent). Ceremonies are server-side,
+  single use and expire after 2 min. A signature made for request B is
+  rejected for request A (tested).
+* **UI token** (phone page only). Signing in, and also an approval or an
+  unlock from the phone page, returns a token that lasts 15 min idle and 2 h
+  at most.
   - It is kept in sessionStorage and sent as `Authorization: Bearer`. There are
     no cookies, so no CSRF.
   - There are no CORS headers. `http.CrossOriginProtection` rejects cross-site
@@ -377,12 +443,12 @@ independently, so any combination can be active.
   saying the code aloud. Future steps are never accepted.
 * **Replay.** The last accepted step is persisted, and steps at or before it
   are rejected, including across restarts.
-* **Pre-emptive codes.** `start_session(totp_code=…)` without a `request_id`
-  opens the session immediately: there is no pending state. This
-  suits a voice chat: "connect to my laptop, 603501".
+* **Pre-emptive codes.** `unlock(totp_code=…)` without a `request_id`
+  unlocks the app immediately, with the default idle window: there is no
+  request. This suits a voice chat: "unlock my laptop, 603501".
   - A wrong code returns an error. It does not quietly create a request;
-    Claude is told it may call `start_session` without a code instead.
-* **Code for a pending request.** `start_session(request_id, totp_code)`. After 3
+    Claude is told it may call `unlock` without a code instead.
+* **Code for a pending request.** `unlock(request_id, totp_code)`. After 3
   wrong codes the request is cancelled.
 * **Brute force.** A global lockout applies after 5 failures in 15 min. It lasts
   5 min, doubling up to 24 h. The other approval methods keep working.
@@ -394,15 +460,23 @@ independently, so any combination can be active.
 ### 6.3 Touch ID on the computer
 
 When a request arrives and Pintu's window isn't in front, the **tray panel**
-opens by itself under the menu-bar icon: reason, code, *Approve with Touch
-ID*, *Deny*. It is a non-activating panel (an `NSPanel`): it never takes the
-keyboard from the app in use, has no default button, and closes once the
-request is decided anywhere. Requests also show on the dashboard. Approval
-calls `LAContext evaluatePolicy:LAPolicyDeviceOwnerAuthentication` (Touch ID,
-Apple Watch or the account password); the prompt is dismissed if another
-method decides first.
+opens by itself under the menu-bar icon: the app, reason, code, the idle
+window (15 minutes or 1 hour), *Unlock with Touch ID*, *Deny*. It is a
+non-activating panel (an `NSPanel`): it never takes the keyboard from the app
+in use, has no default button, and closes once the request is decided
+anywhere. Requests also show on the dashboard. Approval calls `LAContext
+evaluatePolicy:LAPolicyDeviceOwnerAuthentication` (Touch ID, Apple Watch or
+the account password); the prompt is dismissed if another method decides
+first.
+
+Opened from the menu bar, the panel says *Locked* and offers *Unlock for
+<app>* for each connected app, so the owner can unlock before Claude asks
+(`POST /api/unlock`, Touch ID, no request). While apps are unlocked, it lists
+each with its idle time left and *Lock now* (and *Lock all* when there are
+several).
 
 The same check protects these actions in Pintu's window:
+- unlocking an app directly (window or panel);
 - adding a second (or later) passkey;
 - revealing the connector key;
 - changing how Claude signs in;
@@ -413,8 +487,9 @@ The same check protects these actions in Pintu's window:
 
 There is no local approval on Linux or Windows yet (Windows Hello is next).
 There, the passkey step comes before *Connect Claude* in setup, the panel
-offers *Approve in browser* (the request link), and setup actions rely on the
-window's own access control.
+offers *Unlock in browser* (the request link), unlocking directly is done
+from the phone page, and setup actions rely on the window's own access
+control.
 
 ## 7. Pintu's window (desktop app)
 
@@ -422,9 +497,18 @@ window's own access control.
   Pintu's page from the Wails asset server, which calls the page's handler in
   process: there is **no network listener**, so no launch link or cookie is
   needed. Single instance per data folder; closing the window hides it;
-  quitting asks first while sessions are active (Claude can't reach a closed
+  quitting asks first while an app is unlocked (Claude can't reach a closed
   Pintu). "Open at login" is turned on when setup completes (never for test
   or development instances), with a switch in Settings.
+* **The menu-bar icon** is a door (`internal/icon`): closed while Pintu is
+  locked, open (the same door in perspective) while any app is unlocked.
+* **"Claude resumed."** When an unlocked app calls a tool again after 5
+  minutes or more without one (`mcpserver.ResumeAfter`), Pintu shows a native
+  notification ("Claude resumed", "After 8 minutes idle: Ran git status")
+  with *Lock now*; clicking it opens that unlock in Pintu. macOS
+  asks for permission at the first unlock. Notifications need an app bundle
+  (a bare binary has no bundle identifier), so this is macOS only, from the
+  `.app` that `scripts/build.sh` makes.
 * **Headless or no display:** the same page on `127.0.0.1` on a random port.
   - A **one-time launch link** (printed) sets an `HttpOnly; SameSite=Strict`
     cookie. The link expires after 2 min and stops working once used.
@@ -438,8 +522,8 @@ MagicDNS, HTTPS certificates and Funnel, all checked at once, with Tailscale's
 one-click enable link from `QueryFeature("funnel")` and a manual fallback),
 **Connect Claude** (URL, a sketch of Claude's dialog; the connection request
 appears inline with Touch ID approve), and an optional **passkey**. Then the
-dashboard (requests, sessions, activity) and Settings (Claude, ways to approve,
-network, Erase Pintu).
+dashboard (requests, connected apps and their unlocks, activity) and Settings
+(Claude, ways to approve, network, Erase Pintu).
 
 **Erase Pintu** (Settings, or `pintu reset`) signs the machine out of
 Tailscale (which removes it from the tailnet), deletes Pintu's files in the
@@ -464,6 +548,8 @@ data folder and its keychain items, and restarts into first run.
 * **OAuth.** Connections (grants) store refresh-token hashes; DCR clients
   store secret hashes. Both are sealed rows. Access tokens, authorization
   codes and pending connection requests live in memory only.
+* **Unlocks** are sealed rows too (kind `session`: the app, reason, method,
+  idle window and times). Unlock requests live in memory only.
 * **Keychain items** use the service `session-gate`. A non-default `--data-dir`
   gets its own `session-gate (<hash>)`, so development runs never touch the
   real items. The items are `master-key`, `tailscale-state-key` and
@@ -476,11 +562,17 @@ data folder and its keychain items, and restarts into first run.
 
 | tool | notes |
 |------|-------|
-| `start_session(reason?, totp_code?, request_id?)` | see §5 and §6 |
-| `end_session(session_token)` | ends the session |
-| `run_command(session_token, command, cwd?, timeout_seconds?)` | Runs in the login shell (`$SHELL -l -c`) with stdin from /dev/null. Has its own process group, killed on timeout (grandchildren too, tested). Sets `PAGER=cat` and `GIT_TERMINAL_PROMPT=0`. Default timeout 60 s, max 220 s: Claude.ai allows 240 s per call. **No output is lost**; see §9.1. |
-| `read_file(session_token, path, offset?, max_bytes?)` | Returns UTF-8, or base64 for binary. Never splits a UTF-8 sequence. Returns at most 100 KB per call, with an offset to continue from. |
-| `write_file(session_token, path, content, encoding?, mode?, create_dirs?)` | `overwrite` is atomic (temporary file, then rename) and keeps permissions and symlinks. Also `append` and `create`. Up to 2 MB. |
+| `unlock(reason?, totp_code?, request_id?)` | see §5 and §6 |
+| `lock()` | locks Pintu for the calling app |
+| `run_command(command, cwd?, timeout_seconds?)` | Runs in the login shell (`$SHELL -l -c`) with stdin from /dev/null. Has its own process group, killed on timeout (grandchildren too, tested). Sets `PAGER=cat` and `GIT_TERMINAL_PROMPT=0`. Default timeout 60 s, max 220 s: Claude.ai allows 240 s per call. **No output is lost**; see §9.1. |
+| `read_file(path, offset?, max_bytes?)` | Returns UTF-8, or base64 for binary. Never splits a UTF-8 sequence. Returns at most 100 KB per call, with an offset to continue from. |
+| `write_file(path, content, encoding?, mode?, create_dirs?)` | `overwrite` is atomic (temporary file, then rename) and keeps permissions and symlinks. Also `append` and `create`. Up to 2 MB. |
+
+While Pintu is locked for the calling app, every tool but `unlock` and
+`lock` is refused with "Pintu is locked for Claude. Call unlock with a short
+reason…". The server's MCP instructions say the same: no token is needed,
+call `unlock` when locked, show the link and code first, call `lock` when
+done, and say which commands ran and which files were read or changed.
 
 Results are plain text (no duplicated structured JSON), to stay under
 Claude.ai's limit of about 150k characters.
@@ -491,14 +583,14 @@ Claude.ai's limit of about 150k characters.
   inline, never splitting a UTF-8 sequence. The bytes in between are replaced
   by a marker saying how many were left out.
 * **Saved to a file.** Once a stream no longer fits inline, the *whole* stream
-  is written to `<data>/command-output/<session>-<time>-<random>.<stream>.txt`.
+  is written to `<data>/command-output/<unlock id>-<time>-<random>.<stream>.txt`.
   - The file is mode 0600 in a 0700 folder.
   - The result gives its path, so Claude can page through it with `read_file`
     or search it with `run_command` (`grep -n`, `sed -n`, `tail`).
   - Small outputs never touch the disk.
-* **Expiry.** Saved output may contain secrets. It is deleted when its session
+* **Expiry.** Saved output may contain secrets. It is deleted when its unlock
   ends (any reason), and at the latest after `output_retention` (24 h). At
-  startup and every 5 minutes, files of sessions that no longer exist are
+  startup and every 5 minutes, files of unlocks that no longer exist are
   removed. Only files matching the naming pattern are ever deleted.
 * **Not encrypted at rest**, so the normal tools can read and grep it. It is
   protected only by file permissions and the short lifetime.
@@ -510,7 +602,9 @@ Claude.ai's limit of about 150k characters.
 
 Every call is written to the activity log, including rejected calls and
 authentication failures. An entry has:
-- time, tool, session id and source IP;
+- time, tool, unlock id and source IP; a call refused while locked says what
+  it tried and for which app ("Ran git status (refused: Pintu was locked for
+  Claude)");
 - the command and working directory, or the file path; for writes, the size
   and SHA-256;
 - the outcome (exit code) and duration.
@@ -521,7 +615,7 @@ Output content is not logged. The newest 50,000 entries are kept.
 
 Pintu can offer the tools of the owner's local MCP servers (a Discord
 bridge, Paseo, a notes app) through its one connector, behind the same
-session approval. Pintu is each server's MCP client:
+lock. Pintu is each server's MCP client:
 
 * **stdio servers** are commands Pintu starts: found on the login shell's
   PATH (an app opened from Finder only has `/usr/bin:/bin`), with their env
@@ -540,10 +634,12 @@ session approval. Pintu is each server's MCP client:
   anything else. Titles are `<Server>: <Tool>`; the server's annotations
   (read-only, destructive) are kept, so Claude's per-tool "Always allow"
   works.
-* **Calls:** every routed tool gets a required `session_token`. Pintu checks
-  it like its own tools' (§5), removes it, and forwards the call. A server
-  that has stopped keeps its tools listed and is restarted once on the next
-  call; if that fails, Claude gets a plain error that names the server.
+* **Calls:** a routed tool keeps the server's own input schema; Pintu adds
+  no parameter, only a line to the description ("…through Pintu (it must be
+  unlocked)"). Pintu checks that the calling app is unlocked, as for its own
+  tools (§5), and forwards the arguments unchanged. A server that has stopped
+  keeps its tools listed and is restarted once on the next call; if that
+  fails, Claude gets a plain error that names the server.
 * **Audit:** each call is logged with the server, the tool, a short form of
   the arguments (300 characters at most) and the outcome. Results are not
   logged.
@@ -553,32 +649,34 @@ session approval. Pintu is each server's MCP client:
 * **Secrets:** env vars and headers live in the server's record, which is
   sealed in the database (§8). The Tools page only gets their names;
   showing a value needs Touch ID.
-* **Approval** covers everything: "If you approve" names the servers a
-  session would also reach.
+* **Unlocking** covers everything: "If you unlock" names the servers the app
+  would also reach.
 
 ## 10. Threats and mitigations
 
 | threat | mitigation |
 |--------|------------|
 | Scanner finds the ts.net host name | secret paths (404); optional Anthropic IP allowlist |
-| Connector URL/key leaks | a session still needs owner approval; requests show a verification code; rotation in Settings |
+| Connector URL/key leaks | in `oauth` mode the URL alone gets nothing: a token needs the owner's consent; in `key` and `url` modes, whoever has the URL (and key) shares the `connector` app's unlock while it lasts, and while it is locked can only ask; requests show a verification code; rotation in Settings |
 | OAuth endpoints are discoverable at the origin root | they need the owner's passkey or Touch ID to issue anything; codes go only to Claude's callback; tokens only work at the secret MCP path |
-| Someone tricks the owner into approving their connection request | the consent page and Pintu show a verification code to match; a connection still can't run anything without a per-session approval |
+| Someone tricks the owner into approving their connection request | the consent page and Pintu show a verification code to match; a new connection is its own app and stays locked until the owner unlocks it |
 | Metadata-document fetch used for SSRF | host allowlist, HTTPS only, no redirects, private/loopback addresses refused at connect time |
 | Stolen refresh token | rotation with reuse detection revokes the connection; expiry after 30 days idle and 90 days total; disconnect in Settings |
-| Prompt-injected Claude spams `start_session` | 3 pending at most, rate limit, deny button; requests show the reason and code |
+| Stolen access token | works only at the secret MCP path, for 1 h at most, and only while its app is unlocked; locking or disconnecting the app stops it |
+| Prompt-injected Claude spams `unlock` | 3 pending at most, rate limit, deny button; requests show the reason and code |
 | Owner approves the wrong request | verification code shown in Claude and on the phone |
 | Guessing TOTP codes | global lockout, 3 attempts per request, replay protection, no future steps |
-| Stolen session token | idle and absolute expiry, revocation, lockout on guessing |
+| Another chat or task on the same account uses an unlock it didn't ask for | **not prevented**: Claude.ai gives no per-chat signal (§5). Limited by: locked by default, unlocking needs the owner, per-app unlocks, short idle windows (15 min by default, 8 h at most), the open door in the menu bar, the "resumed" notice with *Lock now*, and the activity log |
+| One connected app uses another's unlock or request | unlocks and requests are per app, keyed by the verified token's grant; client-supplied app headers are removed (tested) |
 | Someone gets a request link (`/r/<id>`) | they can see and deny that request; approving needs the owner's passkey; the link never reveals the app path |
 | Phishing the passkey | WebAuthn origin binding |
 | Replaying or redirecting an assertion | challenge bound to the action and request; single-use ceremonies |
 | Disk or backup theft | database rows sealed with a key held in the keychain |
-| Secrets in saved command output | owner-only files, deleted with the session (24 h at most); not encrypted, so the normal tools can read them |
+| Secrets in saved command output | owner-only files, deleted when the unlock ends (24 h at most); not encrypted, so the normal tools can read them |
 | Database tampering | AEAD detects modified, moved or renumbered rows; whoever can read the keychain can forge rows (below) |
 | Same-user local malware | **out of scope** (see below) |
 | Database rollback (resurrecting a removed passkey) | not mitigated in v1 |
-| A routed MCP server is called without approval | its tools need the session token like Pintu's own; the OAuth token alone never reaches them |
+| A routed MCP server is called without approval | its tools are refused while Pintu is locked for the calling app, like Pintu's own; the app's OAuth token is never forwarded to them |
 | A routed server misbehaves (prompt injection in results, crashes) | results go to Claude as the server returned them, as in any MCP client; crashes are contained to that server; the owner chose to add it |
 
 Same-user local malware can already do anything the owner can. In particular,
@@ -616,8 +714,11 @@ Verified:
 Unverified:
 * **Tailscale's one-click Funnel link** (`QueryFeature("funnel")`) and the
   live checklist against the real control plane, on a fresh machine.
-* **The waiting `start_session`** with the real Claude.ai: that Claude shows
-  the link and code before its second call, in chat and in voice mode.
+* **The waiting `unlock`** with the real Claude.ai: that Claude shows the
+  link and code before its second call, in chat and in voice mode.
+* **The "resumed" notification** from the app bundle: macOS's permission
+  prompt at the first unlock, and *Lock now* from the notification (the
+  trigger is unit-tested).
 * The Touch ID **prompt** wording for an unbundled binary.
 * Open at login from an unbundled binary (LaunchAgent) across reboots.
 * The desktop app on Windows (WebView2) and Linux (GTK 4 / WebKitGTK 6 via

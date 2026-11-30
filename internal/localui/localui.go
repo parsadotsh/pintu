@@ -430,6 +430,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "That connection has already ended.")
 			return
 		}
+		// A disconnected app can't make calls any more; it isn't unlocked
+		// either.
+		s.d.Gate.Lock(id)
 		s.d.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: "Pintu",
 			Summary: "Claude disconnected in Pintu"})
 		writeJSON(w, map[string]bool{"ok": true})

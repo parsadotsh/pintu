@@ -481,7 +481,7 @@ func (a *App) onGateEvent(ev gate.Event) {
 		switch ev.EndReason {
 		case gate.EndedIdle, gate.EndedLifetime, gate.EndedOnRestore:
 			a.audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: ev.Session.ID,
-				Summary: fmt.Sprintf("Session %s %s", ev.Session.RequestCode, ev.EndReason)})
+				Summary: lockedSummary(ev.Session.App.Name, ev.EndReason)})
 		}
 	}
 	go a.updateTray()
@@ -806,6 +806,19 @@ func (a *App) updateTray() {
 	if arrived {
 		a.shell.RequestArrived()
 	}
+}
+
+// lockedSummary is the activity line for an unlock that ended by itself.
+func lockedSummary(app string, why gate.EndReason) string {
+	switch why {
+	case gate.EndedIdle:
+		return "Locked for " + app + " after being idle"
+	case gate.EndedLifetime:
+		return "Locked for " + app + ": it reached the maximum unlock time"
+	case gate.EndedOnRestore:
+		return "Locked for " + app + " while Pintu wasn't running"
+	}
+	return "Locked for " + app
 }
 
 // lockFromNotification is a notification's Lock now.

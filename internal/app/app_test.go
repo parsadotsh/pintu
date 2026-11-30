@@ -181,6 +181,17 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("after restart: %s", out)
 	}
 
+	// Disconnecting the app in Pintu locks it too (its tokens stop working,
+	// and it mustn't show as unlocked).
+	grants := a.oauth.Grants()
+	if len(grants) != 1 || len(a.gate.Sessions()) != 1 {
+		t.Fatalf("before disconnecting: %d connections, %d unlocks", len(grants), len(a.gate.Sessions()))
+	}
+	postJSON(t, setup, base+"/api/connections/"+grants[0].ID+"/revoke", nil, nil)
+	if n := len(a.gate.Sessions()); n != 0 {
+		t.Fatalf("still unlocked after disconnecting: %d", n)
+	}
+
 	// Switching to the static key: the key works, OAuth tokens no longer do.
 	postJSON(t, setup, base+"/api/connector/mode", map[string]string{"mode": "key"}, nil)
 	key := readSecretsFile(t, dir)["connector-key"]

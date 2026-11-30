@@ -3,10 +3,16 @@
 ## Milestone 1 (done)
 
 The first real test's feedback: one name (Pintu), a guided first run with
-Tailscale's one-click Funnel link, per-request approval links with a waiting
-`start_session`, no Web Push, Erase/reset, the Wails desktop app with a tray
+Tailscale's one-click Funnel link, per-request unlock links with a waiting
+`unlock`, no Web Push, Erase/reset, the Wails desktop app with a tray
 panel, and a real-browser test suite. OAuth for the connector was done
 before that.
+
+Then Locked / Unlocked per connected app in place of per-chat session
+tokens (architecture §5): tools `unlock` and `lock`, unlocking from the
+window, the menu bar or the phone, a 15-minute or 1-hour idle window and an
+8-hour maximum, the door in the menu bar, and the "Claude resumed"
+notification with *Lock now*.
 
 ## Milestone 2 (backlog, agreed with the owner)
 
@@ -41,10 +47,9 @@ Once binaries are signed:
 
 ### 2. Signed, notarised releases and an app bundle
 
-* macOS: a `.app` with `LSUIElement`, Developer ID signing and notarisation.
-  This is the prerequisite for item 1. It also gives the Touch ID prompt the
-  app's name and lets macOS notifications show pending requests on the
-  computer.
+* macOS: `scripts/build.sh` already makes a `.app` with `LSUIElement`,
+  ad-hoc signed; native notifications ("Claude resumed") need it. Still to
+  do: Developer ID signing and notarisation, the prerequisite for item 1.
 * Windows: Authenticode.
 * Keep reproducibility checks on the unsigned binary.
 
@@ -53,18 +58,20 @@ Once binaries are signed:
 * Connection requests (OAuth consent) as push notifications on the phone.
   Today the owner consents on the consent page (passkey) or with Touch ID.
 * Long-running and background commands: start, check, stream output, stop.
-* A single front door: proxy other MCP servers behind the same session
-  approval.
-* Per-session limits chosen at approval time: read-only, path scopes,
-  allowed tools.
+* ~~A single front door: proxy other MCP servers behind the same lock.~~
+  Done: the Tools page (architecture §9.2).
+* Per-unlock limits chosen when unlocking: read-only, path scopes, allowed
+  tools.
 
 ## Known gaps, accepted for v1
 
+* No per-chat separation: while an app is unlocked, every chat and task on
+  its account can use the computer. Claude.ai pools one MCP session across
+  chats and the 2026-07-28 protocol removes `Mcp-Session-Id`, so there is
+  nothing per chat to bind to (architecture §5).
 * No protection against restoring an old copy of the database (for example to
   bring back a removed passkey). Fix: a monotonic counter in the keychain.
 * No local approval on Linux (polkit) or Windows (Windows Hello).
-* Notifications already shown aren't withdrawn when another method approves.
-  Android and desktop could take a silent "resolved" push; iOS can't.
 * Windows overall: it builds, but tests assume POSIX and nothing is verified.
 * Still to verify on real hardware: the Funnel client IP with live Claude
-  traffic, iOS web-app push, and the Touch ID prompt.
+  traffic, and the Touch ID prompt.

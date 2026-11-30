@@ -425,7 +425,7 @@ func formatCommand(r tools.CommandResult, retention time.Duration) string {
 	stream("stdout", r.Stdout)
 	stream("stderr", r.Stderr)
 	if len(saved) > 0 {
-		fmt.Fprintf(&b, "\nFull output saved to:\n%s\nRead it with read_file (use offset to page) or search it with run_command (grep -n, sed -n, tail). These files are deleted when this session ends, or after %s.\n",
+		fmt.Fprintf(&b, "\nFull output saved to:\n%s\nRead it with read_file (use offset to page) or search it with run_command (grep -n, sed -n, tail). These files are deleted when Pintu locks, or after %s.\n",
 			strings.Join(saved, "\n"), humanDuration(retention))
 	}
 	for _, n := range notes {
