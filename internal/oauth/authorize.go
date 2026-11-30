@@ -1,9 +1,11 @@
 package oauth
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -37,11 +39,17 @@ const (
 // Authorization is a connection request: Claude asking, through the
 // owner's browser, to be allowed to use the connector.
 type Authorization struct {
-	ID          string    `json:"id"`
-	Code        string    `json:"code"` // verification code shown on the consent page and in the menu bar
-	ClientID    string    `json:"client_id"`
-	ClientName  string    `json:"client_name"`
-	Origin      string    `json:"origin"` // source IP of the browser
+	ID          string `json:"id"`
+	Code        string `json:"code"` // verification code shown on the consent page and in the menu bar
+	ClientID    string `json:"client_id"`
+	ClientName  string `json:"client_name"`
+	ClientLabel string `json:"client_label"` // the name alone ("Claude")
+	Origin      string `json:"origin"`       // source IP of the browser
+	// Existing counts the connections this client has already (an earlier
+	// copy of the connector, say). Replace, on by default, revokes them
+	// once the new connection is made.
+	Existing    int       `json:"existing"`
+	Replace     bool      `json:"replace"`
 	Status      Status    `json:"status"`
 	ApprovedVia string    `json:"approved_via,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -133,7 +141,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := &Authorization{
-		ID: randomToken("auth_", 16), Code: gate.NewCode(), ClientID: c.ID, ClientName: c.DisplayName(),
+		ID: randomToken("auth_", 16), Code: gate.NewCode(), ClientID: c.ID, ClientName: c.DisplayName(), ClientLabel: c.label(), Replace: true,
 		Origin: clientip.String(clientip.FromRequest(r)), Status: StatusPending,
 		CreatedAt: now, ExpiresAt: now.Add(authzTTL),
 		redirectURI: redirect, state: state, challenge: q.Get("code_challenge"), resource: resource,
@@ -168,7 +176,7 @@ func (s *Server) Pending() []Authorization {
 	var out []Authorization
 	for _, a := range s.authz {
 		if a.Status == StatusPending {
-			out = append(out, *a)
+			out = append(out, s.snapLocked(a))
 		}
 	}
 	slices.SortFunc(out, func(x, y Authorization) int { return x.CreatedAt.Compare(y.CreatedAt) })
@@ -184,7 +192,40 @@ func (s *Server) Authorization(id string) (Authorization, bool) {
 	if !ok {
 		return Authorization{}, false
 	}
-	return *a, true
+	return s.snapLocked(a), true
+}
+
+func (s *Server) snapLocked(a *Authorization) Authorization {
+	snap := *a
+	snap.Existing = 0
+	for _, g := range s.grants {
+		if g.ClientName == a.ClientName {
+			snap.Existing++
+		}
+	}
+	return snap
+}
+
+// SetReplace sets whether approving a pending connection request replaces
+// the client's existing connections.
+func (s *Server) SetReplace(id string, replace bool) (Authorization, error) {
+	s.mu.Lock()
+	s.sweepLocked(s.opts.Now())
+	a, ok := s.authz[id]
+	if !ok {
+		s.mu.Unlock()
+		return Authorization{}, ErrUnknownAuthorization
+	}
+	if a.Status != StatusPending {
+		snap := s.snapLocked(a)
+		s.mu.Unlock()
+		return snap, ErrNotPending
+	}
+	a.Replace = replace
+	snap := s.snapLocked(a)
+	s.mu.Unlock()
+	s.changed()
+	return snap, nil
 }
 
 // Approve approves a pending connection request; the browser is then sent
@@ -215,8 +256,8 @@ func (s *Server) decide(id string, approve bool, via string) (Authorization, err
 	if approve {
 		code := randomToken("sgac_", 32)
 		s.codes[hash(code)] = &authCode{
-			clientID: a.ClientID, clientName: a.ClientName, redirectURI: a.redirectURI, challenge: a.challenge,
-			resource: a.resource, approvedVia: via, expires: now.Add(codeTTL),
+			clientID: a.ClientID, clientName: a.ClientName, clientLabel: a.ClientLabel, redirectURI: a.redirectURI, challenge: a.challenge,
+			resource: a.resource, approvedVia: via, expires: now.Add(codeTTL), replace: a.Replace,
 		}
 		a.Status, a.ApprovedVia = StatusApproved, via
 		a.redirect = s.redirectURL(a.redirectURI, url.Values{"code": {code}}, a.state)
@@ -225,7 +266,7 @@ func (s *Server) decide(id string, approve bool, via string) (Authorization, err
 		a.redirect = s.redirectURL(a.redirectURI, url.Values{"error": {"access_denied"}, "error_description": {"The owner refused the connection."}}, a.state)
 	}
 	a.ExpiresAt = now.Add(decidedTTL)
-	snap := *a
+	snap := s.snapLocked(a)
 	s.mu.Unlock()
 
 	outcome, verb := audit.OutcomeOK, "approved "+map[string]string{ViaPasskey: "with a passkey", ViaLocal: "with Touch ID"}[via]
@@ -291,6 +332,19 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request, rest stri
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]string{"redirect": a.redirect})
+		case "replace":
+			var in struct {
+				Replace bool `json:"replace"`
+			}
+			if json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&in) != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bad request."})
+				return
+			}
+			if _, err := s.SetReplace(id, in.Replace); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": s.stateMessage(id)})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"replace": in.Replace})
 		case "deny":
 			a, err := s.Deny(id)
 			if err != nil && a.redirect == "" {
@@ -327,7 +381,8 @@ func (s *Server) consentInfo(w http.ResponseWriter, id string) {
 	// started it.
 	elsewhere := s.issuer() + "/oauth/consent/" + a.ID + "?elsewhere=1"
 	resp := map[string]any{
-		"code": a.Code, "client_name": a.ClientName, "redirect_host": redirectHost, "status": a.Status,
+		"code": a.Code, "client_name": a.ClientName, "client_label": a.ClientLabel, "redirect_host": redirectHost, "status": a.Status,
+		"existing": a.Existing, "replace": a.Replace,
 		"approved_via": a.ApprovedVia, "expires_at": a.ExpiresAt,
 		"host":     strings.TrimPrefix(strings.TrimPrefix(s.issuer(), "https://"), "http://"),
 		"passkeys": s.opts.Passkeys.HasPasskeys(), "touch_id": s.opts.TouchID(),

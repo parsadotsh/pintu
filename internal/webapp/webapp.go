@@ -795,10 +795,16 @@ func (a *App) apiOverview(w http.ResponseWriter, r *http.Request) {
 		"pending":  a.opts.Gate.Pending(),
 		"sessions": a.opts.Gate.Sessions(),
 		"apps":     apps,
-		"limits": map[string]any{"idle_seconds": int64(cfg.IdleTimeout.Seconds()), "max_seconds": int64(cfg.MaxLifetime.Seconds()),
-			"presets": []int64{15 * 60, 60 * 60}},
+		"limits": map[string]any{"idle_seconds": int64(cfg.IdlePresets[0].Seconds()), "max_seconds": int64(cfg.MaxLifetime.Seconds()),
+			"presets": presets(cfg)},
 		"computer": a.opts.ComputerName,
 	})
+}
+
+// presets are the two "lock after idle" choices, in seconds; the first is
+// the default.
+func presets(cfg gate.Config) []int64 {
+	return []int64{int64(cfg.IdlePresets[0].Seconds()), int64(cfg.IdlePresets[1].Seconds())}
 }
 
 // app finds a connected app by id.

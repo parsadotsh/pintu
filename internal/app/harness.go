@@ -238,7 +238,7 @@ func serveControl(addr string, fn *fakeNetwork) {
 		// From the connected Claude (the newest connection), as if it asked.
 		app := gate.App{ID: "connector", Name: "Claude"}
 		if gs := a.oauth.Grants(); len(gs) > 0 {
-			app = gate.App{ID: gs[0].ID, Name: gs[0].Client}
+			app = gate.App{ID: gs[0].ID, Name: gs[0].Name}
 		}
 		req, err := a.gate.CreateRequest(app, r.URL.Query().Get("reason"), "203.0.113.7")
 		if err != nil {

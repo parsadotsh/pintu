@@ -58,7 +58,15 @@ type Config struct {
 	// LocalAddr is the listen address in local mode.
 	LocalAddr string `json:"local_addr"`
 
-	IdleTimeout        Duration `json:"idle_timeout"`
+	// IdlePresets are the two "lock after idle" choices offered when
+	// unlocking (1 to 999 minutes); the first is the default.
+	IdlePresets []Duration `json:"idle_presets"`
+	// IdleTimeout is the single default idle window of earlier versions:
+	// read (so older files still load) but no longer used.
+	IdleTimeout Duration `json:"idle_timeout,omitempty"`
+	// TrayPulse makes the amber pill in the menu bar pulse while unlocked
+	// (macOS).
+	TrayPulse          bool     `json:"tray_pulse"`
 	MaxSessionLifetime Duration `json:"max_session_lifetime"`
 
 	// ApprovalPage is "public" (default: reachable from anywhere, behind a
@@ -118,6 +126,9 @@ type Files struct {
 	MaxWriteBytes int `json:"max_write_bytes"`
 }
 
+// MaxIdle is the longest "lock after idle" choice.
+const MaxIdle = 999 * time.Minute
+
 // Default returns the default configuration.
 func Default() Config {
 	return Config{
@@ -125,7 +136,8 @@ func Default() Config {
 		Hostname:           RandomHostname(),
 		LocalAddr:          "localhost:8787",
 		ProxyAddr:          "127.0.0.1:8787",
-		IdleTimeout:        Duration(15 * time.Minute),
+		IdlePresets:        []Duration{Duration(5 * time.Minute), Duration(15 * time.Minute)},
+		TrayPulse:          true,
 		MaxSessionLifetime: Duration(8 * time.Hour),
 		ApprovalPage:       ApprovalPublic,
 		IPAllowlist:        IPAllowlist{Enabled: false, CIDRs: slices.Clone(AnthropicOutboundCIDRs)},
@@ -223,11 +235,16 @@ func (c Config) Validate() error {
 	if c.Hostname == "" {
 		return errors.New("hostname must not be empty")
 	}
-	if c.IdleTimeout.D() < time.Minute {
-		return errors.New("idle_timeout must be at least 1m")
+	if len(c.IdlePresets) != 2 {
+		return errors.New("idle_presets must have two durations")
 	}
-	if c.MaxSessionLifetime.D() < c.IdleTimeout.D() {
-		return errors.New("max_session_lifetime must be at least idle_timeout")
+	for _, d := range c.IdlePresets {
+		if d.D() < time.Minute || d.D() > MaxIdle {
+			return errors.New("idle_presets must be between 1m and 999m")
+		}
+	}
+	if c.MaxSessionLifetime.D() < time.Minute {
+		return errors.New("max_session_lifetime must be at least 1m")
 	}
 	if _, err := c.AllowedPrefixes(); err != nil {
 		return err

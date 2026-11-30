@@ -23,9 +23,9 @@ itself.
 **What an unlock covers.** You unlock Pintu for an app (Claude), not for
 one chat: while it is unlocked, any chat or task on your Claude account can
 use your computer. Claude.ai gives Pintu no way to tell chats apart. Pintu
-locks again after 15 minutes without use (or an hour, if you choose), after
-8 hours at most, when you lock it (in Pintu, from the menu bar or on your
-phone), or when Claude calls `lock`. The menu-bar door is open while
+locks again after 5 minutes without use (or 15, if you choose; both are
+adjustable in Settings), after 8 hours at most, when you lock it (in Pintu, from the menu bar or on your
+phone), or when you ask Claude to lock it. The menu-bar door is open while
 anything is unlocked. If Claude starts again after five minutes or more, a
 notification on the Mac says what it's doing, with *Lock now*. Everything
 Claude does is in the activity log, grouped by chat: each chat gets an ID

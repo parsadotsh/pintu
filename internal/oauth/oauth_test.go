@@ -578,6 +578,65 @@ func TestRevoke(t *testing.T) {
 	}
 }
 
+// Re-adding the connector in Claude makes a new connection and leaves the
+// old one behind (Claude doesn't revoke it). Approving the new one replaces
+// the app's earlier connections, unless the owner unchecks that (a second
+// account).
+func TestReplaceExistingConnection(t *testing.T) {
+	e := newEnv(t, nil)
+	_, first := e.connect()
+	if g := e.s.Grants(); len(g) != 1 || g[0].Name != "Claude" || g[0].Client != "Claude" {
+		t.Fatalf("first: %+v", g)
+	}
+
+	// A second account: replace unchecked, both stay.
+	id, _ := e.register("none")
+	p := newPKCE()
+	cid := e.authorize(id, p)
+	if a, _ := e.s.Authorization(cid); a.Existing != 1 || !a.Replace || a.ClientLabel != "Claude" {
+		t.Fatalf("request: %+v", a)
+	}
+	if code, out := e.postJSON("/oauth/consent/"+cid+"/replace", map[string]any{"replace": false}); code != 200 || out["replace"] != false {
+		t.Fatalf("uncheck: %d %v", code, out)
+	}
+	if status, tok := e.exchange(id, "", e.approveWithPasskey(cid), p); status != 200 || len(e.s.Grants()) != 2 {
+		t.Fatalf("second account: %d %v, %d connections", status, tok, len(e.s.Grants()))
+	}
+	if _, err := e.s.VerifyAccessToken(first["access_token"].(string)); err != nil {
+		t.Fatal("the first connection was revoked")
+	}
+
+	// Re-added (the default): only the new one remains.
+	_, third := e.connect()
+	if g := e.s.Grants(); len(g) != 1 {
+		t.Fatalf("after replacing: %d connections", len(g))
+	}
+	if _, err := e.s.VerifyAccessToken(first["access_token"].(string)); err == nil {
+		t.Fatal("a replaced connection's token still works")
+	}
+	if _, err := e.s.VerifyAccessToken(third["access_token"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	// Too late to change once decided.
+	if code, _ := e.postJSON("/oauth/consent/"+cid+"/replace", map[string]any{"replace": true}); code != 409 {
+		t.Fatalf("after the decision: %d", code)
+	}
+}
+
+// Labels: the name alone, also for connections stored before labels were.
+func TestGrantLabel(t *testing.T) {
+	for in, want := range map[string]string{
+		"Claude (claude.ai)": "Claude", "Claude": "Claude", "My App (beta)": "My App (beta)", "X (a b.c)": "X (a b.c)",
+	} {
+		if got := (&Grant{ClientName: in}).label(); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if got := (&Grant{ClientName: "Claude (claude.ai)", ClientLabel: "Claude"}).label(); got != "Claude" {
+		t.Errorf("stored label: %q", got)
+	}
+}
+
 func TestPendingLimit(t *testing.T) {
 	e := newEnv(t, nil)
 	id, _ := e.register("none")

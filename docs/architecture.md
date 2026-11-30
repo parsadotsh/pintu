@@ -258,6 +258,16 @@ authorization spec.
        the owner's Mac.
   - The first decision wins, as for unlock requests (§6.0), and the browser
     is sent back to Claude.
+  - **Re-adding the connector** in Claude makes a new connection and leaves
+    the old one behind: Claude doesn't revoke it (tested; Pintu offers
+    RFC 7009 revocation). So a connection request from an app that is
+    connected already offers **Replace existing Claude connection**,
+    checked by default (consent page, window, menu bar; the choice is kept
+    on the request, so every surface shows the same). Approving then revokes
+    the app's earlier connections once the new one is made. Unchecked, both
+    stay (a second Claude account). Elsewhere (menu bar, phone, window) an
+    app is listed once, by name alone ("Claude"), as the connection it used
+    last; Settings lists every connection with its domain and *Last used*.
 * **Tokens.**
   - Authorization codes are single use and last 60 s. Replaying a code
     revokes the connection it created.
@@ -364,11 +374,15 @@ ids `ses_…`.)
   after a week unused. The title is the reason the chat gave when it first
   asked. This follows the 2026-07-28 MCP spec's advice for cross-call state:
   a server-minted handle passed as an ordinary tool argument.
-* **Expiry.** An unlock locks after an **idle window** chosen when unlocking:
-  15 minutes (the default, `idle_timeout` in `config.json`) or 1 hour. Every
-  allowed tool call restarts it; an unlock with an authenticator code gets
-  the default. It also locks **8 h** after it started, whatever the use
-  (`max_session_lifetime`). `last_used` is written to the database at most
+* **Expiry.** An unlock locks after an **idle window** chosen when unlocking,
+  one of two choices: **5 or 15 minutes** by default, each adjustable from
+  1 to 999 minutes in Settings (`idle_presets` in `config.json`). Every
+  surface starts on the first choice, for every new request and every new
+  unlock; a choice never carries over. Every allowed tool call restarts the
+  window; an unlock with an authenticator code gets the first choice. It
+  also locks **8 h** after it started, whatever the use
+  (`max_session_lifetime`), or after its idle window if the owner chose a
+  longer one (it never says "10 hours idle, 8 hours at most"). `last_used` is written to the database at most
   every 30 s. After a crash an unlock can only look *more* idle, never less.
 * **Locking.** Besides expiry, the owner can lock one app or all of them from
   Pintu's window, the tray panel or the phone page, or with *Lock now* on a
@@ -417,8 +431,8 @@ independently, so any combination can be active.
   - The first passkey needs no Touch ID (it is part of first-run setup);
     adding another asks for it.
 * **The request link** `/r/<request id>` (what Claude shows) serves a page
-  for that one request: the app, code, reason, the idle window (15 minutes
-  or 1 hour), *Unlock with passkey*, *Deny*.
+  for that one request: the app, code, reason, the idle window (the two
+  choices, §5), *Unlock with passkey*, *Deny*.
   - It never reveals the app's secret path and never unlocks the phone page.
   - Knowing the id (128 random bits) lets you see and deny the request, as
     before; approving needs a passkey assertion bound to that request.
@@ -483,7 +497,7 @@ independently, so any combination can be active.
 
 When a request arrives and Pintu's window isn't in front, the **tray panel**
 opens by itself under the menu-bar icon: the app, reason, code, the idle
-window (15 minutes or 1 hour), *Unlock with Touch ID*, *Deny*. It is a
+window (the two choices), *Unlock with Touch ID*, *Deny*. It is a
 non-activating panel (an `NSPanel`): it never takes the keyboard from the app
 in use, has no default button, and closes once the request is decided
 anywhere. Requests also show on the dashboard. Approval calls `LAContext
@@ -692,7 +706,7 @@ lock. Pintu is each server's MCP client:
 | Prompt-injected Claude spams `unlock` | 3 pending at most, rate limit, deny button; requests show the reason and code |
 | Owner approves the wrong request | verification code shown in Claude and on the phone |
 | Guessing TOTP codes | global lockout, 3 attempts per request, replay protection, no future steps |
-| Another chat or task on the same account uses an unlock it didn't ask for | **not prevented**: Claude.ai gives no per-chat signal (§5). Limited by: locked by default, unlocking needs the owner, per-app unlocks, short idle windows (15 min by default, 8 h at most), the open door in the menu bar, the "resumed" notice with *Lock now*, and the activity log |
+| Another chat or task on the same account uses an unlock it didn't ask for | **not prevented**: Claude.ai gives no per-chat signal (§5). Limited by: locked by default, unlocking needs the owner, per-app unlocks, short idle windows (5 min by default, 8 h at most unless the owner chose longer), the open door in the menu bar, the "resumed" notice with *Lock now*, and the activity log |
 | One connected app uses another's unlock or request | unlocks and requests are per app, keyed by the verified token's grant; client-supplied app headers are removed (tested) |
 | Someone gets a request link (`/r/<id>`) | they can see and deny that request; approving needs the owner's passkey; the link never reveals the app path |
 | Phishing the passkey | WebAuthn origin binding |

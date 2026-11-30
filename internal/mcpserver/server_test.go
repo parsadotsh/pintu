@@ -71,7 +71,7 @@ func newEnv(t *testing.T, mutate func(*Options)) *env {
 	tcfg.OutputDir = filepath.Join(dir, "outputs")
 	ft := &fakeTOTP{enrolled: true, good: "123456", used: map[string]bool{}}
 	opts := Options{
-		Gate:   gate.New(gate.DefaultConfig(), nil, nil, nil),
+		Gate:   gate.New(testGateConfig(), nil, nil, nil),
 		Tools:  tools.New(tcfg),
 		Audit:  audit.New(db, logger, 1000),
 		TOTP:   ft,
@@ -126,6 +126,14 @@ func (e *env) client(headers map[string]string) *mcp.ClientSession {
 
 func (e *env) authed() *mcp.ClientSession {
 	return e.client(map[string]string{"Authorization": "Bearer " + testKey})
+}
+
+// testGateConfig: the defaults, with the idle choices these tests were
+// written for (15 minutes, an hour).
+func testGateConfig() gate.Config {
+	c := gate.DefaultConfig()
+	c.IdlePresets = [2]time.Duration{15 * time.Minute, time.Hour}
+	return c
 }
 
 func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) (string, bool) {

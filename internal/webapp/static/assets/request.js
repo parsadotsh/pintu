@@ -54,7 +54,7 @@ function render() {
   $("p-when").textContent = ago(r.created_at);
   $("p-fine").replaceChildren(icon("info"), h("span", {}, h("b", {}, "If you unlock, "),
     ((r.tool_servers || []).length ? `any chat in ${c} can run commands, read or write files, and use ${serversPhrase(r.tool_servers)} with your permissions.` : `any chat in ${c} can run commands and read or write files with your permissions.`) +
-    ` Locks after ${duration(idle)} idle, or ${duration(r.max_seconds)} at most. You can lock anytime.`));
+    ` Locks after ${duration(idle)} idle, or ${duration(Math.max(r.max_seconds, idle))} at most. You can lock anytime.`));
   $("p-idle").replaceChildren(idlePick(r.presets, idle, (v) => { idle = v; render(); }));
   if (!$("p-approve").childNodes.length) $("p-approve").replaceChildren(icon("key"), "Unlock with passkey");
   $("o-touch-text").replaceChildren("Unlock ", h("b", { class: "code-inline" }, r.code), " with Touch ID from the Pintu icon in the menu bar.");

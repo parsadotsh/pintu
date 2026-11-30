@@ -240,3 +240,15 @@ func (a *App) requestLimit() time.Duration {
 	}
 	return 0
 }
+
+// setIdlePresets saves the two "lock after idle" choices and uses them from
+// the next unlock.
+func (a *App) setIdlePresets(p [2]time.Duration) error {
+	if err := a.saveConfig(func(c *config.Config) {
+		c.IdlePresets = []config.Duration{config.Duration(p[0]), config.Duration(p[1])}
+		c.IdleTimeout = 0
+	}); err != nil {
+		return err
+	}
+	return a.gate.SetIdlePresets(p)
+}

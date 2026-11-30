@@ -12,6 +12,7 @@ let refreshTimer = null;
 let auditBefore = 0;
 let auditDay = { lastDay: "" };
 let idle = 0;       // the idle window chosen when unlocking (seconds)
+let idleFor = null; // what it was chosen for (a request, or "door"); a new one starts at the first preset
 let overview = null;
 
 function setToken(t) {
@@ -128,7 +129,8 @@ async function refresh() {
   }
   overview = ov;
   const p = (ov.limits && ov.limits.presets) || [];
-  if (!p.includes(idle)) idle = p.includes(ov.limits.idle_seconds) ? ov.limits.idle_seconds : p[0];
+  const what = (ov.pending || []).map((r) => r.id).join() || "door";
+  if (what !== idleFor || !p.includes(idle)) { idleFor = what; idle = p[0]; }
   renderPending(ov.pending || []);
   renderDoor(ov);
   // New activity: reload the log from the top.
@@ -157,6 +159,7 @@ function renderPending(list) {
       say(note, "");
       try {
         await assertPasskey("approve", r.id);
+        idleFor = null;
         say(note, `Unlocked. Tell ${c} you've unlocked to continue.`, "ok");
         approve.hidden = deny.hidden = true;
         setTimeout(refresh, 1500);
@@ -192,12 +195,12 @@ function renderDoor(o) {
       h("div", { class: "main" }, h("div", { class: "title" }, icon("doorClosed"), "Locked"),
         h("div", { class: "meta" }, `Nothing can reach ${computer} until you unlock.`))),
     apps.length ? h("div", { class: "door-unlock" },
-      idlePick(o.limits.presets, idle, (v) => { idle = v; renderDoor(o); }, { hint: `Extends while active · ${duration(o.limits.max_seconds)} max` }),
+      idlePick(o.limits.presets, idle, (v) => { idle = v; renderDoor(o); }, { hint: `Extends while active · ${duration(Math.max(o.limits.max_seconds, idle))} max` }),
       h("div", { class: "actions stack" }, apps.map((a) => {
         const b = h("button", { class: "btn" + (apps.length === 1 ? " primary" : "") + " large", type: "button" }, icon("key"), `Unlock for ${a.name}`);
         b.onclick = () => busy(b, async () => {
           say(note, "");
-          try { await assertPasskey("unlock_app", a.id); say(note, `Unlocked for ${a.name}. Locks after ${duration(idle)} idle.`, "ok"); refresh(); }
+          try { await assertPasskey("unlock_app", a.id); idleFor = null; say(note, `Unlocked for ${a.name}. Locks after ${duration(idle)} idle.`, "ok"); refresh(); }
           catch (e) { say(note, passkeyError(e), "err"); }
         }, "Waiting for passkey…");
         return b;

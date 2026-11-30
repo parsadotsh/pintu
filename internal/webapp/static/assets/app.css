@@ -395,3 +395,9 @@ header.top #lock { margin-left: auto; }
 .door-unlock { padding: 2px 0 14px; display: flex; flex-direction: column; gap: 12px; }
 .door-unlock .actions { margin-top: 0; }
 .center-row { display: flex; justify-content: center; }
+
+/* "Replace existing Claude connection" on a connection request. */
+.replace { display: flex; gap: 10px; align-items: flex-start; text-align: left; cursor: pointer; margin: 14px 0 0; font-size: 13.5px; line-height: 1.4; }
+.replace input { accent-color: var(--ink); margin: 2px 0 0; flex: none; width: 16px; height: 16px; }
+.replace b { display: block; font-weight: 550; color: var(--ink); }
+.replace .sub { display: block; color: var(--ink-3); font-size: 12.5px; }

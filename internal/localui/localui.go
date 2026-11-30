@@ -104,8 +104,9 @@ type Deps struct {
 	Mode         string
 	DataDir      string
 	ApprovalPage string // "public" or "tailnet"
-	Sessions     SessionLimits
-	OnChanged    func() // e.g. to refresh the tray
+	// SetIdlePresets saves the two "lock after idle" choices.
+	SetIdlePresets func([2]time.Duration) error
+	OnChanged      func() // e.g. to refresh the tray
 	// Router runs the owner's MCP servers; ToolsListedAt is when Claude
 	// last fetched the tool list.
 	Router        *router.Router
@@ -126,12 +127,10 @@ type Desktop struct {
 	// Autostart: whether Pintu opens at login.
 	Autostart    func() (bool, error)
 	SetAutostart func(bool) error
-	OS           string // "darwin", "windows", "linux"
-}
-
-// SessionLimits are shown on the page.
-type SessionLimits struct {
-	Idle, Max time.Duration
+	// Pulse: whether the menu-bar pill pulses while unlocked (macOS).
+	Pulse    func() bool
+	SetPulse func(bool) error
+	OS       string // "darwin", "windows", "linux"
 }
 
 // Server is the setup page.
@@ -494,6 +493,24 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case route == "unlock" && post:
 		s.apiUnlock(w, r)
 
+	case route == "settings/idle" && post:
+		var body struct {
+			Minutes []int `json:"minutes"`
+		}
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
+		max := int(gate.MaxIdle / time.Minute)
+		if len(body.Minutes) != 2 || body.Minutes[0] < 1 || body.Minutes[1] < 1 || body.Minutes[0] > max || body.Minutes[1] > max {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("Enter a number between 1 and %d minutes.", max))
+			return
+		}
+		p := [2]time.Duration{time.Duration(body.Minutes[0]) * time.Minute, time.Duration(body.Minutes[1]) * time.Minute}
+		if err := s.d.SetIdlePresets(p); err != nil {
+			writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+			return
+		}
+		s.changed()
+		writeJSON(w, map[string]bool{"ok": true})
+
 	case route == "sessions/revoke-all" && post:
 		n := s.d.Gate.RevokeAll()
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "Pintu",
@@ -567,6 +584,12 @@ func (s *Server) apiDesktop(w http.ResponseWriter, r *http.Request, action strin
 		d.Quit()
 	case "autostart":
 		err = d.SetAutostart(body.On)
+	case "pulse":
+		if d.SetPulse == nil {
+			http.NotFound(w, r)
+			return
+		}
+		err = d.SetPulse(body.On)
 	default:
 		http.NotFound(w, r)
 		return
@@ -592,6 +615,16 @@ func (s *Server) apiRequest(w http.ResponseWriter, r *http.Request, id, action s
 		got, err = s.d.ApproveLocal(r.Context(), id, time.Duration(max(body.Idle, 0))*time.Second)
 	case "deny":
 		got, err = s.d.Deny(id)
+	case "replace": // a connection request: whether it replaces the client's existing connections
+		var body struct {
+			Replace bool `json:"replace"`
+		}
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
+		a, rerr := s.d.OAuth.SetReplace(id, body.Replace)
+		got, err = Result{Code: a.Code, Outcome: a.Outcome()}, rerr
+		if errors.Is(rerr, oauth.ErrNotPending) {
+			err = ErrDecided
+		}
 	default:
 		http.NotFound(w, r)
 		return
@@ -621,7 +654,7 @@ func (s *Server) apiState(w http.ResponseWriter) {
 	var desk any
 	if s.desktop != nil {
 		on, err := s.desktop.Autostart()
-		desk = map[string]any{"os": s.desktop.OS, "autostart": on && err == nil}
+		desk = map[string]any{"os": s.desktop.OS, "autostart": on && err == nil, "pulse": s.desktop.Pulse != nil && s.desktop.Pulse()}
 	}
 	writeJSON(w, map[string]any{
 		"desktop":       desk,
@@ -652,18 +685,18 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"tool_servers":     s.toolServers(),
 		"sessions":         s.d.Gate.Sessions(),
 		"apps":             s.apps(),
-		"limits": map[string]any{
-			"idle_seconds": int64(s.d.Sessions.Idle.Seconds()), "max_seconds": int64(s.d.Sessions.Max.Seconds()),
-			"presets": idlePresets,
-		},
+		"limits": func() map[string]any {
+			cfg := s.d.Gate.Config()
+			return map[string]any{
+				"idle_seconds": int64(cfg.IdlePresets[0].Seconds()), "max_seconds": int64(cfg.MaxLifetime.Seconds()),
+				"presets":          []int64{int64(cfg.IdlePresets[0].Seconds()), int64(cfg.IdlePresets[1].Seconds())},
+				"max_idle_minutes": int(gate.MaxIdle / time.Minute),
+			}
+		}(),
 	})
 }
 
 // ---- unlocking ----
-
-// idlePresets are the choices offered when unlocking: lock after 15
-// minutes or an hour without use.
-var idlePresets = []int64{15 * 60, 60 * 60}
 
 // App is a connected app and its unlock, if it has one.
 type App struct {

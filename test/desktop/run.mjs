@@ -79,6 +79,17 @@ try {
   await sleep(1200);
   await snap("main", "ready");
 
+  // Claude connecting again (the connector removed and re-added): the
+  // request offers to replace the earlier connection.
+  const again = authorizeURL(origin, await registerClient(origin), "");
+  await fetch(again.url, { redirect: "manual" });
+  await sleep(2200);
+  await snap("main", "reconnect-request");
+  await post("/show?what=panel");
+  await snap("panel", "panel-reconnect");
+  await click("panel", ".mod.req .actions button:first-child"); // Deny
+  await sleep(2000);
+
   // An unlock request while the window is hidden: the panel opens itself.
   await post("/request?reason=Deploy%20the%20site");
   await click("main", "#bbar .btn.primary");
@@ -89,6 +100,8 @@ try {
   await snap("panel", "panel-approved", 750); // the panel closes itself ~1.4 s after the decision
   await post("/show?what=main&view=settings");
   await snap("main", "settings");
+  await exec("main", `document.querySelector(".idle-presets").scrollIntoView({ block: "start" })`);
+  await snap("main", "settings-autolock");
 } catch (e) {
   problems.push(e.message);
 } finally {

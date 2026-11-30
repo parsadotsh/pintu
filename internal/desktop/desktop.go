@@ -25,6 +25,7 @@ type Options struct {
 	Handler  http.Handler           // serves "/" (main window), "/panel" and "/api/…"
 	AppIcon  []byte                 // PNG
 	TrayIcon func(open bool) []byte // PNG, closed or open door; a black template image on macOS
+	PillDoor []byte                 // PNG, the open door in white, for the amber pill (macOS)
 	Logger   *slog.Logger
 	// ShowMain opens the main window at start (first run).
 	ShowMain bool
@@ -58,6 +59,7 @@ type App struct {
 	mu            sync.Mutex
 	pending       int
 	unlocked      bool         // the menu-bar door is open
+	pill          Pill         // what the amber pill shows, while unlocked
 	notes         *notes       // native notifications (macOS app bundle only)
 	held          atomic.Int32 // Touch ID prompts in flight (the panel stays up)
 	quitting      bool
@@ -310,15 +312,32 @@ func (d *App) setTrayIcon(open bool) {
 	}
 }
 
-// SetUnlocked shows the door open in the menu bar while an app is unlocked.
-func (d *App) SetUnlocked(open bool) {
+// Pill is what the menu bar shows while an app is unlocked (macOS): an
+// amber pill with the open door and the time until Pintu locks itself
+// ("4m"), pulsing while Claude is using the computer.
+type Pill struct {
+	Left  string // time left, "" for none
+	Pulse bool
+}
+
+// SetUnlocked shows the menu bar unlocked (the amber pill on macOS, the
+// open door elsewhere) or locked (the closed door).
+func (d *App) SetUnlocked(open bool, p Pill) {
 	d.mu.Lock()
-	changed := d.unlocked != open
-	d.unlocked = open
+	changed := d.unlocked != open || (open && d.pill != p)
+	d.unlocked, d.pill = open, p
 	d.mu.Unlock()
-	if changed {
-		application.InvokeAsync(func() { d.setTrayIcon(open) })
+	if !changed {
+		return
 	}
+	application.InvokeAsync(func() {
+		if open && pillSupported && len(d.opts.PillDoor) > 0 {
+			showPill(d.opts.PillDoor, p.Left, p.Pulse)
+			return
+		}
+		hidePill()
+		d.setTrayIcon(open)
+	})
 }
 
 // SetPending shows how many requests are waiting, next to the tray icon.

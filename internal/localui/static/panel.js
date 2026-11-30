@@ -2,7 +2,7 @@
 // (without taking the keyboard) when Claude asks for something, shows the
 // request with its code, and closes itself once the request is decided.
 
-import { $, h, icon, client, ago, until, short, words, spinner, keys, mark, ring, patch, viaTitle, idlePick } from "/assets/ui.js";
+import { $, h, icon, client, ago, until, short, words, spinner, keys, mark, ring, patch, viaTitle, idlePick, replaceCheck } from "/assets/ui.js";
 
 const api = client("/api/");
 let state = null;
@@ -11,6 +11,7 @@ let hadPending = false;
 let closing = null;
 const busyIds = new Set();  // requests (or apps, when unlocking) waiting for Touch ID
 let idle = 0;               // the idle window chosen when unlocking (seconds)
+let idleFor = null;         // what it was chosen for (a request, or "door")
 const notes = new Map();    // request id → outcome or error, kept across refreshes
 
 // Fit the panel window to its content (requestAnimationFrame doesn't run
@@ -35,12 +36,14 @@ function serversPhrase(names) {
 const show = (view) => api("desktop/show", view ? { text: view } : {}).catch(() => {});
 
 const appName = (x) => (x && x.app && x.app.name) || "Claude";
-function idleChoice(s) {
+// The choice starts at the first preset for each new thing to unlock (a
+// request, or the door once it's locked again): it never carries over.
+function idleChoice(s, what) {
   const p = s.limits.presets || [];
-  if (!p.includes(idle)) idle = p.includes(s.limits.idle_seconds) ? s.limits.idle_seconds : p[0];
+  if (what !== idleFor || !p.includes(idle)) { idleFor = what; idle = p[0]; }
   return idle;
 }
-const picker = (s) => idlePick(s.limits.presets, idleChoice(s), (v) => { idle = v; render(); });
+const picker = (s, what) => idlePick(s.limits.presets, idleChoice(s, what), (v) => { idle = v; render(); });
 
 function requestCard(r) {
   const s = state;
@@ -60,6 +63,7 @@ function requestCard(r) {
       busyIds.add(r.id); notes.delete(r.id); render();
       try {
         await api(`requests/${encodeURIComponent(r.id)}/approve`, r.kind === "unlock" ? { idle_seconds: idle } : {});
+        idleFor = null;
         notes.set(r.id, r.kind === "connect" ? "Connected" : "Unlocked");
       } catch (e) {
         notes.set(r.id, e.message);
@@ -82,7 +86,8 @@ function requestCard(r) {
     h("div", { class: "meta" }, "Expires ", h("span", { "data-until": r.expires_at }, until(r.expires_at))),
     h("div", { class: "well" }, keys(r.code, "sm")),
     h("p", { class: "hint" }, r.kind === "connect" ? "Check that Claude's sign-in page shows the same code." : `Check that ${client} shows the same code.`),
-    r.kind === "unlock" && local ? picker(s) : null,
+    r.kind === "unlock" && local ? picker(s, r.id) : null,
+    r.kind === "connect" ? replaceCheck(r, (on) => api(`requests/${encodeURIComponent(r.id)}/replace`, { replace: on })) : null,
     h("div", { class: "actions" }, deny, approve),
     err && !["Unlocked", "Connected", "Denied"].includes(err) ? h("p", { class: "note err" }, err) : null,
     !local && r.kind === "connect" ? h("p", { class: "note" }, "Approve it with your passkey on the page Claude opened.") : null,
@@ -121,7 +126,7 @@ function lockedCard(s) {
       busy ? [spinner(), `Confirm with ${W.local}…`] : [icon(local ? "fingerprint" : "doorOpen"), `Unlock for ${a.name}`]);
     b.onclick = async () => {
       busyIds.add("app:" + a.id); notes.delete("unlock"); render();
-      try { await api("unlock", { app: a.id, idle_seconds: idle, from: "tray" }); } catch (e) { notes.set("unlock", e.message); }
+      try { await api("unlock", { app: a.id, idle_seconds: idle, from: "tray" }); idleFor = null; } catch (e) { notes.set("unlock", e.message); }
       busyIds.delete("app:" + a.id);
       refresh();
     };
@@ -130,7 +135,7 @@ function lockedCard(s) {
   return h("div", { class: "mod locked" },
     h("div", { class: "lk-head" }, h("span", { class: "lk-ic" }, icon("doorClosed")),
       h("span", {}, h("b", {}, "Locked"), h("span", {}, `Nothing can reach ${W.computer} until you unlock.`))),
-    apps.length && local ? [picker(s), h("div", { class: "actions col" }, apps.map(btn))] : null,
+    apps.length && local ? [picker(s, "door"), h("div", { class: "actions col" }, apps.map(btn))] : null,
     err ? h("p", { class: "note err" }, err) : null,
     apps.length ? h("p", { class: "hint" }, `Or wait for ${apps.length === 1 ? apps[0].name : "Claude"} to ask.`) : null);
 }

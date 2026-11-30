@@ -10,8 +10,8 @@ before that.
 
 Then Locked / Unlocked per connected app in place of per-chat session
 tokens (architecture §5): tools `unlock` and `lock`, unlocking from the
-window, the menu bar or the phone, a 15-minute or 1-hour idle window and an
-8-hour maximum, the door in the menu bar, and the "Claude resumed"
+window, the menu bar or the phone, a 5- or 15-minute idle window (both
+adjustable) and an 8-hour maximum, the door in the menu bar, and the "Claude resumed"
 notification with *Lock now*.
 
 ## Milestone 2 (backlog, agreed with the owner)

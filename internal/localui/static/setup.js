@@ -5,7 +5,7 @@
 
 import {
   $, h, icon, spinner, client, say, busy, patch, copyButton, ago, until, clock, duration, short,
-  viaShort, viaTitle, ask, toast, dismissToast, words, setCopier, keys, mark, ring, idlePick,
+  viaShort, viaTitle, ask, toast, dismissToast, words, setCopier, keys, mark, ring, idlePick, replaceCheck,
 } from "/assets/ui.js";
 
 const api = client("/api/");
@@ -458,7 +458,7 @@ function viewProxy(s, { app = false } = {}) {
     try {
       ui.probe = { ...(await api("network/verify", { url })), host: hostOfOrigin(url.includes("://") ? url : "https://" + url) };
       if (ui.probe.code === "ok") {
-        toast(ui.probe.cloudflare ? `Online at ${ui.probe.host}. Cloudflare is in front, so approval waits and commands are capped at 90 seconds.` : `Online at ${ui.probe.host}.`);
+        toast(ui.probe.cloudflare ? `Online at ${ui.probe.host}. Cloudflare is in front, so commands are capped at 90 seconds.` : `Online at ${ui.probe.host}.`);
         ui.proxyURL = undefined;
       }
     } catch (e) { ui.probe = { code: "error", message: e.message }; }
@@ -497,7 +497,7 @@ function viewProxy(s, { app = false } = {}) {
     result = h("div", { class: "waiting" }, spinner(), `Checking ${hostOfOrigin(n.origin)}…`);
   } else if (n.phase === "ready") {
     result = h("div", { class: "group" }, row(okSt(), label(`Reachable at ${hostOfOrigin(n.origin)}.`,
-      n.cloudflare ? "Cloudflare is in front of this address. Because Cloudflare stops requests after 100 seconds, Pintu caps approval waits and commands at 90 seconds." : null)));
+      n.cloudflare ? "Cloudflare is in front of this address. Because Cloudflare stops requests after 100 seconds, Pintu caps commands at 90 seconds." : null)));
   } else if (n.phase === "unreachable") {
     result = h("div", { class: "callout err" }, icon("alert"), h("span", {}, probeMessage({ code: n.probe, detail: n.detail }, hostOfOrigin(n.origin), target)));
   }
@@ -569,7 +569,7 @@ function viewCloudflare(s, { app = false } = {}) {
         status = h("div", { class: "waiting" }, spinner(), `Waiting for ${host} to come online…`); break;
       case "ready":
         status = h("div", { class: "group" }, row(okSt(), label(`Reachable at ${host}.`,
-          "Cloudflare stops requests after 100 seconds, so Pintu caps approval waits and commands at 90 seconds."))); break;
+          "Cloudflare stops requests after 100 seconds, so Pintu caps commands at 90 seconds."))); break;
       case "tunnel_stopped":
         status = h("div", { class: "callout err" }, icon("alert"), h("span", {}, n.probe === "bad_token"
           ? `Cloudflare didn't accept this tunnel token (${n.detail}). Copy it again from your tunnel's install screen, then use Change token or hostname.`
@@ -661,7 +661,7 @@ function viewCloudflare(s, { app = false } = {}) {
     key: ["cf-form", live, listen],
     pane: [
       intro("cloud", "Run a Cloudflare Tunnel on your own domain. Pintu starts and supervises cloudflared for you."),
-      h("div", { class: "callout mb-16" }, icon("info"), h("span", {}, "Cloudflare decrypts traffic at its edge and stops requests after 100 seconds, so Pintu caps approval waits and commands at 90 seconds.")),
+      h("div", { class: "callout mb-16" }, icon("info"), h("span", {}, "Cloudflare decrypts traffic at its edge and stops requests after 100 seconds, so Pintu caps commands at 90 seconds.")),
       h("div", { class: "group numbered" },
         h("div", { class: "row top" }, h("span", { class: "n" }, "1"), h("span", { class: "label" },
           "In Cloudflare Zero Trust, open ", h("strong", {}, "Networks → Connectors"), " (or ", h("strong", {}, "Tunnels"), "), click ", h("strong", {}, "Create a tunnel"), " (Cloudflared), and name it ", h("strong", {}, "Pintu"), ".",
@@ -815,7 +815,8 @@ function requestCard(r, kind, s) {
     h("div", { class: "cols" },
       h("div", { class: "left" }, h("h2", { class: "selectable" }, title), h("p", {}, ...body),
         !approve ? h("p", { class: "faint small mt-8" }, kind === "connect" ? "Approve it with your passkey on the page Claude opened." : "Unlock on your phone, or with an authenticator code.") : null,
-        kind === "unlock" && approve && local ? idlePick(s.limits.presets, idleChoice(s), (v) => { ui.idle = v; render(); }) : null,
+        kind === "unlock" && approve && local ? idlePick(s.limits.presets, idleChoice(s, r.id), (v) => { ui.idle = v; render(); }) : null,
+        kind === "connect" ? replaceCheck(r, (on) => api(`requests/${encodeURIComponent(r.id)}/replace`, { replace: on })) : null,
         h("div", { class: "actions" }, deny, approve), note),
       h("div", { class: "well" }, keys(r.code, "md"))));
 }
@@ -826,6 +827,7 @@ async function decide(r, approve, approveBtn, denyBtn, note, okText) {
   say(note, approve ? `Confirm with ${W.local}…` : "");
   try {
     await api(`requests/${encodeURIComponent(r.id)}/${approve ? "approve" : "deny"}`, approve ? { idle_seconds: ui.idle || 0 } : {});
+    ui.idleFor = null;
     say(note, "");
     toast(okText);
   } catch (e) {
@@ -980,13 +982,15 @@ const appName = (x) => (x && (typeof x.app === "string" ? x.app : x.app && x.app
 // An unlock's title: what Claude said it wanted, or how it was unlocked.
 const windowTitle = (x) => (x.reason === "Unlocked from the menu bar" || x.reason === "Unlocked from the system tray") ? `Unlocked from ${W.tray}`
   : x.reason || `Unlocked for ${appName(x)}`;
-// The idle window chosen when unlocking (seconds).
-function idleChoice(s) {
+// The idle window chosen when unlocking (seconds). It starts at the first
+// preset for each new thing to unlock (a request, or the door once it's
+// locked again): it never carries over.
+function idleChoice(s, what) {
   const p = s.limits.presets || [];
-  if (!p.includes(ui.idle)) ui.idle = p.includes(s.limits.idle_seconds) ? s.limits.idle_seconds : p[0];
+  if (what !== ui.idleFor || !p.includes(ui.idle)) { ui.idleFor = what; ui.idle = p[0]; }
   return ui.idle;
 }
-const idleHint = (s) => `Extends while active · ${duration(s.limits.max_seconds)} max`;
+const idleHint = (s) => `Extends while active · ${duration(Math.max(s.limits.max_seconds, ui.idle || 0))} max`;
 // Short enough for the sidebar.
 const viaSide = { passkey: "Passkey", totp: "Code", local: "Touch ID" };
 
@@ -1224,7 +1228,7 @@ function lockedBar(s) {
     h("span", { class: "lb-ic" }, icon("doorClosed")),
     h("div", { class: "lb-text" }, h("b", {}, "Pintu is locked"), h("span", {}, s.touch_id.available ? `Claude can't access ${W.computer} until you unlock.`
       : `Claude can't access ${W.computer} until you unlock. ${W.local} isn't available here: unlock from your phone or with an authenticator code.`),
-      s.touch_id.available ? idlePick(s.limits.presets, idleChoice(s), (v) => { ui.idle = v; render(); }, { hint: idleHint(s) }) : null, note),
+      s.touch_id.available ? idlePick(s.limits.presets, idleChoice(s, "door"), (v) => { ui.idle = v; render(); }, { hint: idleHint(s) }) : null, note),
     s.touch_id.available ? h("div", { class: "lb-act" },
       apps.length > 1 ? h("span", { class: "faint small" }, "Choose an app to unlock:") : null,
       apps.map(btn)) : null);
@@ -1234,6 +1238,7 @@ async function unlockApp(a, from, note) {
   if (note) say(note, `Confirm with ${W.local}…`);
   try {
     await api("unlock", { app: a.id, idle_seconds: ui.idle || 0, from });
+    ui.idleFor = null;
     if (note) say(note, "");
     toast(`Unlocked for ${a.name}. Locks after ${duration(ui.idle || state.limits.idle_seconds)} idle.`);
   } catch (e) {
@@ -1263,7 +1268,7 @@ function viewRequest(s, r) {
         row(tile("terminal"), label((s.tool_servers || []).length
           ? `Any chat in ${client} can run commands, read or write files, and use ${serversPhrase(s.tool_servers)} on ${W.computer} with your permissions.`
           : `Any chat in ${client} can run commands and read or write files on ${W.computer} with your permissions.`)),
-        row(tile("timer"), label(`Locks automatically after ${duration(idleChoice(s))} idle, or ${duration(max)} at most.`)),
+        row(tile("timer"), label(`Locks automatically after ${duration(idleChoice(s, r.id))} idle, or ${duration(Math.max(max, idleChoice(s, r.id)))} at most.`)),
         row(tile("lock"), label(desktop ? `You can lock anytime, here or from the ${W.tray}.` : "You can lock anytime here.")))) : null,
       r.kind === "unlock" && today.length ? sec("Earlier today", null, h("div", { class: "group" }, today.map((x) =>
         row(label(windowTitle(x), `Unlocked with ${viaShort[x.approved_via] || "—"} · ${clock(x.started)}`), h("span", { class: "val faint" }, x.active ? "Unlocked" : "Locked"))))) : null,
@@ -1526,9 +1531,33 @@ function settingsAutolock(s) {
   const apps = new Set(act.map((x) => x.app && x.app.name));
   return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Auto-lock")),
     h("div", { class: "group icons" },
-      row(tile("timer"), label("Lock after idle", `Default idle timeout when unlocking: ${duration(s.limits.idle_seconds)}. Every tool call resets the timer. Maximum ${duration(s.limits.max_seconds)}.`)),
+      row(tile("timer"), label("Lock after idle", `Two choices shown when unlocking — always defaults to the first. Every tool call resets the timer. Maximum ${duration(s.limits.max_seconds)}.`),
+        idlePresetInputs(s)),
       row(tile("lock"), label("Lock Pintu", !act.length ? "Locked." : apps.size === 1 ? `Unlocked for ${[...apps][0] || "Claude"} right now.` : `Unlocked for ${apps.size} apps right now.`),
         h("button", { class: "btn small", type: "button", disabled: !act.length, onclick: lockAll }, "Lock all"))));
+}
+
+// The two "lock after idle" choices, in minutes; saved when either changes.
+function idlePresetInputs(s) {
+  const max = s.limits.max_idle_minutes || 999;
+  const [a, b] = (s.limits.presets || [300, 900]).map((x) => Math.round(x / 60));
+  const field = (lbl, v) => h("label", { class: "numf" }, h("span", { class: "lbl" }, lbl),
+    h("input", { type: "number", inputmode: "numeric", min: 1, max, step: 1, value: v, "aria-label": `${lbl} lock-after-idle choice, in minutes` }),
+    h("span", { class: "unit" }, "min"));
+  const first = field("Default", a), second = field("Second", b);
+  const inputs = [first, second].map((f) => f.querySelector("input"));
+  const save = async () => {
+    const mins = inputs.map((i) => Number(i.value));
+    if (mins.some((m) => !Number.isInteger(m) || m < 1 || m > max)) { toast(`Enter a number between 1 and ${max} minutes.`, "err"); return; }
+    if (mins[0] === a && mins[1] === b) return;
+    try { await api("settings/idle", { minutes: mins }); toast("Auto-lock presets saved."); } catch (e) { toast(e.message, "err"); }
+    await refresh();
+  };
+  for (const i of inputs) {
+    i.onchange = save;
+    i.onkeydown = (e) => { if (e.key === "Enter") i.blur(); };
+  }
+  return h("div", { class: "idle-presets" }, first, second);
 }
 
 async function lockAll() {
@@ -1564,7 +1593,7 @@ function settingsNetwork(s) {
         h("button", { class: "btn small primary", type: "button", onclick: () => select("network") }, "Open")) : null,
       n.machine && !proxy ? row(label("Machine name"), h("code", { class: "val selectable" }, n.machine)) : null,
       n.account && !proxy ? row(label("Tailscale account"), h("span", { class: "val selectable" }, n.account)) : null),
-    n.cloudflare ? h("p", { class: "foot" }, "Cloudflare 90 s limit active (approval waits and commands cap at 90 seconds).") : null,
+    n.cloudflare ? h("p", { class: "foot" }, "Cloudflare 90 s limit active (commands cap at 90 seconds).") : null,
     n.local || proxy ? null : h("p", { class: "foot" }, "HTTPS addresses appear in public certificate logs, so Pintu uses a generic machine name by default."));
 }
 
@@ -1583,7 +1612,20 @@ function openChooser(s) {
 }
 
 function settingsGeneral() {
-  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "General")), h("div", { class: "group icons" }, autostartRow()));
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "General")),
+    h("div", { class: "group icons" }, autostartRow(), desktop.os === "darwin" ? pulseRow() : null));
+}
+
+// "Pulse while unlocked": the amber pill in the menu bar. On by default.
+function pulseRow() {
+  const input = h("input", { type: "checkbox", role: "switch", checked: !!desktop.pulse, id: "pulse", "aria-label": "Pulse menu bar icon while unlocked" });
+  input.onchange = async () => {
+    try { await api("desktop/pulse", { on: input.checked }); } catch (e) { toast(e.message, "err"); input.checked = !input.checked; }
+    refresh();
+  };
+  return h("label", { class: "row", for: "pulse" }, tile("doorOpen"),
+    label("Pulse menu bar icon while unlocked", "Gently pulse the amber indicator while unlocked so it's hard to miss."),
+    h("span", { class: "switch" }, input, h("span", { class: "knob", "aria-hidden": "true" })));
 }
 
 function settingsErase() {

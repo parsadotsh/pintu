@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
@@ -25,10 +26,11 @@ const (
 )
 
 type authCode struct {
-	clientID, clientName, redirectURI, challenge, resource, approvedVia string
-	expires                                                             time.Time
-	used                                                                bool
-	grantID                                                             string // set once redeemed
+	clientID, clientName, clientLabel, redirectURI, challenge, resource, approvedVia string
+	expires                                                                          time.Time
+	used                                                                             bool
+	replace                                                                          bool   // revoke the client's other connections once redeemed
+	grantID                                                                          string // set once redeemed
 }
 
 type accessToken struct {
@@ -42,6 +44,7 @@ type Grant struct {
 	ID          string     `json:"id"`
 	ClientID    string     `json:"client_id"`
 	ClientName  string     `json:"client_name"`
+	ClientLabel string     `json:"client_label,omitempty"` // the name alone; "" for grants made before it existed
 	Resource    string     `json:"resource"`
 	ApprovedVia string     `json:"approved_via"`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -60,11 +63,26 @@ type usedHash struct {
 // GrantInfo describes a connection for the setup page.
 type GrantInfo struct {
 	ID          string    `json:"id"`
-	Client      string    `json:"client"`
+	Client      string    `json:"client"` // with the verified domain: "Claude (claude.ai)"
+	Name        string    `json:"name"`   // alone: "Claude"
 	ApprovedVia string    `json:"approved_via"`
 	CreatedAt   time.Time `json:"created_at"`
 	LastUsedAt  time.Time `json:"last_used_at"`
 	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+// label is the connection's name alone: "Claude" for "Claude (claude.ai)".
+// Grants made before labels were stored drop a trailing " (domain)".
+func (g *Grant) label() string {
+	if g.ClientLabel != "" {
+		return g.ClientLabel
+	}
+	if i := strings.LastIndex(g.ClientName, " ("); i > 0 && strings.HasSuffix(g.ClientName, ")") {
+		if host := g.ClientName[i+2 : len(g.ClientName)-1]; strings.Contains(host, ".") && !strings.ContainsAny(host, " /") {
+			return g.ClientName[:i]
+		}
+	}
+	return g.ClientName
 }
 
 func (s *Server) expiry(g *Grant) time.Time {
@@ -170,17 +188,33 @@ func (s *Server) exchangeCode(r *http.Request, c Client) (tokenResponse, error) 
 	ac.used = true
 	ac.expires = now.Add(usedCodeMemory)
 	g := &Grant{
-		ID: randomToken("grt_", 10), ClientID: c.ID, ClientName: ac.clientName, Resource: ac.resource,
+		ID: randomToken("grt_", 10), ClientID: c.ID, ClientName: ac.clientName, ClientLabel: ac.clientLabel, Resource: ac.resource,
 		ApprovedVia: ac.approvedVia, CreatedAt: now, LastUsedAt: now,
 	}
 	refresh := s.rotateLocked(g, now)
 	if err := s.persistLocked(g, now); err != nil {
 		return tokenResponse{}, err
 	}
+	// The owner chose to replace the client's earlier connections (Claude
+	// doesn't say when a connector is removed, so re-adding one leaves the
+	// old connection behind).
+	replaced := 0
+	if ac.replace {
+		for id, x := range s.grants {
+			if x.ClientName == g.ClientName {
+				s.revokeLocked(id)
+				replaced++
+			}
+		}
+	}
 	s.grants[g.ID] = g
 	ac.grantID = g.ID
+	summary := connectedSummary(g.ClientName)
+	if replaced > 0 {
+		summary += fmt.Sprintf(" (replacing %d earlier connection%s)", replaced, map[bool]string{true: "s"}[replaced > 1])
+	}
 	s.opts.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: clientip.String(clientip.FromRequest(r)),
-		Summary: connectedSummary(g.ClientName)})
+		Summary: summary})
 	s.changed()
 	return s.issueLocked(g, refresh, now), nil
 }
@@ -350,7 +384,7 @@ func (s *Server) Grants() []GrantInfo {
 }
 
 func (s *Server) infoLocked(g *Grant) GrantInfo {
-	return GrantInfo{ID: g.ID, Client: g.ClientName, ApprovedVia: g.ApprovedVia, CreatedAt: g.CreatedAt, LastUsedAt: g.LastUsedAt, ExpiresAt: s.expiry(g)}
+	return GrantInfo{ID: g.ID, Client: g.ClientName, Name: g.label(), ApprovedVia: g.ApprovedVia, CreatedAt: g.CreatedAt, LastUsedAt: g.LastUsedAt, ExpiresAt: s.expiry(g)}
 }
 
 // RevokeGrant disconnects one connection: its refresh token and access

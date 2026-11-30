@@ -177,6 +177,12 @@ func TrayPNG(size int, open bool) []byte {
 	return encode(render(trayGlyph(open), size, 1.45, color.NRGBA{}, color.NRGBA{0, 0, 0, 0xff}))
 }
 
+// PillDoorPNG is the open door in white, for the amber pill in the menu bar
+// (macOS, while unlocked).
+func PillDoorPNG(size int) []byte {
+	return encode(render(openDoor, size, 1.45, color.NRGBA{}, color.NRGBA{0xff, 0xff, 0xff, 0xff}))
+}
+
 // TrayICO wraps a white tray icon in an ICO container (Windows needs ICO).
 func TrayICO(size int, open bool) []byte {
 	p := encode(render(trayGlyph(open), size, 1.45, color.NRGBA{}, color.NRGBA{0xff, 0xff, 0xff, 0xff}))

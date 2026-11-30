@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -169,10 +170,23 @@ func Run(ctx context.Context, opts Options) error {
 				a.markAutostartChosen()
 				return a.shell.SetAutostart(on)
 			},
+			Pulse: func() bool {
+				a.cfgMu.Lock()
+				defer a.cfgMu.Unlock()
+				return a.cfg.TrayPulse
+			},
+			SetPulse: func(on bool) error {
+				if err := a.saveConfig(func(c *config.Config) { c.TrayPulse = on }); err != nil {
+					return err
+				}
+				a.updateTray()
+				return nil
+			},
 			OS: runtime.GOOS,
 		}),
 		AppIcon:     icon.AppPNG(512),
 		TrayIcon:    trayIcon,
+		PillDoor:    icon.PillDoorPNG(64),
 		Logger:      a.logger,
 		ShowMain:    a.needsSetup(),
 		ConfirmQuit: a.confirmQuit,
@@ -196,7 +210,52 @@ func Run(ctx context.Context, opts Options) error {
 		a.shell.QuitNow()
 	}()
 	a.updateTray()
+	go a.tickTray(ctx)
 	return a.shell.Run()
+}
+
+// tickTray keeps the time left on the menu-bar pill current.
+func (a *App) tickTray(ctx context.Context) {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if len(a.gate.Sessions()) > 0 {
+				a.updateTray()
+			}
+		}
+	}
+}
+
+// pill is what the menu bar shows while unlocked: the time until Pintu
+// locks itself (when the last unlock would end, if nothing happens) and
+// whether it pulses.
+func (a *App) pill(unlocks []gate.Session) desktop.Pill {
+	var end time.Time
+	for _, s := range unlocks {
+		if s.IdleExpiresAt.After(end) {
+			end = s.IdleExpiresAt
+		}
+	}
+	a.cfgMu.Lock()
+	pulse := a.cfg.TrayPulse
+	a.cfgMu.Unlock()
+	return desktop.Pill{Left: timeLeft(time.Until(end)), Pulse: pulse}
+}
+
+// timeLeft is a duration for the menu bar, rounded up: "4m", "15m", "2h".
+func timeLeft(d time.Duration) string {
+	if d <= 0 {
+		return ""
+	}
+	m := int(math.Ceil(d.Minutes()))
+	if m < 100 {
+		return fmt.Sprintf("%dm", m)
+	}
+	return fmt.Sprintf("%dh", (m+59)/60)
 }
 
 // instanceSuffix tells development instances (another data folder) apart
@@ -237,7 +296,6 @@ func (a *App) confirmQuit() (title, message, ok string) {
 
 // uiDeps are what Pintu's own page works with.
 func (a *App) uiDeps() localui.Deps {
-	gcfg := a.gate.Config()
 	return localui.Deps{
 		Gate: a.gate, Audit: a.audit, App: a.web, TOTP: a.totp, Connector: a.conn,
 		Network: a.network.Status, Owner: a.askOwner,
@@ -248,11 +306,11 @@ func (a *App) uiDeps() localui.Deps {
 		Reset:             a.reset,
 		ConnectorLastSeen: a.mcp.LastSeen, Logger: a.logger, Version: a.opts.Version, Mode: a.cfg.Mode,
 		DataDir: a.opts.DataDir, ApprovalPage: a.cfg.ApprovalPage,
-		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
-		OnChanged: a.updateTray,
-		Apps:      a.apps,
-		Chats:     a.chats,
-		Router:    a.servers, ToolsListedAt: a.mcp.ToolsListedAt,
+		SetIdlePresets: a.setIdlePresets,
+		OnChanged:      a.updateTray,
+		Apps:           a.apps,
+		Chats:          a.chats,
+		Router:         a.servers, ToolsListedAt: a.mcp.ToolsListedAt,
 		NetworkControl: &localui.NetworkControl{SetRoute: a.setRoute, SetProxyPort: a.setProxyPort,
 			VerifyURL: a.verifyURL, CheckNow: a.checkNow, SetCloudflare: a.setCloudflare, TunnelLog: a.tunnelLog,
 			Cloudflared: func() bool { _, err := cloudflaredPath(); return err == nil }},
@@ -266,9 +324,33 @@ func (a *App) apps() []gate.App {
 	if a.conn == nil || a.conn.Mode() != mcpserver.ModeOAuth {
 		return []gate.App{{ID: "connector", Name: "Claude"}}
 	}
+	// One per app: re-adding the connector in Claude leaves the earlier
+	// connection behind (until it's replaced, disconnected or expires), and
+	// the live one is the one used last. Named without the domain
+	// ("Claude"), unless two apps of that name come from different domains.
+	latest := map[string]oauth.GrantInfo{}
+	var order []string
+	for _, g := range a.oauth.Grants() { // newest first
+		cur, ok := latest[g.Client]
+		if !ok {
+			order = append(order, g.Client)
+		}
+		if !ok || g.LastUsedAt.After(cur.LastUsedAt) {
+			latest[g.Client] = g
+		}
+	}
+	names := map[string]int{}
+	for _, c := range order {
+		names[latest[c].Name]++
+	}
 	var out []gate.App
-	for _, g := range a.oauth.Grants() {
-		out = append(out, gate.App{ID: g.ID, Name: g.Client})
+	for _, c := range order {
+		g := latest[c]
+		name := g.Name
+		if names[name] > 1 {
+			name = g.Client
+		}
+		out = append(out, gate.App{ID: g.ID, Name: name})
 	}
 	return out
 }
@@ -315,7 +397,7 @@ func build(opts Options) (*App, error) {
 		return nil, err
 	}
 	gcfg := gate.DefaultConfig()
-	gcfg.IdleTimeout = cfg.IdleTimeout.D()
+	gcfg.IdlePresets = [2]time.Duration{cfg.IdlePresets[0].D(), cfg.IdlePresets[1].D()}
 	gcfg.MaxLifetime = cfg.MaxSessionLifetime.D()
 	var recs []gate.SessionRecord
 	for _, r := range restored {
@@ -682,7 +764,7 @@ type oauthVerifier struct{ s *oauth.Server }
 
 func (v oauthVerifier) Verify(token string) (gate.App, error) {
 	g, err := v.s.VerifyAccessToken(token)
-	return gate.App{ID: g.ID, Name: g.Client}, err
+	return gate.App{ID: g.ID, Name: g.Name}, err
 }
 
 func (v oauthVerifier) Challenge(invalid bool) string { return v.s.Challenge(invalid) }
@@ -816,7 +898,7 @@ func (a *App) updateTray() {
 	default:
 		headline = "Connecting…"
 	}
-	a.shell.SetUnlocked(len(unlocks) > 0)
+	a.shell.SetUnlocked(len(unlocks) > 0, a.pill(unlocks))
 	a.shell.SetPending(len(ids), headline)
 	if arrived {
 		a.shell.RequestArrived()

@@ -62,12 +62,17 @@ const (
 
 // Config holds the gate's timing and limits.
 type Config struct {
-	PendingTTL      time.Duration // how long a request waits for approval
-	ClaimTTL        time.Duration // how long an approval waits to be claimed
-	IdleTimeout     time.Duration // default: an unlock ends after this long without a call
-	MaxLifetime     time.Duration // an unlock ends this long after it started, regardless
-	MaxPending      int           // concurrent pending requests
-	MaxCodeAttempts int           // wrong TOTP codes before a request is denied
+	PendingTTL time.Duration // how long a request waits for approval
+	ClaimTTL   time.Duration // how long an approval waits to be claimed
+	// IdlePresets are the two "lock after idle" choices offered when
+	// unlocking; the first is the default (also for unlocks that don't
+	// choose, like an authenticator code).
+	IdlePresets [2]time.Duration
+	// MaxLifetime: an unlock ends this long after it started, regardless
+	// (or after its idle window, if the owner chose a longer one).
+	MaxLifetime     time.Duration
+	MaxPending      int // concurrent pending requests
+	MaxCodeAttempts int // wrong TOTP codes before a request is denied
 }
 
 // DefaultConfig returns the defaults documented in docs/architecture.md.
@@ -75,7 +80,7 @@ func DefaultConfig() Config {
 	return Config{
 		PendingTTL:      10 * time.Minute,
 		ClaimTTL:        10 * time.Minute,
-		IdleTimeout:     15 * time.Minute,
+		IdlePresets:     [2]time.Duration{5 * time.Minute, 15 * time.Minute},
 		MaxLifetime:     8 * time.Hour,
 		MaxPending:      3,
 		MaxCodeAttempts: 3,
@@ -281,7 +286,28 @@ func New(cfg Config, now func() time.Time, p Persister, restored []SessionRecord
 }
 
 // Config returns the gate's configuration.
-func (g *Gate) Config() Config { return g.cfg }
+func (g *Gate) Config() Config {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.cfg
+}
+
+// MaxIdle is the longest idle window an owner can choose.
+const MaxIdle = 999 * time.Minute
+
+// SetIdlePresets changes the two "lock after idle" choices (each between a
+// minute and MaxIdle). Unlocks already running keep theirs.
+func (g *Gate) SetIdlePresets(p [2]time.Duration) error {
+	for _, d := range p {
+		if d < time.Minute || d > MaxIdle {
+			return fmt.Errorf("idle presets must be between 1 and %d minutes", int(MaxIdle/time.Minute))
+		}
+	}
+	g.mu.Lock()
+	g.cfg.IdlePresets = p
+	g.mu.Unlock()
+	return nil
+}
 
 func (g *Gate) emit(evs []Event) {
 	for _, e := range evs {
@@ -549,9 +575,9 @@ func (g *Gate) startLocked(app App, reason, code string, via Method, idle time.D
 // minute and the maximum unlock time.
 func (g *Gate) idle(d time.Duration) time.Duration {
 	if d <= 0 {
-		d = g.cfg.IdleTimeout
+		d = g.cfg.IdlePresets[0]
 	}
-	return min(max(d, time.Minute), g.cfg.MaxLifetime)
+	return min(max(d, time.Minute), MaxIdle)
 }
 
 // Unlock unlocks app directly: by the owner (menu bar, phone) or with an
@@ -756,7 +782,7 @@ func (g *Gate) sweepLocked(now time.Time) []Event {
 
 func (g *Gate) endReasonLocked(s *session, now time.Time) EndReason {
 	switch {
-	case !now.Before(s.CreatedAt.Add(g.cfg.MaxLifetime)):
+	case !now.Before(s.CreatedAt.Add(g.lifetime(s.Session))):
 		return EndedLifetime
 	case !now.Before(s.LastUsedAt.Add(time.Duration(s.IdleSeconds) * time.Second)):
 		return EndedIdle
@@ -777,11 +803,18 @@ func (g *Gate) endLocked(s *session, reason EndReason, now time.Time) Event {
 	return Event{Kind: EventSessionEnded, Session: &snap, EndReason: reason}
 }
 
+// lifetime is how long an unlock can last: the maximum, or its idle window
+// if the owner chose a longer one (an unlock never says "locks after 10
+// hours idle, or 8 hours at most").
+func (g *Gate) lifetime(s Session) time.Duration {
+	return max(g.cfg.MaxLifetime, time.Duration(s.IdleSeconds)*time.Second)
+}
+
 func (g *Gate) fillExpiry(s *Session) {
-	s.EndsAt = s.CreatedAt.Add(g.cfg.MaxLifetime)
 	if s.IdleSeconds <= 0 {
-		s.IdleSeconds = int64(g.cfg.IdleTimeout / time.Second)
+		s.IdleSeconds = int64(g.cfg.IdlePresets[0] / time.Second)
 	}
+	s.EndsAt = s.CreatedAt.Add(g.lifetime(*s))
 	s.IdleExpiresAt = s.LastUsedAt.Add(time.Duration(s.IdleSeconds) * time.Second)
 	if s.IdleExpiresAt.After(s.EndsAt) {
 		s.IdleExpiresAt = s.EndsAt

@@ -245,7 +245,7 @@ async function main() {
     const a1 = await authenticator(p1, creds);
     await p1.goto(link);
     await p1.waitForSelector("#view-pending:not([hidden])");
-    await p1.click('.idle-pick button:text-is("1 hour")');
+    await p1.click('.idle-pick button:text-is("15 min")');
     await shot(p1, "request-phone");
     const waitClaim = claude.call("unlock", { request_id: reqID }); // waits for the approval
     await sleep(400);
@@ -253,10 +253,10 @@ async function main() {
     await p1.waitForSelector("#view-done:not([hidden])");
     await shot(p1, "request-phone-approved");
     res = await waitClaim;
-    assert.ok(res.text.startsWith("Pintu is unlocked for Claude (approved with a passkey)") && /after 1 hour idle/.test(res.text), "claim after approval: " + res.text);
+    assert.ok(res.text.startsWith("Pintu is unlocked for Claude (approved with a passkey)") && /after 15 minutes idle/.test(res.text), "claim after approval: " + res.text);
     const chat = res.text.match(/pintu_chat: (\S+)/)?.[1];
     assert.ok(chat, "the chat's ID: " + res.text);
-    ok("unlock(request_id) returned as soon as the phone approved, with the chosen hour");
+    ok("unlock(request_id) returned as soon as the phone approved, with the chosen 15 minutes (the second choice)");
     // Every step is in Pintu's log with its timing, the phone's included.
     await sleep(500);
     const timeline = execFileSync("go", ["run", "./scripts/unlocktimeline", hs.dir], { cwd: root }).toString();

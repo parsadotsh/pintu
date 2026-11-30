@@ -14,15 +14,15 @@ func TestLoadCreatesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.IdleTimeout.D() != 15*time.Minute || cfg.Mode != ModeFunnel {
+	if len(cfg.IdlePresets) != 2 || cfg.IdlePresets[0].D() != 5*time.Minute || cfg.IdlePresets[1].D() != 15*time.Minute || cfg.Mode != ModeFunnel {
 		t.Fatalf("%+v", cfg)
 	}
 	b, _ := os.ReadFile(p)
-	if !strings.Contains(string(b), `"idle_timeout": "15m0s"`) {
+	if !strings.Contains(string(b), `"5m0s"`) || strings.Contains(string(b), `"idle_timeout"`) {
 		t.Fatalf("defaults not written:\n%s", b)
 	}
 	again, err := Load(p)
-	if err != nil || again.IdleTimeout != cfg.IdleTimeout {
+	if err != nil || again.IdlePresets[1] != cfg.IdlePresets[1] {
 		t.Fatalf("reload: %+v %v", again, err)
 	}
 }
@@ -39,7 +39,9 @@ func TestLoadRejectsTyposAndBadValues(t *testing.T) {
 		"inline > 100k": `{"commands": {"inline_head_bytes": 60000, "inline_tail_bytes": 60000}}`,
 		"retention 0":   `{"commands": {"output_retention": "0s"}}`,
 		"access ttl 0":  `{"oauth": {"access_token_ttl": "0s"}}`,
-		"idle > max":    `{"idle_timeout": "13h"}`,
+		"one preset":    `{"idle_presets": ["5m"]}`,
+		"preset > 999m": `{"idle_presets": ["5m", "1000m"]}`,
+		"preset < 1m":   `{"idle_presets": ["30s", "15m"]}`,
 	} {
 		p := filepath.Join(t.TempDir(), "config.json")
 		os.WriteFile(p, []byte(body), 0o600)

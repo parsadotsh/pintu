@@ -193,7 +193,7 @@ func TestResumeIsNoticed(t *testing.T) {
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
 	got := make(chan string, 4)
 	e := newEnv(t, func(o *Options) {
-		o.Gate = gate.New(gate.DefaultConfig(), clock, nil, nil)
+		o.Gate = gate.New(testGateConfig(), clock, nil, nil)
 		o.Now = clock
 		o.OnResumed = func(app gate.App, _ gate.Session, idle time.Duration, action string, chat chats.Chat) {
 			got <- fmt.Sprintf("%s · %v · %s · %s", app.Name, idle, action, chat.Title)

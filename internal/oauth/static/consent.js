@@ -3,7 +3,7 @@
 // decides. Opened on a phone from the QR code ("elsewhere"), it approves
 // but leaves returning to Claude to the browser that started it.
 
-import { $, h, icon, client, say, busy, until, isMobile, keys } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, until, isMobile, keys, replaceCheck } from "/assets/ui.js";
 import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const id = location.pathname.split("/").filter(Boolean).pop();
@@ -62,6 +62,12 @@ async function refresh() {
   $("d-return-row").hidden = !info.redirect_host;
   $("d-computer").textContent = info.computer || "";
   $("d-computer-row").hidden = !info.computer;
+  // Re-render only when it changes, so a click isn't undone by the refresh.
+  const rk = info.existing + ":" + info.replace;
+  if ($("replace").dataset.k !== rk) {
+    $("replace").dataset.k = rk;
+    $("replace").replaceChildren(replaceCheck(info, (on) => api("replace", { replace: on })) || "");
+  }
   if (!$("allow").childNodes.length) $("allow").replaceChildren(icon("key"), "Allow with passkey");
   for (const id of ["c-client", "c-client2"]) if ($(id)) $(id).textContent = info.client_name || "Claude";
   $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, info.code), " with Touch ID in Pintu or from the Pintu icon in the menu bar.");

@@ -36,16 +36,30 @@ type Client struct {
 
 // DisplayName is how the client is shown to the owner.
 func (c Client) DisplayName() string {
-	name := c.Name
-	if name == "" {
-		name = "Unnamed client"
+	if h := c.host(); h != "" {
+		return c.label() + " (" + h + ")"
 	}
+	return c.label()
+}
+
+// label is the client's name alone ("Claude"), for buttons and messages;
+// DisplayName adds the verified domain.
+func (c Client) label() string {
+	if c.Name == "" {
+		return "Unnamed client"
+	}
+	return c.Name
+}
+
+// host is the domain that vouches for a metadata-document client (its
+// client_id URL's host), or "" for a registered one.
+func (c Client) host() string {
 	if c.Kind == "cimd" {
 		if u, err := url.Parse(c.ID); err == nil {
-			return name + " (" + u.Hostname() + ")"
+			return u.Hostname()
 		}
 	}
-	return name
+	return ""
 }
 
 var errUnknownClient = errors.New("unknown client_id")

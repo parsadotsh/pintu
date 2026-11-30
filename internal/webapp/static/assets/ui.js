@@ -104,6 +104,20 @@ export function keys(code, size = "") {
     caps(a || ""), b !== undefined ? [h("span", { class: "gap" }), caps(b)] : null);
 }
 
+// "Replace existing Claude connection", on a connection request from an
+// app that is connected already (re-adding the connector in Claude leaves
+// the earlier connection behind). Checked by default; set(on) saves the
+// choice. Nothing when there's no earlier connection.
+export function replaceCheck(r, set) {
+  if (!r.existing) return null;
+  const c = r.client_label || "Claude";
+  const box = h("input", { type: "checkbox", checked: r.replace !== false });
+  box.onchange = () => set(box.checked).catch(() => { box.checked = !box.checked; });
+  return h("label", { class: "replace" }, box,
+    h("span", {}, h("b", {}, r.existing === 1 ? `Replace existing ${c} connection` : `Replace ${r.existing} existing ${c} connections`),
+      h("span", { class: "sub" }, `Uncheck if you're connecting a second ${c} account.`)));
+}
+
 // An idle-time ring: how much of the idle window is left (0..1).
 export function ring(fraction, { size = 18, stroke = 2.2, label = "" } = {}) {
   const c = size / 2, r = (size - stroke) / 2, len = 2 * Math.PI * r;
@@ -319,7 +333,7 @@ export const viaTitle = { passkey: "Passkey", totp: "Authenticator", local: "Tou
 // The idle picker shown wherever Pintu is unlocked: "Lock after idle:
 // 15 min · 1 hour". presets and value are in seconds.
 export function idlePick(presets, value, onPick, { hint = "" } = {}) {
-  const name = (s) => s < 3600 ? Math.round(s / 60) + " min" : s === 3600 ? "1 hour" : Math.round(s / 3600) + " hours";
+  const name = (s) => s % 3600 ? Math.round(s / 60) + " min" : s === 3600 ? "1 hour" : s / 3600 + " hours";
   return h("div", { class: "idle-pick" }, h("span", {}, "Lock after idle:"),
     h("div", { class: "seg", role: "radiogroup", "aria-label": "Lock after idle" }, (presets || []).map((s) =>
       h("button", { type: "button", role: "radio", class: s === value ? "on" : "", "aria-checked": s === value ? "true" : "false", onclick: () => onPick(s) }, name(s)))),

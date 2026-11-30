@@ -48,7 +48,9 @@ func setup(t *testing.T) (*Gate, *clock, *memPersister, *[]Event) {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
 	p := &memPersister{saved: map[string]SessionRecord{}}
-	g := New(DefaultConfig(), c.now, p, nil)
+	cfg := DefaultConfig()
+	cfg.IdlePresets = [2]time.Duration{15 * time.Minute, time.Hour} // the numbers these tests use
+	g := New(cfg, c.now, p, nil)
 	var evs []Event
 	g.OnEvent = func(e Event) { evs = append(evs, e) }
 	return g, c, p, &evs
@@ -280,13 +282,43 @@ func TestIdleChoices(t *testing.T) {
 	if reason := locked(t, g, claude); reason != EndedIdle {
 		t.Fatalf("reason %q", reason)
 	}
-	// Choices are kept between a minute and the maximum unlock time.
+	// Choices are kept between a minute and 999 minutes.
 	if s := unlocked(t, g, chatgpt, time.Second); s.IdleSeconds != 60 {
 		t.Fatalf("short idle %d", s.IdleSeconds)
 	}
 	g.Lock(chatgpt.ID)
-	if s := unlocked(t, g, chatgpt, 100*time.Hour); s.IdleSeconds != int64(g.cfg.MaxLifetime/time.Second) {
+	if s := unlocked(t, g, chatgpt, 100*time.Hour); s.IdleSeconds != int64(MaxIdle/time.Second) {
 		t.Fatalf("long idle %d", s.IdleSeconds)
+	}
+}
+
+// The two "lock after idle" choices: the first is the default; an idle
+// window longer than the maximum unlock time stretches that unlock's
+// maximum to match (it never locks "after 10 hours idle, or 8 at most").
+func TestIdlePresets(t *testing.T) {
+	g, c, _, _ := setup(t)
+	if err := g.SetIdlePresets([2]time.Duration{5 * time.Minute, 15 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	if s := unlocked(t, g, claude, 0); s.IdleSeconds != 300 {
+		t.Fatalf("default: %d", s.IdleSeconds)
+	}
+	for _, bad := range [][2]time.Duration{{0, time.Minute}, {time.Minute, MaxIdle + time.Minute}} {
+		if g.SetIdlePresets(bad) == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	if g.Config().IdlePresets[0] != 5*time.Minute {
+		t.Fatal("a refused change was applied")
+	}
+	g.Lock(claude.ID)
+	s := unlocked(t, g, claude, 10*time.Hour)
+	if s.EndsAt.Sub(s.CreatedAt) != 10*time.Hour || s.IdleExpiresAt.Sub(s.LastUsedAt) != 10*time.Hour {
+		t.Fatalf("long idle: ends %v, idle ends %v", s.EndsAt.Sub(s.CreatedAt), s.IdleExpiresAt.Sub(s.LastUsedAt))
+	}
+	c.advance(9 * time.Hour) // past the usual 8-hour maximum
+	if _, err := g.Authorize(claude); err != nil {
+		t.Fatal("locked at the usual maximum despite a 10-hour idle window")
 	}
 }
 
@@ -525,7 +557,7 @@ func TestSweepEmitsExpiryWithoutTraffic(t *testing.T) {
 	unlocked(t, g, claude, 0)
 	g.CreateRequest(chatgpt, "", "")
 	n := len(*evs)
-	c.advance(g.cfg.PendingTTL + g.cfg.IdleTimeout)
+	c.advance(g.cfg.PendingTTL + g.cfg.IdlePresets[0])
 	g.Sweep()
 	var ended, expired bool
 	for _, e := range (*evs)[n:] {

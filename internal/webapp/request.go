@@ -135,14 +135,15 @@ func (a *App) requestInfo(w http.ResponseWriter, id string) {
 // requestView is what the request page shows.
 func (a *App) requestView(req gate.Request) map[string]any {
 	link := a.RequestURL(req.ID)
+	cfg := a.opts.Gate.Config()
 	return map[string]any{
 		"id": req.ID, "code": req.Code, "reason": req.Reason, "state": req.State, "computer": a.opts.ComputerName, "client": clientName(req.App),
 		"approved_via": req.ApprovedVia, "created_at": req.CreatedAt, "expires_at": req.ExpiresAt,
 		"passkeys": a.HasPasskeys(), "touch_id": a.opts.TouchID(),
 		"tool_servers": a.toolServers(),
-		"idle_seconds": int64(a.opts.Gate.Config().IdleTimeout.Seconds()),
-		"max_seconds":  int64(a.opts.Gate.Config().MaxLifetime.Seconds()),
-		"presets":      []int64{15 * 60, 60 * 60},
+		"idle_seconds": int64(cfg.IdlePresets[0].Seconds()),
+		"max_seconds":  int64(cfg.MaxLifetime.Seconds()),
+		"presets":      presets(cfg),
 		// For "approve on your phone": the same link as a QR code.
 		"link": link, "qr": qrcode.DataURL(link),
 	}
