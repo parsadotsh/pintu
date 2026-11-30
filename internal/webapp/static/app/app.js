@@ -157,7 +157,7 @@ function renderPending(list) {
       say(note, "");
       try {
         await assertPasskey("approve", r.id);
-        say(note, `Unlocked. ${c} is continuing now.`, "ok");
+        say(note, `Unlocked. Tell ${c} you've unlocked to continue.`, "ok");
         approve.hidden = deny.hidden = true;
         setTimeout(refresh, 1500);
       } catch (e) { say(note, passkeyError(e), "err"); }

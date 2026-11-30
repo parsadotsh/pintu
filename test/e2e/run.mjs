@@ -372,7 +372,7 @@ async function main() {
     await p3.waitForSelector("#pending-list .panel");
     await shot(p3, "phone-dashboard");
     await p3.click('#pending-list button:text-is("Unlock")');
-    await p3.waitForSelector("text=Unlocked. Claude is continuing now.");
+    await p3.waitForSelector("text=Unlocked. Tell Claude you've unlocked to continue.");
     res = await claude.call("unlock", { request_id: res.text.match(/request_id: (\S+)/)[1] });
     assert.ok(res.text.startsWith("Pintu is unlocked for Claude"), res.text);
     await p3.waitForSelector("#door >> text=Unlocked for Claude");

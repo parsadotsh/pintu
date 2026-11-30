@@ -801,7 +801,7 @@ function requestCard(r, kind, s) {
   const deny = h("button", { class: "btn", type: "button" }, "Deny");
   if (approve) {
     approve.onclick = () => local
-      ? decide(r, true, approve, deny, note, kind === "connect" ? (mode === "setup" ? "Connected. Returning to Claude…" : `Approved. ${client} is now connected.`) : `Unlocked for ${client}. Claude is continuing now.`)
+      ? decide(r, true, approve, deny, note, kind === "connect" ? (mode === "setup" ? "Connected. Returning to Claude…" : `Approved. ${client} is now connected.`) : `Unlocked for ${client}. Tell ${client} you've unlocked to continue.`)
       : openLink(link);
   }
   deny.onclick = () => decide(r, false, approve, deny, note, kind === "connect" && mode === "setup" ? "Connection denied." : "Request denied.");
@@ -934,7 +934,7 @@ function stepDone(s, list) {
         h("h2", {}, "Pintu is ready"),
         h("p", { class: "muted mt-4" }, `Open a Claude chat and try unlocking ${W.computer}:`),
         h("div", { class: "group prompt mt-12" }, h("q", { class: "selectable" }, prompt), copyButton(prompt, "Copy prompt")),
-        h("p", { class: "foot" }, (s.passkeys || []).length ? "Claude will show a link and a short code. Unlock once, and Claude carries on." : `Claude will show a short code. Unlock from the ${W.tray}, and Claude carries on.`),
+        h("p", { class: "foot" }, (s.passkeys || []).length ? "Claude will send a link and a short code. Unlock, then tell Claude you're ready." : `Claude will show a short code. Unlock from the ${W.tray}, then tell Claude you're ready.`),
         desktop ? h("div", { class: "group icons mt-20" }, autostartRow()) : null),
       h("aside", { class: "ready-side" },
         h("div", { class: "sec-h" }, h("span", {}, "Summary")),

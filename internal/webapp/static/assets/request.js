@@ -39,7 +39,7 @@ function render() {
   const r = info;
   const c = r.client || "Claude";
   if (r.state === "approved" || r.state === "claimed") {
-    return done("ok", "Already unlocked", `Request ${r.code} was already approved with ${via[r.approved_via] || "another method"}. ${c} carries on by itself.`);
+    return done("ok", "Already unlocked", `Request ${r.code} was already approved with ${via[r.approved_via] || "another method"}. Go back to ${c} to continue.`);
   }
   if (r.state === "denied") return done("no", "Already denied", `Request ${r.code} was denied. Pintu stayed locked.`);
   if (r.state === "expired") return done("no", "Request expired", `This unlock link has expired. Ask ${c} to send a new request.`);
@@ -112,7 +112,7 @@ $("p-approve").addEventListener("click", () => {
       const t3 = performance.now();
       const nav = performance.getEntriesByType("navigation")[0];
       api("timing", { Load: Math.round(nav ? nav.loadEventEnd || nav.responseEnd : 0), Begin: Math.round(t1 - t0), Passkey: Math.round(t2 - t1), Finish: Math.round(t3 - t2) }).catch(() => {});
-      done("ok", "Unlocked", `${info.client || "Claude"} is continuing on its own. Pintu will lock automatically after ${duration(idle || info.idle_seconds)} idle — you can close this page.`);
+      done("ok", "Unlocked", `Go back to ${info.client || "Claude"} and tell it you've unlocked. Pintu will lock automatically after ${duration(idle || info.idle_seconds)} idle.`);
     } catch (e) {
       if (e.status === 409 || e.status === 404) { acting = false; return refresh(); }
       say($("p-note"), passkeyError(e), "err");
