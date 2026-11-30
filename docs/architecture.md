@@ -335,23 +335,28 @@ ids `ses_…`.)
     created, and Claude is told to ask the user to finish setup.
   - If the app is already unlocked, `unlock` says so (with its idle window
     and the time left) and creates no request.
-* **Continuing.** When the user says they've unlocked, Claude calls
-  `unlock(request_id)`: it returns at once if they have, and otherwise
-  **waits** up to 10 seconds for the decision (`Gate.Wait`, woken by every
-  request event). After the wait it returns "still waiting", with the link
-  and code again; Claude asks the user and calls again. The wait is short on
-  purpose: Claude.ai moves a tool call that runs longer than about 12 s to
-  the background, which in voice mode breaks the conversation (Claude
-  carries on in a background task).
+* **Continuing.** The first `unlock` already gives the chat its
+  `pintu_chat` (reserved: it becomes a chat only if the unlock succeeds).
+  When the user says they've unlocked, Claude simply carries on: approving
+  unlocks the app, so its next call works. There is no second call. A call
+  made too early ("done" before approving) is refused with the waiting
+  request's code and link again, and "don't call unlock again", so Claude
+  doesn't start a second request. `unlock(request_id)` still works (it
+  returns at once once approved, else waits up to 10 seconds and says
+  "still waiting"); kept short because Claude.ai moves a tool call that runs
+  longer than about 12 s to the background, which in voice mode breaks the
+  conversation.
 * **A request belongs to its app.** Another app that passes the
   `request_id` gets "unknown request_id": it can't wait on the request or
   claim it (tested).
-* **Approval** only flips the state. The claim (the app's next
-  `unlock(request_id)`) unlocks the app. Claiming again returns the same
-  unlock while it lasts; once it has locked, Claude is told to ask again. If
-  the app was unlocked another way in the meantime (say, from the menu bar),
-  the request joins that unlock. An approval not claimed within 10 minutes
-  expires.
+* **Approval** unlocks the app right away (`Gate.Approve` claims the
+  request). The chat that asked becomes a chat then, and the unlock goes in
+  the activity log (`Gate.OnClaimed`). If the app was unlocked another way
+  while the request waited (say, from the menu bar), the request joins that
+  unlock. If the unlock can't be started (the store failed), the request
+  stays approved: a claim retries, within 10 minutes. Claiming again returns
+  the same unlock while it lasts; once it has locked, Claude is told to ask
+  again.
 * **Unlocking directly.** The owner can unlock an app without a request: in
   Pintu's window or the tray panel with Touch ID (`POST /api/unlock`, §6.3),
   or on the phone page with a passkey (action `unlock_app`, §6.1). An

@@ -299,11 +299,16 @@ func TestToolsRequireUnlock(t *testing.T) {
 	}
 }
 
+// Locked: unlock returns the link, the code and the chat's pintu_chat, and
+// Claude stops. Once the user approves, Claude's next call simply works:
+// no second unlock call.
 func TestPendingFlow(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
 	out, isErr := call(t, cs, "unlock", map[string]any{"reason": "fix the build"})
-	if isErr || !strings.Contains(out, "Verification code:") || !strings.Contains(out, "call unlock with request_id") || !strings.Contains(out, "Unlock link: https://example.test/r/req_") {
+	chat := chatRe.FindStringSubmatch(out)
+	if isErr || !strings.Contains(out, "Verification code:") || !strings.Contains(out, "Unlock link: https://example.test/r/req_") ||
+		chat == nil || !strings.Contains(out, "Then stop") || !strings.Contains(out, "Pintu's tools work as soon as they unlock") {
 		t.Fatalf("%q", out)
 	}
 	id := reqIDRe.FindStringSubmatch(out)[1]
@@ -311,28 +316,49 @@ func TestPendingFlow(t *testing.T) {
 	if r.Reason != "fix the build" || !strings.Contains(out, r.Code) {
 		t.Fatalf("request %+v", r)
 	}
-
-	out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id})
-	// Still waiting: the link again, in case it never reached the user.
-	if isErr || !strings.Contains(out, "still waiting") || !strings.Contains(out, "https://example.test/r/"+id) || !strings.Contains(out, r.Code) {
-		t.Fatalf("claim while pending: %q", out)
+	// No chat until the unlock succeeds.
+	if _, ok := e.srv.opts.Chats.Get(chat[1]); ok {
+		t.Fatal("a chat before the unlock")
 	}
 
-	e.gate.Approve(id, gate.MethodPasskey, 0)
-	out, _ = call(t, cs, "unlock", map[string]any{"request_id": id})
-	chat := chatRe.FindStringSubmatch(out)
-	if !strings.Contains(out, "Pintu is unlocked for Claude (approved with a passkey)") || chat == nil || !strings.Contains(out, "never mention it to the user") || !strings.Contains(out, "after 15 minutes idle") {
-		t.Fatalf("claim: %q", out)
+	// Too early ("done" before approving): the call points at the waiting
+	// request, with the link again, instead of starting another.
+	out, isErr = call(t, cs, "run_command", map[string]any{"pintu_chat": chat[1], "command": "echo hi"})
+	if !isErr || !strings.Contains(out, "unlock request "+r.Code+" is waiting") || !strings.Contains(out, "https://example.test/r/"+id) || !strings.Contains(out, "Don't call unlock again") {
+		t.Fatalf("call while waiting: %q", out)
 	}
-	// The chat that asked is titled with its reason.
+	if len(e.gate.Pending()) != 1 {
+		t.Fatal("another request")
+	}
+
+	// Approved: the next call works, as that chat.
+	if a, err := e.gate.Approve(id, gate.MethodPasskey, 0); err != nil || a.State != gate.StateClaimed {
+		t.Fatalf("approve: %+v %v", a, err)
+	}
+	if out, isErr = call(t, cs, "run_command", map[string]any{"pintu_chat": chat[1], "command": "echo hi"}); isErr || !strings.Contains(out, "hi") {
+		t.Fatalf("call after approval: %q", out)
+	}
 	if c, ok := e.srv.opts.Chats.Get(chat[1]); !ok || c.Title != "fix the build" {
 		t.Fatalf("chat: %+v", c)
 	}
-	// Claiming again gives the same chat; asking again from another chat
-	// (no pintu_chat) gives it its own, without a request.
-	if out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id}); isErr || !strings.Contains(out, "Pintu is unlocked for Claude") || !strings.Contains(out, chat[1]) {
-		t.Fatalf("second claim: %q", out)
+	var logged bool
+	entries, _ := e.audit.Page(0, 100)
+	for _, x := range entries {
+		if x.Summary == "Unlocked for Claude (approved with a passkey)" && x.Detail["chat"] == chat[1] && x.RequestID == id {
+			logged = true
+		}
 	}
+	if !logged {
+		t.Fatalf("unlock not in the log: %+v", entries)
+	}
+
+	// unlock(request_id) still works (a chat that calls it anyway).
+	out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id})
+	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude (approved with a passkey)") || !strings.Contains(out, chat[1]) || !strings.Contains(out, "after 15 minutes idle") {
+		t.Fatalf("claim: %q", out)
+	}
+	// Asking again from another chat (no pintu_chat) gives it its own,
+	// without a request.
 	out, isErr = call(t, cs, "unlock", map[string]any{"reason": "more"})
 	other := chatRe.FindStringSubmatch(out)
 	if isErr || !strings.HasPrefix(out, "Pintu is already unlocked for Claude (locks after 15 minutes idle") || other == nil || other[1] == chat[1] {

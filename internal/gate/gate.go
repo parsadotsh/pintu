@@ -169,6 +169,9 @@ type Event struct {
 	Kind    EventKind
 	Request *Request
 	Session *Session
+	// Claimed: an EventRequestUpdated whose request was answered by an
+	// unlock (Session); Started says whether the request started it.
+	Claimed, Started bool
 	// EndReason is set for EventSessionEnded.
 	EndReason EndReason
 }
@@ -239,6 +242,10 @@ type Gate struct {
 	// OnEvent, if set, is called (synchronously, outside the lock) for every
 	// state change. Set it before the gate is used.
 	OnEvent func(Event)
+	// OnClaimed, if set, is told (outside the lock) when a request is
+	// answered by an unlock: its approval (started), or a direct unlock
+	// while it waited. It is where the chat that asked becomes a chat.
+	OnClaimed func(r Request, s Session, started bool)
 
 	// changed is closed (and replaced) whenever a request changes, so that
 	// Wait can block until a decision.
@@ -319,11 +326,13 @@ func (g *Gate) emit(evs []Event) {
 			break
 		}
 	}
-	if g.OnEvent == nil {
-		return
-	}
 	for _, e := range evs {
-		g.OnEvent(e)
+		if e.Claimed && g.OnClaimed != nil {
+			g.OnClaimed(*e.Request, *e.Session, e.Started)
+		}
+		if g.OnEvent != nil {
+			g.OnEvent(e)
+		}
 	}
 }
 
@@ -415,16 +424,26 @@ func (g *Gate) Pending() []Request {
 	return out
 }
 
-// Approve approves a pending request. idle is how long the unlock lasts
-// without use (0: the default).
+// Approve approves a pending request and unlocks its app right away: the
+// chat that asked simply carries on (its next call works). idle is how long
+// the unlock lasts without use (0: the default). If the unlock can't be
+// started (the store failed), the request stays approved and a claim
+// retries.
 func (g *Gate) Approve(id string, via Method, idle time.Duration) (Request, error) {
-	return g.transition(id, func(r *request, now time.Time) error {
+	r, err := g.transition(id, func(r *request, now time.Time) error {
 		r.State = StateApproved
 		r.ApprovedVia = via
 		r.IdleSeconds = int64(g.idle(idle) / time.Second)
 		r.ExpiresAt = now.Add(g.cfg.ClaimTTL)
 		return nil
 	})
+	if err != nil {
+		return r, err
+	}
+	if res, err := g.Claim(id); err == nil {
+		r = res.Request
+	}
+	return r, nil
 }
 
 // Deny denies a pending request.
@@ -529,7 +548,7 @@ func (g *Gate) claimLocked(id string, now time.Time, evs *[]Event) (ClaimResult,
 	if s := g.byApp[r.App.ID]; s != nil {
 		r.State, r.SessionID, r.ExpiresAt = StateClaimed, s.ID, now
 		rs, ss := r.Request, s.Session
-		*evs = append(*evs, Event{Kind: EventRequestUpdated, Request: &rs})
+		*evs = append(*evs, Event{Kind: EventRequestUpdated, Request: &rs, Session: &ss, Claimed: true})
 		return ClaimResult{Request: rs, Session: &ss}, nil
 	}
 	s, err := g.startLocked(r.App, r.Reason, r.Code, r.ApprovedVia, time.Duration(r.IdleSeconds)*time.Second, now)
@@ -539,7 +558,7 @@ func (g *Gate) claimLocked(id string, now time.Time, evs *[]Event) (ClaimResult,
 	r.State, r.SessionID, r.ExpiresAt = StateClaimed, s.ID, now
 	rs, ss := r.Request, s.Session
 	*evs = append(*evs,
-		Event{Kind: EventRequestUpdated, Request: &rs},
+		Event{Kind: EventRequestUpdated, Request: &rs, Session: &ss, Claimed: true, Started: true},
 		Event{Kind: EventSessionStarted, Session: &ss})
 	return ClaimResult{Request: rs, Session: &ss, Started: true}, nil
 }
@@ -622,8 +641,8 @@ func (g *Gate) joinPendingLocked(s *session, now time.Time, evs *[]Event) {
 	for _, r := range g.requests {
 		if r.State == StatePending && r.App.ID == s.App.ID {
 			r.State, r.SessionID, r.ExpiresAt = StateClaimed, s.ID, now
-			rs := r.Request
-			*evs = append(*evs, Event{Kind: EventRequestUpdated, Request: &rs})
+			rs, ss := r.Request, s.Session
+			*evs = append(*evs, Event{Kind: EventRequestUpdated, Request: &rs, Session: &ss, Claimed: true})
 		}
 	}
 }

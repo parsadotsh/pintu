@@ -27,6 +27,7 @@ var (
 		"unlock request approved with a passkey":      "approved with a passkey",
 		"unlock request: phone timings":               "phone timings",
 		"unlock request: Claude asked for the result": "Claude came back for the result",
+		"unlock request: Claude continued":            "Claude continued (its next call worked)",
 	}
 )
 

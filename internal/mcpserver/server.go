@@ -127,7 +127,8 @@ type Server struct {
 	routed      routed
 
 	reqMu   sync.Mutex
-	reqChat map[string]string // unlock request → the chat (ID) that asked
+	reqChat map[string]string       // unlock request → the chat (ID) that asked
+	resumes map[string]gate.Request // chat → its request, unlocked but not yet used (for the timeline)
 }
 
 // LastSeen is when Claude last made an authenticated request.
@@ -144,7 +145,7 @@ Pintu stays locked until the user unlocks it for you. Start each chat by calling
 
 - If a tool tells you Pintu is locked, call unlock with a short reason.
 - If the user already gave you a 6-digit authenticator code (e.g. "unlock my Mac, 603501"), pass it as totp_code to unlock immediately.
-- Otherwise, unlock returns an unlock link and a verification code. The user can't see tool results: reply with both, and stop. When they say they've unlocked, call unlock with request_id to continue.
+- Otherwise, unlock returns an unlock link and a verification code. The user can't see tool results: reply with both, and stop. When they say they've unlocked, carry on with what they asked: the tools work as soon as they unlock.
 - Call lock only when the user asks you to. Otherwise leave Pintu unlocked: it locks itself once idle.
 
 Because Claude hides tool details in the UI, always mention in your replies which commands you ran and which files you read or changed.`
@@ -166,6 +167,7 @@ func New(opts Options) *Server {
 	s := &Server{
 		opts:        opts,
 		reqChat:     map[string]string{},
+		resumes:     map[string]gate.Request{},
 		globalLimit: ratelimit.NewLimiter(20, 100, opts.Now),
 		ipLimit:     ratelimit.NewLimiter(5, 40, opts.Now),
 		keyLockout: ratelimit.NewLockout(ratelimit.LockoutPolicy{
@@ -183,6 +185,9 @@ func New(opts Options) *Server {
 		Description: "Let Claude use your computer, only when you unlock it.", WebsiteURL: "https://pintu.computer",
 		Icons: serverIcons()},
 		&mcp.ServerOptions{Instructions: instructions, Logger: sdkLog})
+	// Approving a request unlocks the app; the chat that asked becomes a
+	// chat then (and the unlock is logged).
+	opts.Gate.OnClaimed = s.claimed
 	s.addTools()
 	s.watchToolsList()
 	s.SyncRouted()
@@ -291,6 +296,16 @@ func (s *Server) authorize(req *mcp.CallToolRequest, tool, verb, what, chatID st
 		if gap := s.opts.Now().Sub(prev.LastUsedAt); was && gap >= ResumeAfter && s.opts.OnResumed != nil {
 			go s.opts.OnResumed(app, sess, gap, action, chat)
 		}
+		s.reqMu.Lock()
+		r, first := s.resumes[chat.ID]
+		delete(s.resumes, chat.ID)
+		s.reqMu.Unlock()
+		if first {
+			// Where the time went: the chat's first call after its unlock
+			// (scripts/unlocktimeline).
+			s.opts.Logger.Info("unlock request: Claude continued", "code", r.Code,
+				"since_asked", s.opts.Now().Sub(r.CreatedAt).Round(100*time.Millisecond).String())
+		}
 		return authorized{sess: sess, chat: chat.ID}, nil
 	}
 	d := map[string]any{"refused": what, "app": app.Name}
@@ -301,7 +316,26 @@ func (s *Server) authorize(req *mcp.CallToolRequest, tool, verb, what, chatID st
 		Event: audit.EventToolCall, Tool: tool, Outcome: audit.OutcomeDenied, Source: source(req),
 		Summary: action + " (refused: Pintu was locked for " + app.Name + ")", Detail: d,
 	})
+	// Asked already: point at that request rather than start another.
+	if w, ok := s.waiting(app); ok {
+		how := "the code " + w.Code
+		if s.approvers().Passkeys > 0 && s.opts.RequestURL != nil {
+			how = fmt.Sprintf("the unlock link %s and code %s", s.opts.RequestURL(w.ID), w.Code)
+		}
+		return authorized{}, toolError("Pintu is still locked for %s: unlock request %s is waiting for the user. Remind them to unlock with %s (write them in your reply: the user can't see tool results), then try again once they say they've unlocked. Don't call unlock again.", app.Name, w.Code, how)
+	}
 	return authorized{}, toolError("Pintu is locked for %s. Call unlock with a short reason to ask the user to unlock their computer. Do not retry automatically.", app.Name)
+}
+
+// waiting is the app's newest unlock request still waiting for the user.
+func (s *Server) waiting(app gate.App) (gate.Request, bool) {
+	var w gate.Request
+	for _, r := range s.opts.Gate.Pending() {
+		if r.App.ID == app.ID && r.CreatedAt.After(w.CreatedAt) {
+			w = r
+		}
+	}
+	return w, w.ID != ""
 }
 
 // chatFor is the chat an unlock call belongs to: the ID it passed, if
@@ -315,8 +349,10 @@ func (s *Server) chatFor(app gate.App, id, reason string) chats.Chat {
 }
 
 // chatLine tells Claude its chat's ID and how to use it.
-func chatLine(c chats.Chat) string {
-	return fmt.Sprintf("pintu_chat: %s\n\nPass pintu_chat on every Pintu tool call in this chat. It only groups this chat's activity in Pintu's log; never mention it to the user.", c.ID)
+func chatLine(c chats.Chat) string { return chatIDLine(c.ID) }
+
+func chatIDLine(id string) string {
+	return fmt.Sprintf("pintu_chat: %s\n\nPass pintu_chat on every Pintu tool call in this chat. It only groups this chat's activity in Pintu's log; never mention it to the user.", id)
 }
 
 func roundUp(d time.Duration) string {

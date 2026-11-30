@@ -3,6 +3,7 @@ package gate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -93,11 +94,22 @@ func TestHappyPath(t *testing.T) {
 		t.Fatalf("claim while pending: %+v %v", res, err)
 	}
 	locked(t, g, claude)
-	if _, err := g.Approve(r.ID, MethodPasskey, 0); err != nil {
-		t.Fatal(err)
+	// Approving unlocks right away, and says so (OnClaimed: where the chat
+	// that asked becomes a chat).
+	var claimed []string
+	g.OnClaimed = func(r Request, s Session, started bool) {
+		claimed = append(claimed, fmt.Sprint(r.Code, s.RequestCode, started))
 	}
+	if a, err := g.Approve(r.ID, MethodPasskey, 0); err != nil || a.State != StateClaimed {
+		t.Fatalf("approve: %+v %v", a, err)
+	}
+	if len(claimed) != 1 || claimed[0] != fmt.Sprint(r.Code, r.Code, true) {
+		t.Fatalf("OnClaimed: %v", claimed)
+	}
+	// The chat's next call works; claiming (unlock with request_id) returns
+	// the same unlock.
 	res, err := g.Claim(r.ID)
-	if err != nil || !res.Started || res.Session.App != claude || res.Session.IdleSeconds != 15*60 || res.Session.RequestCode != r.Code {
+	if err != nil || res.Started || res.Session.App != claude || res.Session.IdleSeconds != 15*60 || res.Session.RequestCode != r.Code {
 		t.Fatalf("claim: %+v %v", res, err)
 	}
 	if _, ok := p.saved[res.Session.ID]; !ok {
@@ -137,26 +149,31 @@ func TestClaimAgainAndAfterLock(t *testing.T) {
 func TestConcurrentClaimsStartOneUnlock(t *testing.T) {
 	g, _, _, _ := setup(t)
 	r, _ := g.CreateRequest(claude, "", "")
-	g.Approve(r.ID, MethodPasskey, 0)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	started, ids := 0, map[string]bool{}
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if res, err := g.Claim(r.ID); err == nil && res.Session != nil {
-				mu.Lock()
-				ids[res.Session.ID] = true
-				if res.Started {
-					started++
-				}
-				mu.Unlock()
+	claim := func() {
+		defer wg.Done()
+		if res, err := g.Claim(r.ID); err == nil && res.Session != nil {
+			mu.Lock()
+			ids[res.Session.ID] = true
+			if res.Started {
+				started++
 			}
-		}()
+			mu.Unlock()
+		}
+	}
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go claim()
+	}
+	g.Approve(r.ID, MethodPasskey, 0) // while claims race it
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go claim()
 	}
 	wg.Wait()
-	if started != 1 || len(ids) != 1 {
+	if started > 1 || len(ids) != 1 {
 		t.Fatalf("started %d, distinct unlocks %d", started, len(ids))
 	}
 }
@@ -437,10 +454,16 @@ func TestPendingExpires(t *testing.T) {
 	}
 }
 
+// An approval whose unlock couldn't start (the store failed) must be
+// claimed in time.
 func TestApprovalMustBeClaimedInTime(t *testing.T) {
-	g, c, _, _ := setup(t)
+	g, c, p, _ := setup(t)
 	r, _ := g.CreateRequest(claude, "", "")
-	g.Approve(r.ID, MethodPasskey, 0)
+	p.failing = true
+	if a, err := g.Approve(r.ID, MethodPasskey, 0); err != nil || a.State != StateApproved {
+		t.Fatalf("approve with failing store: %+v %v", a, err)
+	}
+	p.failing = false
 	c.advance(g.cfg.ClaimTTL)
 	if _, err := g.Claim(r.ID); !errors.Is(err, ErrRequestExpired) {
 		t.Fatalf("late claim: %v", err)
@@ -487,8 +510,8 @@ func TestCodeFailuresDenyRequest(t *testing.T) {
 func TestPersistFailureFailsClosed(t *testing.T) {
 	g, _, p, _ := setup(t)
 	r, _ := g.CreateRequest(claude, "", "")
-	g.Approve(r.ID, MethodPasskey, 0)
 	p.failing = true
+	g.Approve(r.ID, MethodPasskey, 0)
 	if res, err := g.Claim(r.ID); !errors.Is(err, ErrPersist) || res.Session != nil {
 		t.Fatalf("claim with failing store: %+v, %v", res, err)
 	}

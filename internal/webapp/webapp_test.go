@@ -222,8 +222,12 @@ func TestEnrollAndApprove(t *testing.T) {
 		t.Fatalf("approve: %d %s", code, out["error"])
 	}
 	got, _ := e.gate.Request(r.ID)
-	if got.State != gate.StateApproved || got.ApprovedVia != gate.MethodPasskey {
+	// Approving unlocks the app right away.
+	if got.State != gate.StateClaimed || got.ApprovedVia != gate.MethodPasskey {
 		t.Fatalf("request after approval: %+v", got)
+	}
+	if _, ok := e.gate.Unlocked("grant_1"); !ok {
+		t.Fatal("approval didn't unlock the app")
 	}
 	if str(out, "ui_token") == "" {
 		t.Fatal("approval should also unlock the page")

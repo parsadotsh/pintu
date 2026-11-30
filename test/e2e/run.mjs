@@ -226,7 +226,9 @@ async function main() {
     res = await claude.call("unlock", { reason: "List what's on the Desktop" });
     assert.ok(!res.isError, res.text);
     const link = res.text.match(/Unlock link: (\S+)/)[1];
-    const reqID = res.text.match(/request_id: (\S+)/)[1];
+    const code1 = res.text.match(/Verification code: (\S+)/)[1];
+    const chat = res.text.match(/pintu_chat: (\S+)/)?.[1];
+    assert.ok(chat && /Then stop/.test(res.text), "the chat's ID, and stop: " + res.text);
     assert.match(link, /\/r\/req_/); ok("unlock gives a per-request link: " + link.replace(/req_.*/, "req_…"));
     // The new request is selected in the window by itself.
     await mac.waitForSelector(".req");
@@ -247,20 +249,24 @@ async function main() {
     await p1.waitForSelector("#view-pending:not([hidden])");
     await p1.click('.idle-pick button:text-is("15 min")');
     await shot(p1, "request-phone");
-    const waitClaim = claude.call("unlock", { request_id: reqID }); // waits for the approval
-    await sleep(400);
+    // "Done" too early: the call points at the waiting request.
+    res = await claude.call("run_command", { pintu_chat: chat, command: "id" });
+    assert.ok(res.isError && res.text.includes(`unlock request ${code1} is waiting`) && res.text.includes(link), "call before approving: " + res.text);
+    ok("a call before approving points back at the waiting request (no second request)");
     await p1.click("#p-approve");
     await p1.waitForSelector("#view-done:not([hidden])");
     await shot(p1, "request-phone-approved");
-    res = await waitClaim;
-    assert.ok(res.text.startsWith("Pintu is unlocked for Claude (approved with a passkey)") && /after 15 minutes idle/.test(res.text), "claim after approval: " + res.text);
-    const chat = res.text.match(/pintu_chat: (\S+)/)?.[1];
-    assert.ok(chat, "the chat's ID: " + res.text);
-    ok("unlock(request_id) returned as soon as the phone approved, with the chosen 15 minutes (the second choice)");
+    // Approved: Claude's next call simply works, as its chat, with the
+    // chosen 15 minutes. No second unlock call.
+    res = await claude.call("run_command", { pintu_chat: chat, command: "echo unlocked" });
+    assert.ok(!res.isError && res.text.includes("unlocked"), "call after approving: " + res.text);
+    const st1 = await mac.evaluate(() => fetch("/api/state").then((r) => r.json()));
+    assert.ok((st1.sessions || []).some((x) => x.idle_seconds === 900), "15 minutes: " + JSON.stringify(st1.sessions));
+    ok("approving on the phone unlocked Claude: its next call worked, with the chosen 15 minutes (the second choice)");
     // Every step is in Pintu's log with its timing, the phone's included.
     await sleep(500);
     const timeline = execFileSync("go", ["run", "./scripts/unlocktimeline", hs.dir], { cwd: root }).toString();
-    for (const step of ["Claude asked to unlock", "unlock page opened", "passkey started", "approved with a passkey", "on the phone: page load", "Claude came back for the result"]) {
+    for (const step of ["Claude asked to unlock", "unlock page opened", "passkey started", "approved with a passkey", "on the phone: page load", "Claude continued"]) {
       assert.ok(timeline.includes(step), "timeline has " + step + ":\n" + timeline);
     }
     ok("the unlock's timeline is in the log: " + timeline.trim().split("\n").length + " lines");
@@ -275,7 +281,7 @@ async function main() {
     await mac.waitForSelector(".counters");
     await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length >= 7);
     const counts = await mac.locator(".counter b").allTextContents();
-    assert.deepEqual(counts, ["3", "1", "1"], "unlock counters: 3 commands, 1 read, 1 write");
+    assert.deepEqual(counts, ["4", "1", "1"], "unlock counters: 4 commands, 1 read, 1 write");
     await shot(mac, "dashboard-session");
     ok("the unlock's own ledger and counters");
     // A second chat while Claude is unlocked: its own ID at once, its own log.
@@ -296,8 +302,9 @@ async function main() {
     await shot(mac, "dashboard-activity");
     await mac.click('.seg >> text=Commands');
     await mac.waitForFunction(() => [...document.querySelectorAll(".log-tbl .tr .c-act")].every((e) => e.textContent.trim() === "Ran" || e.textContent.trim() === "Refused"));
-    // Four ran; the one tried while locked shows as refused.
-    assert.deepEqual((await mac.locator(".log-tbl .tr .c-act").allTextContents()).map((t) => t.trim()), ["Ran", "Ran", "Ran", "Ran", "Refused"]);
+    // Five ran; the two tried while locked (before unlocking, and before
+    // approving) show as refused.
+    assert.deepEqual((await mac.locator(".log-tbl .tr .c-act").allTextContents()).map((t) => t.trim()), ["Ran", "Ran", "Ran", "Ran", "Ran", "Refused", "Refused"]);
     await mac.fill("#all-search", "git status");
     await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length === 1);
     await shot(mac, "dashboard-activity-filtered");
@@ -333,6 +340,9 @@ async function main() {
     await p2.waitForSelector("text=Already unlocked", { timeout: 8000 });
     await shot(p2, "request-already-approved");
     ok("request page notices an approval made with Touch ID");
+    // That approval unlocked Claude; lock again for the next requests.
+    res = await claude.call("lock", { pintu_chat: chat });
+    assert.ok(res.text.startsWith("Pintu is now locked"), "approval with Touch ID unlocked Claude: " + res.text);
 
     res = await claude.call("unlock", { reason: "Something you'll deny" });
     link2 = res.text.match(/Unlock link: (\S+)/)[1];

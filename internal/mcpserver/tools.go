@@ -22,7 +22,7 @@ import (
 type unlockIn struct {
 	Reason    string `json:"reason,omitempty" jsonschema:"One short sentence shown to the user when they unlock, saying what you want to do."`
 	TOTPCode  string `json:"totp_code,omitempty" jsonschema:"A 6-digit code the user gave you from their authenticator app. With a valid code Pintu unlocks immediately."`
-	RequestID string `json:"request_id,omitempty" jsonschema:"The request_id from an earlier unlock call. With it, unlock waits until the user unlocks (or denies)."`
+	RequestID string `json:"request_id,omitempty" jsonschema:"Optional: the request_id from an earlier unlock call, to check on it (with totp_code: to approve it with the user's 6-digit code)."`
 	PintuChat string `json:"pintu_chat,omitempty" jsonschema:"This chat's ID, if an earlier unlock already gave it one."`
 }
 
@@ -63,9 +63,9 @@ func (s *Server) addTools() {
 
 - Call it at the start of each chat: it gives this chat its pintu_chat ID, which every other Pintu tool needs. If Pintu is already unlocked for you, it returns right away.
 - If the user gave you a 6-digit authenticator code, pass totp_code right away to unlock immediately.
-- Otherwise, call unlock with a short reason. You get an unlock link, a verification code, and a request_id.
+- Otherwise, call unlock with a short reason. You get an unlock link, a verification code, and this chat's pintu_chat.
 - Then reply to the user with the link and code, and stop. They can't see tool results: they can only unlock with what you write. Don't call any more tools until they say they've unlocked.
-- When they say they have, call unlock with request_id to continue. It returns right away once they've unlocked (if they haven't yet, it waits up to %s).`, humanDuration(s.approvalWait())),
+- Once they have, carry on with what they asked: Pintu's tools work as soon as they unlock, no need to call unlock again. If a tool still says Pintu is locked, they haven't finished: remind them.`),
 		Annotations: &mcp.ToolAnnotations{Title: "Unlock Pintu", ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
 	}, s.unlock)
 
@@ -268,7 +268,7 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 	if link != "" {
 		fmt.Fprintf(&b, "Unlock link: %s\n", link)
 	}
-	fmt.Fprintf(&b, "Verification code: %s\nrequest_id: %s\n\n", r.Code, r.ID)
+	fmt.Fprintf(&b, "Verification code: %s\nrequest_id: %s\n\n%s\n\n", r.Code, r.ID, chatIDLine(cid))
 	// Claude replies with the link and stops, rather than waiting in the
 	// same turn: Claude's voice mode leaves links out of what it says
 	// while it works, and shows them when it answers.
@@ -277,8 +277,12 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 	} else {
 		fmt.Fprintf(&b, "Now tell the user the code %s, and ask them to unlock %s. ", r.Code, joinOr(ways))
 	}
-	fmt.Fprintf(&b, "Then stop: don't call any more tools in this reply. When they say they've unlocked, call unlock with request_id%s to continue.\nExpires in %s.",
-		totpHint(s), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
+	// No second call: approving unlocks Claude, so its next call works.
+	b.WriteString("Then stop: don't call any more tools in this reply. When they say they've unlocked, carry on with what they asked: Pintu's tools work as soon as they unlock.")
+	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
+		b.WriteString(" If they give you a 6-digit authenticator code instead, call unlock with it as totp_code.")
+	}
+	fmt.Fprintf(&b, "\nExpires in %s.", humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
 	return text("%s", b.String())
 }
 
@@ -314,13 +318,6 @@ func joinOr(items []string) string {
 		return items[0] + ", or " + items[1]
 	}
 	return strings.Join(items[:len(items)-1], ", ") + ", or " + items[len(items)-1]
-}
-
-func totpHint(s *Server) string {
-	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
-		return " (plus totp_code, if they give you one)"
-	}
-	return ""
 }
 
 // approveWithCode verifies a TOTP code for a pending request. It returns a
@@ -380,7 +377,7 @@ func (s *Server) claim(ctx context.Context, app gate.App, id, chatID, src string
 		}
 		return text(`Request %s is still waiting for the user to unlock.
 
-Do not retry on your own. Ask the user to unlock with %s (write them in your reply again if you haven't yet: the user can't see tool results), or to give you a 6-digit code, and to tell you when they're done. Then call unlock with request_id again.`, res.Request.Code, how)
+Do not retry on your own. Ask the user to unlock with %s (write them in your reply again if you haven't yet: the user can't see tool results), or to give you a 6-digit code. When they say they've unlocked, carry on with what they asked.`, res.Request.Code, how)
 	}
 	// The chat: the ID it passes, or the one that asked (a chat from now on).
 	c, ok := s.opts.Chats.Use(chatID, app)
@@ -394,19 +391,50 @@ Do not retry on your own. Ask the user to unlock with %s (write them in your rep
 			c = s.opts.Chats.Start(app, res.Request.Reason)
 		}
 	}
-	if !res.Started {
-		return text("Pintu is unlocked for %s.\n\n%s\n\nGo ahead and use any tool.", app.Name, chatLine(c))
-	}
-	return s.unlocked(app, *res.Session, res.Request.ID, c, src)
+	return unlockedText(s, app, *res.Session, c)
 }
 
-// unlocked tells Claude it can go ahead, and records the unlock.
+// unlocked tells Claude it can go ahead, and records the unlock (one made
+// right away with an authenticator code).
 func (s *Server) unlocked(app gate.App, sess gate.Session, requestID string, c chats.Chat, src string) *mcp.CallToolResult {
+	s.recordUnlock(app, sess, requestID, c, src)
+	return unlockedText(s, app, sess, c)
+}
+
+func (s *Server) recordUnlock(app gate.App, sess gate.Session, requestID string, c chats.Chat, src string) {
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventSessionStarted, Outcome: audit.OutcomeOK, RequestID: requestID, SessionID: sess.ID, Source: src,
 		Summary: fmt.Sprintf("Unlocked for %s (approved %s)", app.Name, sess.ApprovedVia.Describe()),
 		Detail:  map[string]any{"code": sess.RequestCode, "reason": sess.Reason, "approved_via": string(sess.ApprovedVia), "app": app.Name, "chat": c.ID},
 	})
+}
+
+// claimed: a request was answered by an unlock (approved, or a direct
+// unlock while it waited). The chat that asked becomes a chat, and an
+// unlock the request started goes in the activity log.
+func (s *Server) claimed(r gate.Request, sess gate.Session, started bool) {
+	s.reqMu.Lock()
+	cid := s.reqChat[r.ID]
+	s.reqMu.Unlock()
+	var c chats.Chat
+	if cid != "" {
+		c = s.opts.Chats.StartAs(cid, r.App, r.Reason)
+		s.reqMu.Lock()
+		for k, x := range s.resumes { // never used: forget after an hour
+			if s.opts.Now().Sub(x.CreatedAt) > time.Hour {
+				delete(s.resumes, k)
+			}
+		}
+		s.resumes[cid] = r
+		s.reqMu.Unlock()
+	}
+	if started {
+		s.recordUnlock(r.App, sess, r.ID, c, r.Origin)
+	}
+}
+
+// unlockedText tells Claude it can go ahead.
+func unlockedText(s *Server, app gate.App, sess gate.Session, c chats.Chat) *mcp.CallToolResult {
 	return text(`Pintu is unlocked for %s (approved %s).
 
 %s
