@@ -344,6 +344,7 @@ func (d *App) SetUnlocked(open bool, p Pill) {
 func (d *App) SetPending(n int, headline string) {
 	d.mu.Lock()
 	d.pending = n
+	open, p := d.unlocked, d.pill
 	d.mu.Unlock()
 	application.InvokeAsync(func() {
 		if n > 0 {
@@ -352,6 +353,9 @@ func (d *App) SetPending(n int, headline string) {
 		} else {
 			d.tray.SetLabel("")
 			d.tray.SetTooltip("Pintu · " + headline)
+		}
+		if open && pillSupported && len(d.opts.PillDoor) > 0 {
+			showPill(d.opts.PillDoor, p.Left, p.Pulse) // the count moves the pill: realign its pulse
 		}
 	})
 }
