@@ -7,7 +7,7 @@
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#F5F5F4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1C1C1E" media="(prefers-color-scheme: dark)">
-<title>Approve session · Pintu</title>
+<title>Unlock · Pintu</title>
 <link rel="icon" type="image/png" href="/assets/icon-192.png">
 <link rel="apple-touch-icon" href="/assets/icon-180.png">
 <link rel="stylesheet" href="/assets/app.css">
@@ -22,25 +22,26 @@
   <section class="loading" id="view-loading" aria-busy="true"><span class="spin"></span>Loading request…</section>
 
   <section id="view-pending" hidden>
-    <p class="eyebrow"><span class="dot gold"></span>Session request</p>
-    <h1 class="mt-8">Let Claude use <span id="p-computer">your computer</span>?</h1>
+    <p class="eyebrow"><span class="dot gold"></span>Unlock request</p>
+    <h1 class="mt-8">Unlock <span id="p-computer">your computer</span> for <span id="p-client">Claude</span>?</h1>
     <p class="quote" id="p-reason"></p>
     <div class="codecard">
       <p class="lbl">Verification code</p>
       <div class="well" id="p-code"></div>
-      <p class="code-hint">Make sure Claude shows the same code.</p>
+      <p class="code-hint" id="p-code-hint">Make sure Claude shows the same code.</p>
     </div>
     <div class="group details">
       <div class="row"><span class="label">Requested</span><span class="val" id="p-when"></span></div>
       <div class="row"><span class="label">Expires</span><span class="val" id="p-expires"></span></div>
     </div>
     <p class="fine" id="p-fine"></p>
+    <div class="center mt-12" id="p-idle"></div>
     <div class="actions stack" id="p-actions">
       <button class="btn primary large" id="p-approve" type="button"></button>
       <button class="btn large" id="p-deny" type="button">Deny</button>
     </div>
     <p class="note center" id="p-note" role="status"></p>
-    <p class="center mt-12" id="other-link" hidden><button class="link small" id="show-other" type="button">No passkey here? Approve another way</button></p>
+    <p class="center mt-12" id="other-link" hidden><button class="link small" id="show-other" type="button">No passkey here? Unlock another way</button></p>
     <div class="group ways" id="ways" hidden>
       <div class="row way" id="o-touch">
         <span class="tile" id="o-touch-icon"></span>
@@ -48,7 +49,7 @@
       </div>
       <div class="row way" id="o-phone">
         <img id="o-qr" alt="QR code for this request" width="104" height="104">
-        <span class="label">On your phone<span class="sub">Scan with the camera, then approve with Face&nbsp;ID or Touch&nbsp;ID.</span></span>
+        <span class="label">On your phone<span class="sub">Scan with the camera, then unlock with Face&nbsp;ID or Touch&nbsp;ID.</span></span>
       </div>
       <div class="row"><span class="waiting"><span class="spin"></span>This page updates on its own.</span></div>
     </div>

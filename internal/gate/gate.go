@@ -1,20 +1,22 @@
-// Package gate implements approval requests and session tokens: the core
-// decision of whether a tool call is allowed.
+// Package gate decides whether a tool call is allowed. Pintu is locked
+// until the owner unlocks it for one of the connected apps (an OAuth grant,
+// such as Claude); it locks again after a while without use, at its maximum
+// time, or when the owner or the app locks it. Each unlock is a session.
 //
-// Lifecycle of a request:
+// An app asks with a request:
 //
-//	pending ──approve──▶ approved ──claim──▶ claimed (a session now exists)
+//	pending ──approve──▶ approved ──claim──▶ claimed (the app is unlocked)
 //	   │                    │
 //	   └─deny/expire─▶ denied/expired   └─claim TTL─▶ expired
 //
-// A session token is minted exactly once, when an approved request is
-// claimed. Only the SHA-256 of a token is kept.
+// The owner can also unlock an app directly (Unlock), e.g. from the menu
+// bar. There are no tokens: an unlock applies to every request the app
+// makes (all of its chats), which is what the owner is told.
 package gate
 
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base32"
 	"errors"
 	"fmt"
@@ -62,8 +64,8 @@ const (
 type Config struct {
 	PendingTTL      time.Duration // how long a request waits for approval
 	ClaimTTL        time.Duration // how long an approval waits to be claimed
-	IdleTimeout     time.Duration // session ends after this long without a call
-	MaxLifetime     time.Duration // session ends this long after it started, regardless
+	IdleTimeout     time.Duration // default: an unlock ends after this long without a call
+	MaxLifetime     time.Duration // an unlock ends this long after it started, regardless
 	MaxPending      int           // concurrent pending requests
 	MaxCodeAttempts int           // wrong TOTP codes before a request is denied
 }
@@ -73,19 +75,28 @@ func DefaultConfig() Config {
 	return Config{
 		PendingTTL:      10 * time.Minute,
 		ClaimTTL:        10 * time.Minute,
-		IdleTimeout:     60 * time.Minute,
-		MaxLifetime:     12 * time.Hour,
+		IdleTimeout:     15 * time.Minute,
+		MaxLifetime:     8 * time.Hour,
 		MaxPending:      3,
 		MaxCodeAttempts: 3,
 	}
 }
 
-// Request is a snapshot of an approval request.
+// App is a connected app: an OAuth grant (one per app the owner connected),
+// or the connector itself when it doesn't use OAuth.
+type App struct {
+	ID   string `json:"id"`
+	Name string `json:"name"` // e.g. "Claude"
+}
+
+// Request is a snapshot of an unlock request.
 type Request struct {
 	ID          string    `json:"id"`
-	Code        string    `json:"code"`   // verification code shown to the user, e.g. "K7Q-4MZ"
-	Reason      string    `json:"reason"` // free text from Claude
-	Origin      string    `json:"origin"` // where the request came from (source IP)
+	App         App       `json:"app"`                    // the app asking
+	Code        string    `json:"code"`                   // verification code shown to the user, e.g. "K7Q-4MZ"
+	Reason      string    `json:"reason"`                 // free text from Claude
+	Origin      string    `json:"origin"`                 // where the request came from (source IP)
+	IdleSeconds int64     `json:"idle_seconds,omitempty"` // chosen when approving
 	State       State     `json:"state"`
 	CreatedAt   time.Time `json:"created_at"`
 	ExpiresAt   time.Time `json:"expires_at"` // deadline of the current state
@@ -110,24 +121,26 @@ func (r Request) Outcome() string {
 	return string(r.State)
 }
 
-// Session is a snapshot of an active session.
+// Session is a snapshot of an unlock.
 type Session struct {
-	ID          string    `json:"id"`
-	RequestCode string    `json:"request_code"`
-	Reason      string    `json:"reason"`
-	ApprovedVia Method    `json:"approved_via"`
+	ID          string `json:"id"`
+	App         App    `json:"app"`
+	RequestCode string `json:"request_code,omitempty"` // "" when unlocked directly
+	Reason      string `json:"reason"`
+	ApprovedVia Method `json:"approved_via"`
+	// IdleSeconds: it locks after this long without a call.
+	IdleSeconds int64     `json:"idle_seconds"`
 	CreatedAt   time.Time `json:"created_at"`
 	LastUsedAt  time.Time `json:"last_used_at"`
-	// EndsAt is the absolute end of the session (CreatedAt + MaxLifetime).
+	// EndsAt is the absolute end (CreatedAt + MaxLifetime).
 	EndsAt time.Time `json:"ends_at"`
-	// IdleExpiresAt is when the session ends if it is not used again.
+	// IdleExpiresAt is when it locks if it is not used again.
 	IdleExpiresAt time.Time `json:"idle_expires_at"`
 }
 
-// SessionRecord is what gets persisted. It never contains the token.
+// SessionRecord is what gets persisted.
 type SessionRecord struct {
 	Session
-	TokenHash [32]byte `json:"token_hash"`
 }
 
 // Persister stores sessions so they survive restarts.
@@ -159,41 +172,42 @@ type Event struct {
 type EndReason string
 
 const (
-	EndedByClient  EndReason = "ended by Claude (end_session)"
-	EndedByOwner   EndReason = "revoked by the owner"
-	EndedIdle      EndReason = "expired after being idle"
-	EndedLifetime  EndReason = "reached its maximum lifetime"
-	EndedOnRestore EndReason = "expired while Pintu was not running"
+	EndedByClient  EndReason = "locked by the app"
+	EndedByOwner   EndReason = "locked by the owner"
+	EndedIdle      EndReason = "locked after being idle"
+	EndedLifetime  EndReason = "reached its maximum unlock time"
+	EndedOnRestore EndReason = "locked while Pintu was not running"
 )
 
 // Errors. Messages are written to be shown to Claude, which relays them.
 var (
-	ErrUnknownRequest = errors.New("unknown request_id; call start_session without request_id to request a new approval")
-	ErrTooManyPending = errors.New("too many approval requests are already waiting; ask the user to approve or deny them first")
-	ErrNotPending     = errors.New("this request is no longer waiting for approval")
-	ErrDenied         = errors.New("the user denied this session request")
-	ErrRequestExpired = errors.New("this approval request expired; call start_session to request a new one")
-	ErrAlreadyClaimed = errors.New("the session token for this request was already issued; use that token, or call start_session to request a new session")
-	ErrInvalidToken   = errors.New("invalid session token; call start_session to request a new session")
-	ErrUnknownSession = errors.New("no such session")
-	ErrPersist        = errors.New("could not save session state")
+	ErrUnknownRequest = errors.New("unknown request_id; call unlock without request_id to ask the user again")
+	ErrTooManyPending = errors.New("too many unlock requests are already waiting; ask the user to unlock or deny them first")
+	ErrNotPending     = errors.New("this request is no longer waiting for the user")
+	ErrDenied         = errors.New("the user denied this unlock request")
+	ErrRequestExpired = errors.New("this unlock request expired; call unlock to ask again")
+	ErrRelocked       = errors.New("this request was approved, but Pintu has locked again since; call unlock to ask again")
+	ErrUnknownSession = errors.New("no such unlock")
+	ErrPersist        = errors.New("could not save the unlock")
 	errBadState       = errors.New("internal: request in unexpected state")
 )
 
-const (
-	tokenPrefix = "sgs_"
-	// Ended sessions are remembered (by token hash) so that a late call gets
-	// "session expired/revoked" rather than "invalid token".
-	tombstoneRetention = 24 * time.Hour
-	maxTombstones      = 1000
-)
+// Locks are remembered per app for a day, so that a call after one gets
+// "locked after being idle" rather than just "locked".
+const lockMemory = 24 * time.Hour
 
-// SessionEndedError is returned by Authorize when the token belonged to a
-// session that has ended, so the caller can say why.
-type SessionEndedError struct{ Reason EndReason }
+// LockedError is returned by Authorize when the app isn't unlocked. Reason
+// says how its last unlock ended ("" if there was none recently).
+type LockedError struct {
+	App    App
+	Reason EndReason
+}
 
-func (e *SessionEndedError) Error() string {
-	return fmt.Sprintf("this session has ended (%s); call start_session to request a new one", e.Reason)
+func (e *LockedError) Error() string {
+	if e.Reason == "" {
+		return "Pintu is locked"
+	}
+	return "Pintu is locked (" + string(e.Reason) + ")"
 }
 
 type request struct {
@@ -203,7 +217,6 @@ type request struct {
 
 type session struct {
 	Session
-	tokenHash     [32]byte
 	lastPersisted time.Time
 }
 
@@ -229,9 +242,9 @@ type Gate struct {
 
 	mu         sync.Mutex
 	requests   map[string]*request
-	sessions   map[[32]byte]*session // by token hash
+	byApp      map[string]*session // the unlock of each app
 	byID       map[string]*session
-	tombstones map[[32]byte]tombstone
+	tombstones map[string]tombstone // by app: how its last unlock ended
 }
 
 // New creates a gate. restored sessions (from a previous run) are reinstated
@@ -244,21 +257,24 @@ func New(cfg Config, now func() time.Time, p Persister, restored []SessionRecord
 		cfg: cfg, now: now, persist: p,
 		changed:    make(chan struct{}),
 		requests:   map[string]*request{},
-		sessions:   map[[32]byte]*session{},
+		byApp:      map[string]*session{},
 		byID:       map[string]*session{},
-		tombstones: map[[32]byte]tombstone{},
+		tombstones: map[string]tombstone{},
 	}
 	t := now()
 	for _, r := range restored {
-		s := &session{Session: r.Session, tokenHash: r.TokenHash, lastPersisted: r.LastUsedAt}
-		if g.endReasonLocked(s, t) != "" {
-			g.tombstones[r.TokenHash] = tombstone{reason: EndedOnRestore, at: t}
+		s := &session{Session: r.Session, lastPersisted: r.LastUsedAt}
+		// Sessions from before unlocks were per app (no app) end too.
+		if r.App.ID == "" || g.byApp[r.App.ID] != nil || g.endReasonLocked(s, t) != "" {
+			if r.App.ID != "" {
+				g.tombstones[r.App.ID] = tombstone{reason: EndedOnRestore, at: t}
+			}
 			if p != nil {
 				_ = p.DeleteSession(r.ID)
 			}
 			continue
 		}
-		g.sessions[r.TokenHash] = s
+		g.byApp[r.App.ID] = s
 		g.byID[r.ID] = s
 	}
 	return g
@@ -309,8 +325,8 @@ func (g *Gate) Wait(ctx context.Context, id string) (Request, bool) {
 	}
 }
 
-// CreateRequest creates a pending approval request.
-func (g *Gate) CreateRequest(reason, origin string) (Request, error) {
+// CreateRequest creates a pending unlock request from app.
+func (g *Gate) CreateRequest(app App, reason, origin string) (Request, error) {
 	g.mu.Lock()
 	now := g.now()
 	evs := g.sweepLocked(now)
@@ -327,6 +343,7 @@ func (g *Gate) CreateRequest(reason, origin string) (Request, error) {
 	}
 	r := &request{Request: Request{
 		ID:        "req_" + randomID(16),
+		App:       app,
 		Code:      verificationCode(),
 		Reason:    truncate(strings.TrimSpace(reason), 300),
 		Origin:    origin,
@@ -372,11 +389,13 @@ func (g *Gate) Pending() []Request {
 	return out
 }
 
-// Approve approves a pending request.
-func (g *Gate) Approve(id string, via Method) (Request, error) {
+// Approve approves a pending request. idle is how long the unlock lasts
+// without use (0: the default).
+func (g *Gate) Approve(id string, via Method, idle time.Duration) (Request, error) {
 	return g.transition(id, func(r *request, now time.Time) error {
 		r.State = StateApproved
 		r.ApprovedVia = via
+		r.IdleSeconds = int64(g.idle(idle) / time.Second)
 		r.ExpiresAt = now.Add(g.cfg.ClaimTTL)
 		return nil
 	})
@@ -437,14 +456,16 @@ func (g *Gate) transition(id string, f func(*request, time.Time) error) (Request
 // ClaimResult is the outcome of Claim.
 type ClaimResult struct {
 	Request Request
-	// Token and Session are set only when this call minted the session.
-	Token   string
+	// Session is the app's unlock, once the request is approved. Started
+	// says whether this call started it (rather than it being unlocked
+	// already).
 	Session *Session
+	Started bool
 }
 
-// Claim exchanges an approved request for a session token. For a request
-// that is still pending it returns the request (State == StatePending) and no
-// error. The token is returned exactly once.
+// Claim turns an approved request into its app's unlock. For a request that
+// is still pending it returns the request (State == StatePending) and no
+// error. Claiming again returns the same unlock while it lasts.
 func (g *Gate) Claim(id string) (ClaimResult, error) {
 	g.mu.Lock()
 	now := g.now()
@@ -468,90 +489,127 @@ func (g *Gate) claimLocked(id string, now time.Time, evs *[]Event) (ClaimResult,
 	case StateExpired:
 		return ClaimResult{Request: r.Request}, ErrRequestExpired
 	case StateClaimed:
-		return ClaimResult{Request: r.Request}, ErrAlreadyClaimed
+		if s := g.byApp[r.App.ID]; s != nil && s.ID == r.SessionID {
+			ss := s.Session
+			return ClaimResult{Request: r.Request, Session: &ss}, nil
+		}
+		return ClaimResult{Request: r.Request}, ErrRelocked
 	case StateApproved:
 	default:
 		return ClaimResult{}, errBadState
 	}
-
-	token := tokenPrefix + randomID(32)
-	h := sha256.Sum256([]byte(token))
-	s := &session{
-		Session: Session{
-			ID:          "ses_" + randomID(10),
-			RequestCode: r.Code,
-			Reason:      r.Reason,
-			ApprovedVia: r.ApprovedVia,
-			CreatedAt:   now,
-			LastUsedAt:  now,
-		},
-		tokenHash:     h,
-		lastPersisted: now,
+	// Already unlocked (say, from the menu bar while the request waited):
+	// this request joins that unlock.
+	if s := g.byApp[r.App.ID]; s != nil {
+		r.State, r.SessionID, r.ExpiresAt = StateClaimed, s.ID, now
+		rs, ss := r.Request, s.Session
+		*evs = append(*evs, Event{Kind: EventRequestUpdated, Request: &rs})
+		return ClaimResult{Request: rs, Session: &ss}, nil
 	}
-	g.fillExpiry(&s.Session)
-	if g.persist != nil {
-		if err := g.persist.SaveSession(SessionRecord{Session: s.Session, TokenHash: h}); err != nil {
-			// Fail closed: a session we cannot persist could not be revoked
-			// across a restart reliably, and the store is likely broken.
-			return ClaimResult{Request: r.Request}, fmt.Errorf("%w: %v", ErrPersist, err)
-		}
+	s, err := g.startLocked(r.App, r.Reason, r.Code, r.ApprovedVia, time.Duration(r.IdleSeconds)*time.Second, now)
+	if err != nil {
+		return ClaimResult{Request: r.Request}, err
 	}
-	g.sessions[h] = s
-	g.byID[s.ID] = s
-	r.State = StateClaimed
-	r.SessionID = s.ID
-	r.ExpiresAt = now
+	r.State, r.SessionID, r.ExpiresAt = StateClaimed, s.ID, now
 	rs, ss := r.Request, s.Session
 	*evs = append(*evs,
 		Event{Kind: EventRequestUpdated, Request: &rs},
 		Event{Kind: EventSessionStarted, Session: &ss})
-	return ClaimResult{Request: rs, Token: token, Session: &ss}, nil
+	return ClaimResult{Request: rs, Session: &ss, Started: true}, nil
 }
 
-// StartDirect opens a session without a pending phase, for approvals that
-// arrive together with the request (an authenticator code passed to
-// start_session up front). No EventRequestCreated is emitted, so no push
-// notification is sent.
-func (g *Gate) StartDirect(reason, origin string, via Method) (ClaimResult, error) {
+func (g *Gate) startLocked(app App, reason, code string, via Method, idle time.Duration, now time.Time) (*session, error) {
+	s := &session{
+		Session: Session{
+			ID:          "ses_" + randomID(10),
+			App:         app,
+			RequestCode: code,
+			Reason:      reason,
+			ApprovedVia: via,
+			IdleSeconds: int64(g.idle(idle) / time.Second),
+			CreatedAt:   now,
+			LastUsedAt:  now,
+		},
+		lastPersisted: now,
+	}
+	g.fillExpiry(&s.Session)
+	if g.persist != nil {
+		if err := g.persist.SaveSession(SessionRecord{Session: s.Session}); err != nil {
+			// Fail closed: an unlock we cannot persist could not be ended
+			// across a restart reliably, and the store is likely broken.
+			return nil, fmt.Errorf("%w: %v", ErrPersist, err)
+		}
+	}
+	g.byApp[app.ID] = s
+	g.byID[s.ID] = s
+	return s, nil
+}
+
+// idle is the idle window for a choice (0: the default), kept between a
+// minute and the maximum unlock time.
+func (g *Gate) idle(d time.Duration) time.Duration {
+	if d <= 0 {
+		d = g.cfg.IdleTimeout
+	}
+	return min(max(d, time.Minute), g.cfg.MaxLifetime)
+}
+
+// Unlock unlocks app directly: by the owner (menu bar, phone) or with an
+// authenticator code passed up front. If it is unlocked already, the unlock
+// is renewed with the new idle window. No request (and so no notification)
+// is involved.
+func (g *Gate) Unlock(app App, reason string, via Method, idle time.Duration) (Session, error) {
 	g.mu.Lock()
 	now := g.now()
 	evs := g.sweepLocked(now)
-	r := &request{Request: Request{
-		ID:          "req_" + randomID(16),
-		Code:        verificationCode(),
-		Reason:      truncate(strings.TrimSpace(reason), 300),
-		Origin:      origin,
-		State:       StateApproved,
-		ApprovedVia: via,
-		CreatedAt:   now,
-		ExpiresAt:   now.Add(g.cfg.ClaimTTL),
-	}}
-	g.requests[r.ID] = r
-	res, err := g.claimLocked(r.ID, now, &evs)
+	if s := g.byApp[app.ID]; s != nil {
+		s.LastUsedAt = now
+		s.IdleSeconds = int64(g.idle(idle) / time.Second)
+		g.fillExpiry(&s.Session)
+		if g.persist != nil {
+			_ = g.persist.SaveSession(SessionRecord{Session: s.Session})
+		}
+		snap := s.Session
+		g.mu.Unlock()
+		g.emit(evs)
+		return snap, nil
+	}
+	s, err := g.startLocked(app, truncate(strings.TrimSpace(reason), 300), "", via, idle, now)
 	if err != nil {
-		delete(g.requests, r.ID)
+		g.mu.Unlock()
+		g.emit(evs)
+		return Session{}, err
+	}
+	snap := s.Session
+	evs = append(evs, Event{Kind: EventSessionStarted, Session: &snap})
+	g.mu.Unlock()
+	g.emit(evs)
+	return snap, nil
+}
+
+// Unlocked returns app's unlock, if it has one (without counting as use).
+func (g *Gate) Unlocked(appID string) (Session, bool) {
+	g.mu.Lock()
+	evs := g.sweepLocked(g.now())
+	s, ok := g.byApp[appID]
+	var snap Session
+	if ok {
+		snap = s.Session
 	}
 	g.mu.Unlock()
 	g.emit(evs)
-	return res, err
+	return snap, ok
 }
 
-// Authorize checks a session token and records the use. It returns
-// ErrInvalidToken or *SessionEndedError on failure.
-func (g *Gate) Authorize(token string) (Session, error) {
-	h, ok := hashToken(token)
-	if !ok {
-		return Session{}, ErrInvalidToken
-	}
+// Authorize checks that app is unlocked and records the use. It returns a
+// *LockedError when it isn't.
+func (g *Gate) Authorize(app App) (Session, error) {
 	g.mu.Lock()
 	now := g.now()
 	evs := g.sweepLocked(now)
-	s, ok := g.sessions[h]
+	s, ok := g.byApp[app.ID]
 	if !ok {
-		var err error = ErrInvalidToken
-		if ts, ok := g.tombstones[h]; ok {
-			err = &SessionEndedError{Reason: ts.reason}
-		}
+		err := &LockedError{App: app, Reason: g.tombstones[app.ID].reason}
 		g.mu.Unlock()
 		g.emit(evs)
 		return Session{}, err
@@ -560,8 +618,8 @@ func (g *Gate) Authorize(token string) (Session, error) {
 	g.fillExpiry(&s.Session)
 	if g.persist != nil && now.Sub(s.lastPersisted) >= 30*time.Second {
 		// Best effort: the in-memory copy is authoritative. A stale DB copy
-		// only makes a restored session look more idle, never less.
-		if err := g.persist.SaveSession(SessionRecord{Session: s.Session, TokenHash: h}); err == nil {
+		// only makes a restored unlock look more idle, never less.
+		if err := g.persist.SaveSession(SessionRecord{Session: s.Session}); err == nil {
 			s.lastPersisted = now
 		}
 	}
@@ -571,32 +629,23 @@ func (g *Gate) Authorize(token string) (Session, error) {
 	return snap, nil
 }
 
-// EndByToken ends the session identified by token (end_session).
-func (g *Gate) EndByToken(token string) (Session, error) {
-	h, ok := hashToken(token)
-	if !ok {
-		return Session{}, ErrInvalidToken
-	}
+// Lock locks app (the lock tool). It returns false if it wasn't unlocked.
+func (g *Gate) Lock(appID string) (Session, bool) {
 	g.mu.Lock()
-	evs := g.sweepLocked(g.now())
-	s, ok := g.sessions[h]
-	if !ok {
-		var err error = ErrInvalidToken
-		if ts, ok := g.tombstones[h]; ok {
-			err = &SessionEndedError{Reason: ts.reason}
-		}
-		g.mu.Unlock()
-		g.emit(evs)
-		return Session{}, err
+	now := g.now()
+	evs := g.sweepLocked(now)
+	s, ok := g.byApp[appID]
+	var snap Session
+	if ok {
+		snap = s.Session
+		evs = append(evs, g.endLocked(s, EndedByClient, now))
 	}
-	evs = append(evs, g.endLocked(s, EndedByClient, g.now()))
-	snap := s.Session
 	g.mu.Unlock()
 	g.emit(evs)
-	return snap, nil
+	return snap, ok
 }
 
-// Revoke ends a session by its public id.
+// Revoke ends an unlock by its id (the owner's Lock).
 func (g *Gate) Revoke(sessionID string) error {
 	g.mu.Lock()
 	evs := g.sweepLocked(g.now())
@@ -612,8 +661,8 @@ func (g *Gate) Revoke(sessionID string) error {
 	return nil
 }
 
-// RevokeAll ends every session and denies every pending request. It returns
-// the number of sessions ended.
+// RevokeAll locks every app and denies every pending request. It returns
+// the number of unlocks ended.
 func (g *Gate) RevokeAll() int {
 	g.mu.Lock()
 	now := g.now()
@@ -636,7 +685,7 @@ func (g *Gate) RevokeAll() int {
 	return n
 }
 
-// Sessions returns all active sessions, oldest first.
+// Sessions returns all unlocks, oldest first.
 func (g *Gate) Sessions() []Session {
 	g.mu.Lock()
 	evs := g.sweepLocked(g.now())
@@ -682,9 +731,9 @@ func (g *Gate) sweepLocked(now time.Time) []Event {
 			evs = append(evs, g.endLocked(s, reason, now))
 		}
 	}
-	for h, ts := range g.tombstones {
-		if now.Sub(ts.at) > tombstoneRetention {
-			delete(g.tombstones, h)
+	for app, ts := range g.tombstones {
+		if now.Sub(ts.at) > lockMemory {
+			delete(g.tombstones, app)
 		}
 	}
 	return evs
@@ -694,26 +743,19 @@ func (g *Gate) endReasonLocked(s *session, now time.Time) EndReason {
 	switch {
 	case !now.Before(s.CreatedAt.Add(g.cfg.MaxLifetime)):
 		return EndedLifetime
-	case !now.Before(s.LastUsedAt.Add(g.cfg.IdleTimeout)):
+	case !now.Before(s.LastUsedAt.Add(time.Duration(s.IdleSeconds) * time.Second)):
 		return EndedIdle
 	}
 	return ""
 }
 
 func (g *Gate) endLocked(s *session, reason EndReason, now time.Time) Event {
-	delete(g.sessions, s.tokenHash)
+	delete(g.byApp, s.App.ID)
 	delete(g.byID, s.ID)
-	if len(g.tombstones) >= maxTombstones {
-		for h := range g.tombstones { // drop an arbitrary one
-			delete(g.tombstones, h)
-			break
-		}
-	}
-	g.tombstones[s.tokenHash] = tombstone{reason: reason, at: now}
+	g.tombstones[s.App.ID] = tombstone{reason: reason, at: now}
 	if g.persist != nil {
-		// If this fails the session would be restored on the next start;
-		// New() re-checks expiry, and revocation is also recorded in the
-		// tombstone for this run. Surface the error via the audit log.
+		// If this fails the unlock would be restored on the next start;
+		// New() re-checks expiry.
 		_ = g.persist.DeleteSession(s.ID)
 	}
 	snap := s.Session
@@ -722,18 +764,13 @@ func (g *Gate) endLocked(s *session, reason EndReason, now time.Time) Event {
 
 func (g *Gate) fillExpiry(s *Session) {
 	s.EndsAt = s.CreatedAt.Add(g.cfg.MaxLifetime)
-	s.IdleExpiresAt = s.LastUsedAt.Add(g.cfg.IdleTimeout)
+	if s.IdleSeconds <= 0 {
+		s.IdleSeconds = int64(g.cfg.IdleTimeout / time.Second)
+	}
+	s.IdleExpiresAt = s.LastUsedAt.Add(time.Duration(s.IdleSeconds) * time.Second)
 	if s.IdleExpiresAt.After(s.EndsAt) {
 		s.IdleExpiresAt = s.EndsAt
 	}
-}
-
-func hashToken(token string) ([32]byte, bool) {
-	token = strings.TrimSpace(token)
-	if !strings.HasPrefix(token, tokenPrefix) || len(token) > 128 {
-		return [32]byte{}, false
-	}
-	return sha256.Sum256([]byte(token)), true
 }
 
 var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)

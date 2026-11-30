@@ -5,7 +5,7 @@
 
 import {
   $, h, icon, spinner, client, say, busy, patch, copyButton, ago, until, clock, duration, short,
-  viaShort, viaTitle, ask, toast, dismissToast, words, setCopier, keys, mark, ring,
+  viaShort, viaTitle, ask, toast, dismissToast, words, setCopier, keys, mark, ring, idlePick,
 } from "/assets/ui.js";
 
 const api = client("/api/");
@@ -159,7 +159,7 @@ function setupSide(s, list) {
   return [
     h("div", { class: "side-top" }),
     h("div", { class: "brand" }, mark(), h("b", {}, "Set up Pintu")),
-    h("p", { class: "brand-lead" }, `Let Claude use ${W.computer} — only in sessions you approve.`),
+    h("p", { class: "brand-lead" }, `Let Claude use ${W.computer} — only when you unlock it.`),
     h("nav", { class: "rail", "aria-label": "Setup steps" }, list.map((x, i) => {
       const st = i < cur ? "done" : i === cur ? "cur" : "next";
       const can = i <= cur && i !== view;
@@ -372,7 +372,7 @@ async function chooseRoute(s, mode) {
     const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
     const ok = await ask({
       title: "Move Pintu to a new address?",
-      body: ["Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Pintu in Claude and add your passkeys again.",
+      body: ["Changing your address locks all access, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Pintu in Claude and add your passkeys again.",
         keeps + (from === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "")],
       ok: "Continue",
     });
@@ -632,7 +632,7 @@ function viewCloudflare(s, { app = false } = {}) {
     if (hasSetup(s) && n.route !== "cloudflare") {
       const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
       if (!await ask({ title: "Move Pintu to a new address?", ok: "Continue",
-        body: ["Changing your address ends active sessions, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Pintu in Claude and add your passkeys again.",
+        body: ["Changing your address locks all access, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Pintu in Claude and add your passkeys again.",
           keeps + (n.route === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "")] })) return;
     }
     try {
@@ -735,7 +735,7 @@ function stepClaude(s) {
     const g = (s.connections || [])[0];
     return {
       key: ["connected", g && g.id],
-      pane: [intro("link", "Claude is connected. Every session still needs your approval."),
+      pane: [intro("link", "Claude is connected. Pintu stays locked until you unlock it."),
         sec(null, null, h("div", { class: "group" }, row(okSt(), label(g ? g.client : "Claude",
           g ? `Approved with ${viaShort[g.approved_via] || g.approved_via} ${ago(g.created_at)}` : "Last connected " + ago(s.connector.last_seen)))))],
     };
@@ -779,28 +779,31 @@ function sketch(url) {
 // A request card: the code as keycaps, Approve and Deny.
 function requestCard(r, kind, s) {
   const local = s.touch_id.available;
-  const link = kind === "session" && s.request_base ? s.request_base + r.id : "";
+  const client = kind === "connect" ? r.client_name || "Claude" : appName(r);
+  const link = kind === "unlock" && s.request_base ? s.request_base + r.id : "";
   const note = h("p", { class: "note", role: "status" });
+  const verb = kind === "connect" ? "Approve" : "Unlock";
   const approve = local
-    ? h("button", { class: "btn primary grow", type: "button" }, icon("fingerprint"), "Approve with " + W.local)
-    : link ? h("button", { class: "btn primary grow", type: "button" }, "Approve in browser", icon("external")) : null;
+    ? h("button", { class: "btn primary grow", type: "button" }, icon("fingerprint"), `${verb} with ${W.local}`)
+    : link ? h("button", { class: "btn primary grow", type: "button" }, `${verb} in browser`, icon("external")) : null;
   const deny = h("button", { class: "btn", type: "button" }, "Deny");
   if (approve) {
     approve.onclick = () => local
-      ? decide(r, true, approve, deny, note, kind === "connect" ? (mode === "setup" ? "Connected. Returning to Claude…" : "Approved. Claude is now connected.") : "Approved. Claude is continuing now.")
+      ? decide(r, true, approve, deny, note, kind === "connect" ? (mode === "setup" ? "Connected. Returning to Claude…" : `Approved. ${client} is now connected.`) : `Unlocked for ${client}. Claude is continuing now.`)
       : openLink(link);
   }
   deny.onclick = () => decide(r, false, approve, deny, note, kind === "connect" && mode === "setup" ? "Connection denied." : "Request denied.");
-  const title = kind === "connect" ? `${r.client_name || "Claude"} wants to connect` : r.reason || `Claude wants to use ${W.computer}`;
+  const title = kind === "connect" ? `${client} wants to connect` : r.reason || `${client} wants to unlock ${W.computer}`;
   const body = kind === "connect"
-    ? ["Make sure Claude's sign-in page shows ", h("b", { class: "code-inline" }, r.code), ". Every session will still need your approval."]
-    : ["Check that Claude shows the same code."];
+    ? ["Make sure Claude's sign-in page shows ", h("b", { class: "code-inline" }, r.code), ". Pintu stays locked until you unlock it."]
+    : [`Check that ${client} shows the same code.`];
   return h("div", { class: "req" },
     h("div", { class: "eyebrow" }, h("span", { class: "dot gold" }), kind === "connect" ? "Connection request" : "Waiting for approval",
-      h("span", { class: "when" }, kind === "connect" ? ["Expires ", live("until", r.expires_at)] : live("ago", r.created_at))),
+      h("span", { class: "when" }, kind === "connect" ? ["Expires ", live("until", r.expires_at)] : [`from ${client} · `, live("ago", r.created_at)])),
     h("div", { class: "cols" },
       h("div", { class: "left" }, h("h2", { class: "selectable" }, title), h("p", {}, ...body),
-        !approve ? h("p", { class: "faint small mt-8" }, kind === "connect" ? "Approve it with your passkey on the page Claude opened." : "Approve it on your phone, or with an authenticator code.") : null,
+        !approve ? h("p", { class: "faint small mt-8" }, kind === "connect" ? "Approve it with your passkey on the page Claude opened." : "Unlock on your phone, or with an authenticator code.") : null,
+        kind === "unlock" && approve && local ? idlePick(s.limits.presets, idleChoice(s), (v) => { ui.idle = v; render(); }) : null,
         h("div", { class: "actions" }, deny, approve), note),
       h("div", { class: "well" }, keys(r.code, "md"))));
 }
@@ -810,7 +813,7 @@ async function decide(r, approve, approveBtn, denyBtn, note, okText) {
   denyBtn.disabled = true;
   say(note, approve ? `Confirm with ${W.local}…` : "");
   try {
-    await api(`requests/${encodeURIComponent(r.id)}/${approve ? "approve" : "deny"}`, {});
+    await api(`requests/${encodeURIComponent(r.id)}/${approve ? "approve" : "deny"}`, approve ? { idle_seconds: ui.idle || 0 } : {});
     say(note, "");
     toast(okText);
   } catch (e) {
@@ -829,7 +832,7 @@ function stepPasskey(s, step) {
   if (keysList.length) {
     return {
       key: ["has", keysList.map((k) => k.id)],
-      pane: [intro("key", "Your passkey is ready. Approve sessions from the link Claude shows in the chat, on your phone or in a browser."),
+      pane: [intro("key", "Your passkey is ready. Unlock Pintu from the link Claude shows in the chat, on your phone or in a browser."),
         sec(null, null, h("div", { class: "group" }, keysList.map((k) => row(okSt(), label(k.device || "Passkey", "Added " + ago(k.created_at))))))],
     };
   }
@@ -865,8 +868,8 @@ function stepPasskey(s, step) {
     key: ["choose", how, e && e.link, ui.macOpened],
     pane: [
       intro("key", touch
-        ? `${W.local} works whenever you're at ${W.computer}. Add a passkey if you also want to approve sessions from your phone or browser.`
-        : "Create a passkey so you can approve Claude sessions with Face ID, Touch ID, or your device lock."),
+        ? `${W.local} works whenever you're at ${W.computer}. Add a passkey if you also want to unlock Pintu from your phone or browser.`
+        : "Create a passkey so you can unlock Pintu with Face ID, Touch ID, or your device lock."),
       h("div", { class: "group choice" },
         h("div", { class: "opts" },
           opt("mac", "laptop", `Create a passkey on ${W.computer}`, s.os === "darwin" ? "Uses Touch ID and syncs to your iPhone via iCloud Keychain or your password manager." : "Uses your browser. If your passkeys sync, your phone can approve too."),
@@ -917,9 +920,9 @@ function stepDone(s, list) {
       h("div", { class: "ready-main" },
         h("div", { class: "appicon" }, mark(), h("span", { class: "st ok" }, icon("check"))),
         h("h2", {}, "Pintu is ready"),
-        h("p", { class: "muted mt-4" }, "Open a Claude chat and try your first session:"),
+        h("p", { class: "muted mt-4" }, `Open a Claude chat and try unlocking ${W.computer}:`),
         h("div", { class: "group prompt mt-12" }, h("q", { class: "selectable" }, prompt), copyButton(prompt, "Copy prompt")),
-        h("p", { class: "foot" }, "Claude will ask you to approve a short code. Once you approve, you're live."),
+        h("p", { class: "foot" }, (s.passkeys || []).length ? "Claude will show a link and a short code. Unlock once, and Claude carries on." : `Claude will show a short code. Unlock from the ${W.tray}, and Claude carries on.`),
         desktop ? h("div", { class: "group icons mt-20" }, autostartRow()) : null),
       h("aside", { class: "ready-side" },
         h("div", { class: "sec-h" }, h("span", {}, "Summary")),
@@ -927,7 +930,7 @@ function stepDone(s, list) {
           row(okSt(), label("Online", h("code", {}, host(s)))),
           row(okSt(), label("Connected to Claude", g ? "Approved with " + (viaShort[g.approved_via] || g.approved_via) : "")),
           row(okSt(), k.length ? label("Passkey ready", k[k.length - 1].device) : label(`${W.local} on ${W.computer}`, "Add a passkey anytime in Settings"))),
-        s.totp.enrolled ? null : h("p", { class: "tip" }, icon("info"), h("span", {}, "Use voice chats? Add an ", h("b", {}, "authenticator app"), " in Settings to approve by speaking a 6-digit code."))))],
+        s.totp.enrolled ? null : h("p", { class: "tip" }, icon("info"), h("span", {}, "Use voice chats? Add an ", h("b", {}, "authenticator app"), " in Settings to unlock by speaking a 6-digit code."))))],
     bbar: [msg(desktop ? `Pintu stays in the ${W.tray}. Requests open automatically.` : ""),
       h("button", { class: "btn primary", type: "button", onclick: () => { mode = "app"; ui.sel = "all"; render(); } }, "Open Dashboard", icon("arrowRight"))],
   };
@@ -949,13 +952,14 @@ function autostartRow() {
 
 const waitingList = (s) => [
   ...(s.connect_requests || []).map((r) => ({ ...r, kind: "connect" })),
-  ...(s.pending || []).map((r) => ({ ...r, kind: "session" })),
+  ...(s.pending || []).map((r) => ({ ...r, kind: "unlock" })),
 ];
 const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
+// Unlocks (internally, sessions): the current ones, and today's that locked.
 function activeList(s) {
   const byId = new Map(hist.map((x) => [x.id, x]));
-  return (s.sessions || []).map((x) => ({ ...byId.get(x.id), ...x, active: true }));
+  return (s.sessions || []).map((x) => ({ ...byId.get(x.id), ...x, app: x.app ? x.app.name : (byId.get(x.id) || {}).app, active: true }));
 }
 function earlierList(s) {
   const running = new Set((s.sessions || []).map((x) => x.id));
@@ -963,7 +967,17 @@ function earlierList(s) {
     .sort((a, b) => new Date(b.ended) - new Date(a.ended)).slice(0, 8);
 }
 const actions = (x) => (x.commands || 0) + (x.reads || 0) + (x.writes || 0) + (x.tools || 0);
-const sessTitle = (x) => x.reason || "Session " + (x.request_code || x.code || "");
+const appName = (x) => (x && (typeof x.app === "string" ? x.app : x.app && x.app.name)) || "Claude";
+// An unlock's title: what Claude said it wanted, or how it was unlocked.
+const windowTitle = (x) => (x.reason === "Unlocked from the menu bar" || x.reason === "Unlocked from the system tray") ? `Unlocked from ${W.tray}`
+  : x.reason || `Unlocked for ${appName(x)}`;
+// The idle window chosen when unlocking (seconds).
+function idleChoice(s) {
+  const p = s.limits.presets || [];
+  if (!p.includes(ui.idle)) ui.idle = p.includes(s.limits.idle_seconds) ? s.limits.idle_seconds : p[0];
+  return ui.idle;
+}
+const idleHint = (s) => `Extends while active · ${duration(s.limits.max_seconds)} max`;
 
 function select(sel) {
   if (sel !== ui.sel) { for (const k of Object.keys(notes)) delete notes[k]; dismissToast(); }
@@ -976,7 +990,6 @@ function select(sel) {
 
 function appSide(s) {
   const wait = waitingList(s), act = activeList(s), early = earlierList(s);
-  const idle = state.limits.idle_seconds;
   const navi = (sel, ind, t, sub, { cls = "", subCls = "" } = {}) => h("button", {
     class: "navi" + (ui.sel === sel ? " on" : "") + (cls ? " " + cls : ""), type: "button", onclick: () => select(sel), "aria-current": ui.sel === sel ? "page" : null,
   }, ind, h("span", { class: "two" }, h("span", { class: "t" }, t), sub ? h("span", { class: "s" + (subCls ? " " + subCls : "") }, sub) : null));
@@ -986,15 +999,16 @@ function appSide(s) {
     h("button", { class: "navi" + (ui.sel === "all" ? " on" : ""), type: "button", onclick: () => select("all") }, icon("list"), h("span", { class: "t" }, "All activity")),
     wait.length ? [h("div", { class: "side-h" }, h("span", {}, "Waiting"), h("span", { class: "badge" }, String(wait.length))),
       wait.map((r) => navi("req:" + r.id, h("span", { class: "pend" }),
-        r.kind === "connect" ? `${r.client_name || "Claude"} wants to connect` : r.reason || `Claude wants to use ${W.computer}`,
+        r.kind === "connect" ? `${r.client_name || "Claude"} wants to connect` : r.reason || `${appName(r)} wants to unlock ${W.computer}`,
         ["Expires in ", live("short", r.expires_at)], { subCls: "gold" }))] : null,
-    h("div", { class: "side-h" }, h("span", {}, "Active"), act.length ? h("span", { class: "n" }, String(act.length)) : null),
-    act.length ? act.map((x) => navi("sess:" + x.id, liveRing(x.idle_expires_at, idle), sessTitle(x),
-      [`${viaTitle[x.approved_via] || x.approved_via} · `, live("short", x.idle_expires_at), " left"]))
-      : h("p", { class: "side-empty" }, "No active sessions"),
+    act.length
+      ? [h("div", { class: "side-h" }, h("span", {}, "Unlocked"), h("span", { class: "n" }, String(act.length))),
+        act.map((x) => navi("sess:" + x.id, liveRing(x.idle_expires_at, x.idle_seconds), act.length > 1 || x.reason ? windowTitle(x) : appName(x),
+          [live("short", x.idle_expires_at), ` left · ${viaTitle[x.approved_via] || x.approved_via}`]))]
+      : [h("div", { class: "side-h" }, h("span", {}, "Locked")), h("p", { class: "side-empty locked" }, icon("doorClosed"), `Nothing can use ${W.computer}`)],
     early.length ? [h("div", { class: "side-h" }, h("span", {}, "Earlier today")),
-      early.map((x) => navi("sess:" + x.id, h("span", { class: "hollow" }), sessTitle(x),
-        `Ended ${clock(x.ended)} · ${plural(actions(x), "action", "actions")}`, { cls: "ended" }))] : null,
+      early.map((x) => navi("sess:" + x.id, h("span", { class: "hollow" }), windowTitle(x),
+        `Locked ${clock(x.ended)} · ${plural(actions(x), "action", "actions")}`, { cls: "ended" }))] : null,
     h("div", { class: "side-spacer" }),
     toolsNavi(),
     h("button", { class: "navi settings-row" + (ui.sel === "settings" ? " on" : ""), type: "button", onclick: () => select("settings") },
@@ -1021,7 +1035,7 @@ function renderApp() {
     ui.sel = started ? "sess:" + started.id : "all";
     if (started) loadSession(started.id);
   }
-  patch($("side"), JSON.stringify(["app", ui.sel, wait.map((r) => [r.id, r.reason]), (s.sessions || []).map((x) => [x.id, x.idle_expires_at]),
+  patch($("side"), JSON.stringify(["app", ui.sel, wait.map((r) => [r.id, r.reason]), (s.sessions || []).map((x) => [x.id, x.idle_expires_at, x.reason]),
     hist.map((x) => [x.id, x.ended, actions(x)]), status(s), s.network.machine, W.settingsKey, toolsBadge()]), () => appSide(s));
 
   let v;
@@ -1041,8 +1055,8 @@ function renderApp() {
 const ACT = {
   run_command: ["terminal", "Ran"], read_file: ["fileText", "Read"], write_file: ["filePen", "Wrote"],
   session_requested: ["message", "Requested"], session_approved: ["shield", "Approved", "gold"], session_denied: ["ban", "Denied", "bad"],
-  session_started: ["play", "Started"], session_ended: ["stop", "Ended"], auth_failed: ["alert", "Auth failed", "bad"],
-  lockout: ["lock", "Locked", "bad"], setup: ["sliders", "Setup"], connection: ["link", "Connected"],
+  session_started: ["doorOpen", "Unlocked", "gold"], session_ended: ["doorClosed", "Locked"], auth_failed: ["alert", "Auth failed", "bad"],
+  lockout: ["lock", "Paused", "bad"], setup: ["sliders", "Setup"], connection: ["link", "Connected"],
 };
 function actOf(e) {
   const k = e.tool || e.event;
@@ -1059,6 +1073,8 @@ function actOf(e) {
     else if (/request/i.test(t)) { ic = "message"; verb = "Requested"; }
   }
   if ((e.tool) && e.outcome === "error") tone = "bad";
+  // A call while Pintu was locked never ran.
+  if (e.tool && e.outcome === "denied") return { ic: "lock", verb: "Refused", tone: "bad" };
   return { ic, verb, tone };
 }
 function details(e) {
@@ -1076,14 +1092,16 @@ function details(e) {
   if (e.tool === "run_command") return [h("code", {}, d.command || e.summary), x];
   if (e.tool === "read_file" || e.tool === "write_file") return [h("code", {}, d.path || e.summary), x];
   if (e.event === "session_approved" || e.event === "session_started") {
-    if (d.code) return [h("code", {}, d.code), d.approved_via ? h("span", { class: "x" }, "with " + (viaShort[d.approved_via] || d.approved_via)) : null];
+    const how = d.approved_via ? h("span", { class: "x" }, "with " + (viaShort[d.approved_via] || d.approved_via)) : null;
+    if (d.code) return [h("code", {}, d.code), how];
+    if (d.app) return [`For ${d.app}`, how];
   }
   if (e.event === "session_requested" && d.reason) return ["“" + d.reason + "”", d.code ? h("span", { class: "x" }, d.code) : null];
   return [e.summary];
 }
-function sessionName(e) {
+function windowName(e) {
   const x = hist.find((y) => (e.session_id && y.id === e.session_id) || (e.request_id && y.request_id === e.request_id));
-  return x ? sessTitle(x) : e.session_id || e.request_id ? "Session" : "—";
+  return x ? windowTitle(x) : e.session_id || e.request_id ? "Unlock" : "—";
 }
 function dayName(d) {
   const diff = Math.round((startOfToday() - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
@@ -1093,7 +1111,7 @@ function dayName(d) {
 }
 function table(items, { withSession = true } = {}) {
   const out = [h("div", { class: "thead" }, h("span", { class: "c-time" }, "Time"), h("span", { class: "c-act" }, "Action"),
-    h("span", { class: "c-det" }, "Details"), withSession ? h("span", { class: "c-ses" }, "Session") : null)];
+    h("span", { class: "c-det" }, "Details"), withSession ? h("span", { class: "c-ses" }, "Window") : null)];
   const counts = new Map();
   for (const e of items) { const d = dayName(e.time); counts.set(d, (counts.get(d) || 0) + 1); }
   let day = "";
@@ -1105,7 +1123,7 @@ function table(items, { withSession = true } = {}) {
       h("span", { class: "c-time" }, clock(e.time)),
       h("span", { class: "c-act" + (a.tone ? " " + a.tone : "") }, icon(a.ic), a.verb),
       h("span", { class: "c-det" }, details(e)),
-      withSession ? h("span", { class: "c-ses" }, sessionName(e)) : null));
+      withSession ? h("span", { class: "c-ses" }, windowName(e)) : null));
   }
   return out;
 }
@@ -1115,7 +1133,7 @@ const KINDS = {
   commands: (e) => e.tool === "run_command",
   files: (e) => e.tool === "read_file" || e.tool === "write_file",
   tools: (e) => e.event === "tool_call" && !!(e.detail && e.detail.server),
-  approvals: (e) => ["session_requested", "session_approved", "session_denied", "session_started", "connection"].includes(e.event) && !e.tool,
+  approvals: (e) => ["session_requested", "session_approved", "session_denied", "session_started", "session_ended", "connection"].includes(e.event) && !e.tool,
 };
 const act = { items: [], more: false, top: -1, loading: false };
 
@@ -1141,26 +1159,58 @@ async function loadActivity(older) {
 function viewAll(s) {
   const f = KINDS[ui.filter];
   const q = ui.query.trim().toLowerCase();
-  const items = act.items.filter((e) => f(e) && (!q || JSON.stringify([e.summary, e.detail, sessionName(e)]).toLowerCase().includes(q)));
-  const seg = h("div", { class: "seg", role: "tablist" }, [["all", "All"], ["commands", "Commands"], ["files", "Files"], ...(hist.some((x) => x.tools) || (tl.data && tl.data.servers.length) ? [["tools", "Tools"]] : []), ["approvals", "Approvals"]].map(([k, t]) =>
+  const items = act.items.filter((e) => f(e) && (!q || JSON.stringify([e.summary, e.detail, windowName(e)]).toLowerCase().includes(q)));
+  const seg = h("div", { class: "seg", role: "tablist" }, [["all", "All"], ["commands", "Commands"], ["files", "Files"], ...(hist.some((x) => x.tools) || (tl.data && tl.data.servers.length) ? [["tools", "Tools"]] : []), ["approvals", "Access"]].map(([k, t]) =>
     h("button", { type: "button", role: "tab", class: ui.filter === k ? "on" : "", "aria-selected": ui.filter === k ? "true" : "false", onclick: () => { ui.filter = k; render(); } }, t)));
   const showTry = !ui.tryDismissed && !hist.length && !(s.sessions || []).length;
   const prompt = `Use Pintu to check what's on ${W.my}.`;
+  const locked = !(s.sessions || []).length && (s.apps || []).length;
   return {
-    key: ["all", ui.filter, ui.query, act.items.length, act.items[0] && act.items[0].seq, act.more, showTry, hist.map((x) => [x.id, x.reason])],
+    key: ["all", ui.filter, ui.query, act.items.length, act.items[0] && act.items[0].seq, act.more, showTry, hist.map((x) => [x.id, x.reason]),
+      locked, (s.apps || []).map((a) => a.id), ui.idle, s.touch_id.available],
     tbKey: ["all", ui.filter],
     title: "All activity",
     tb: [seg, searchBox("Filter", ui.query, (v) => { ui.query = v; render(); }, "all-search")],
     paneClass: "flush",
     pane: [
+      locked ? lockedBar(s) : null,
       showTry ? h("div", { class: "try" }, h("div", { class: "group prompt" },
-        h("span", { class: "label" }, h("span", { class: "sub" }, "Try your first session. Open Claude and say:"), h("q", { class: "selectable" }, prompt)),
+        h("span", { class: "label" }, h("span", { class: "sub" }, "Try your first unlock. Open Claude and say:"), h("q", { class: "selectable" }, prompt)),
         copyButton(prompt), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.tryDismissed = true; remember("pintu_try_dismissed", "1"); render(); } }, "Dismiss"))) : null,
       items.length ? h("div", { class: "log-tbl" }, table(items)) : h("p", { class: "log-empty" },
-        act.items.length ? "No matching activity." : "No activity yet. Once Claude runs a session, every command and file access appears here."),
+        act.items.length ? "No matching activity." : "No activity yet. Once you unlock Pintu for Claude, every command, file access, and tool call appears here."),
       act.more && !q && ui.filter === "all" ? h("div", { class: "more-row" }, h("button", { class: "btn small", type: "button", onclick: (ev) => busy(ev.currentTarget, () => loadActivity(true)) }, "Show older")) : null,
     ],
   };
+}
+
+// "Pintu is locked": unlock right here, with Touch ID, for one of the
+// connected apps.
+function lockedBar(s) {
+  const apps = s.apps || [];
+  const note = h("p", { class: "note", role: "status" });
+  const btn = (a) => h("button", { class: "btn" + (apps.length === 1 ? " primary" : ""), type: "button", disabled: !s.touch_id.available,
+    onclick: (ev) => busy(ev.currentTarget, () => unlockApp(a, "app", note)) }, icon(s.touch_id.available ? "fingerprint" : "doorOpen"), `Unlock for ${a.name}`);
+  return h("div", { class: "locked-bar" },
+    h("span", { class: "lb-ic" }, icon("doorClosed")),
+    h("div", { class: "lb-text" }, h("b", {}, "Pintu is locked"), h("span", {}, s.touch_id.available ? `Claude can't access ${W.computer} until you unlock.`
+      : `Claude can't access ${W.computer} until you unlock. ${W.local} isn't available here: unlock from your phone or with an authenticator code.`),
+      s.touch_id.available ? idlePick(s.limits.presets, idleChoice(s), (v) => { ui.idle = v; render(); }, { hint: idleHint(s) }) : null, note),
+    s.touch_id.available ? h("div", { class: "lb-act" },
+      apps.length > 1 ? h("span", { class: "faint small" }, "Choose an app to unlock:") : null,
+      apps.map(btn)) : null);
+}
+
+async function unlockApp(a, from, note) {
+  if (note) say(note, `Confirm with ${W.local}…`);
+  try {
+    await api("unlock", { app: a.id, idle_seconds: ui.idle || 0, from });
+    if (note) say(note, "");
+    toast(`Unlocked for ${a.name}. Locks after ${duration(ui.idle || state.limits.idle_seconds)} idle.`);
+  } catch (e) {
+    if (note) say(note, e.message, "err"); else toast(e.message, "err");
+  }
+  await refresh();
 }
 
 function searchBox(placeholder, value, onInput, id) {
@@ -1171,22 +1221,23 @@ function searchBox(placeholder, value, onInput, id) {
 
 function viewRequest(s, r) {
   if (!r) return viewAll(s);
-  const idle = s.limits.idle_seconds, max = s.limits.max_seconds;
+  const max = s.limits.max_seconds;
+  const client = r.kind === "connect" ? r.client_name || "Claude" : appName(r);
   const today = hist.filter((x) => new Date(x.started).getTime() >= startOfToday()).slice(0, 5);
   return {
-    key: ["req", r.id, s.touch_id.available, today.map((x) => [x.id, x.active]), s.tool_servers],
-    title: r.kind === "connect" ? "Connection request" : "Session request",
+    key: ["req", r.id, s.touch_id.available, today.map((x) => [x.id, x.active]), s.tool_servers, ui.idle],
+    title: r.kind === "connect" ? "Connection request" : "Unlock request",
     tb: [h("span", { class: "meta" }, icon("clock"), h("span", {}, "Expires ", live("until", r.expires_at)))],
     pane: [
       requestCard(r, r.kind, s),
-      r.kind === "session" ? sec("If you approve", null, h("div", { class: "group icons" },
+      r.kind === "unlock" ? sec("If you unlock", null, h("div", { class: "group icons" },
         row(tile("terminal"), label((s.tool_servers || []).length
-          ? `Claude can run commands, read or write files, and use ${serversPhrase(s.tool_servers)} with your permissions.`
-          : "Claude can run commands and read or write files with your permissions.")),
-        row(tile("timer"), label(`Ends after ${duration(idle)} idle, or ${duration(max)} at most.`)),
-        row(tile("stop"), label(desktop ? `You can end it anytime, here or from the ${W.tray}.` : "You can end it anytime, here.")))) : null,
-      r.kind === "session" && today.length ? sec("Earlier requests from Claude today", null, h("div", { class: "group" }, today.map((x) =>
-        row(label(sessTitle(x), `Approved with ${viaShort[x.approved_via] || "—"} · ${clock(x.started)}`), h("span", { class: "val faint" }, x.active ? "Active" : "Ended"))))) : null,
+          ? `${client} can run commands, read or write files, and use ${serversPhrase(s.tool_servers)} on ${W.computer} with your permissions.`
+          : `${client} can run commands and read or write files on ${W.computer} with your permissions.`)),
+        row(tile("timer"), label(`Locks automatically after ${duration(idleChoice(s))} idle, or ${duration(max)} at most.`)),
+        row(tile("lock"), label(desktop ? `You can lock anytime, here or from the ${W.tray}.` : "You can lock anytime, here.")))) : null,
+      r.kind === "unlock" && today.length ? sec("Earlier today", null, h("div", { class: "group" }, today.map((x) =>
+        row(label(windowTitle(x), `Unlocked with ${viaShort[x.approved_via] || "—"} · ${clock(x.started)}`), h("span", { class: "val faint" }, x.active ? "Unlocked" : "Locked"))))) : null,
     ],
   };
 }
@@ -1202,31 +1253,32 @@ async function loadSession(id) {
 
 function viewSession(s, id) {
   const now = (s.sessions || []).find((x) => x.id === id);
-  const x = now ? { ...hist.find((y) => y.id === id), ...now, active: true } : hist.find((y) => y.id === id);
+  const x = now ? { ...hist.find((y) => y.id === id), ...now, app: now.app ? now.app.name : undefined, active: true } : hist.find((y) => y.id === id);
   if (!x) return viewAll(s);
   const items = (sessAct.get(id) || { items: null }).items;
-  const idle = s.limits.idle_seconds, max = s.limits.max_seconds;
+  const idle = x.idle_seconds || s.limits.idle_seconds, max = s.limits.max_seconds;
   const started = x.created_at || x.started;
   const ends = x.ends_at;
-  const end = x.active ? h("button", { class: "btn small danger", type: "button", onclick: (ev) => busy(ev.currentTarget, async () => {
-    try { await api("sessions/" + encodeURIComponent(id) + "/revoke", {}); toast("Session ended."); } catch { /* already gone */ }
+  const lock = x.active ? h("button", { class: "btn small", type: "button", onclick: (ev) => busy(ev.currentTarget, async () => {
+    try { await api("sessions/" + encodeURIComponent(id) + "/revoke", {}); toast(`Locked for ${appName(x)}.`); } catch { /* already locked */ }
     await refresh();
-  }) }, icon("stop"), "End session") : null;
+  }) }, icon("lock"), "Lock now") : null;
   const counter = (ic, n, one, many) => h("div", { class: "counter" }, tile(ic), h("div", {}, h("b", {}, String(n)), h("span", {}, n === 1 ? one : many)));
   const lastUsed = x.last_used_at || x.last_used;
+  const code = x.request_code || x.code;
   return {
     key: ["sess", id, x.active, x.ended, x.idle_expires_at, x.commands, x.reads, x.writes, x.tools, items && items.length, items && items[0] && items[0].seq],
-    title: [h("span", { class: "selectable" }, sessTitle(x)), h("span", { class: "tag" + (x.active ? " ok" : "") }, x.active ? "Active" : "Ended")],
-    tb: [h("span", { class: "meta" }, x.active ? `Ends ${clock(x.idle_expires_at)} if idle` : x.ended ? "Ended " + clock(x.ended) : ""), end],
+    title: [h("span", { class: "selectable" }, windowTitle(x)), h("span", { class: "tag" + (x.active ? " ok" : "") }, x.active ? "Unlocked" : "Locked")],
+    tb: [h("span", { class: "meta" }, x.active ? `Locks at ${clock(x.idle_expires_at)} if idle` : x.ended ? "Locked " + clock(x.ended) : ""), lock],
     paneClass: "flush",
     pane: [
       h("div", { class: "sess-top" },
         h("div", { class: "sess-head" },
-          x.active ? liveRing(x.idle_expires_at, idle, { size: 40, stroke: 3, label: true }) : h("span", { class: "ended-mark" }, icon("stop")),
+          x.active ? liveRing(x.idle_expires_at, idle, { size: 40, stroke: 3, label: true }) : h("span", { class: "ended-mark" }, icon("doorClosed")),
           h("div", { class: "what" },
-            h("b", {}, `Approved with ${viaShort[x.approved_via] || x.approved_via || "—"} at ${clock(started)}`, x.request_code || x.code ? [" · ", h("code", {}, x.request_code || x.code)] : null),
+            h("b", {}, `Unlocked for ${appName(x)} with ${viaShort[x.approved_via] || x.approved_via || "—"} at ${clock(started)}`, code ? [" · ", h("code", {}, code)] : null),
             h("span", {}, x.active
-              ? [`Ends after ${duration(idle)} idle, or ${duration(max)} at most${ends ? " (" + clock(ends) + ")" : ""}. Last active `, live("ago", lastUsed), "."]
+              ? [`Locks after ${duration(idle)} idle, or ${duration(max)} at most${ends ? " (" + clock(ends) + ")" : ""}. Last active `, live("ago", lastUsed), "."]
               : `Ran from ${clock(started)} to ${clock(x.ended)}.`))),
         h("div", { class: "group counters" },
           counter("terminal", x.commands || 0, "command", "commands"),
@@ -1235,7 +1287,7 @@ function viewSession(s, id) {
           x.tools ? counter("plug", x.tools, "tool call", "tool calls") : null)),
       items === null ? h("div", { class: "log-empty" }, h("span", { class: "waiting center-row" }, spinner(), "Loading…"))
         : items.length ? h("div", { class: "log-tbl" }, table(items, { withSession: false }))
-          : h("p", { class: "log-empty" }, x.active ? "Session started. Commands and file access appear here live." : "Nothing happened in this session."),
+          : h("p", { class: "log-empty" }, x.active ? "The door is open. Commands, file access, and tool calls appear here live." : "Nothing happened while unlocked."),
     ],
   };
 }
@@ -1253,7 +1305,7 @@ function noteFor(id) {
 
 function viewSettings(s) {
   const q = ui.settingsQuery.trim().toLowerCase();
-  const sections = [settingsClaude(s), settingsMethods(s), settingsSessions(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsErase()].filter(Boolean);
+  const sections = [settingsClaude(s), settingsMethods(s), settingsAutolock(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsErase()].filter(Boolean);
   let shown = sections;
   if (q) {
     shown = sections.map((el) => {
@@ -1281,9 +1333,9 @@ function settingsClaude(s) {
   const conns = s.connections || [];
   const note = noteFor("claude");
   const modes = [
-    ["oauth", "Sign in with OAuth", "Claude signs in once; you approve it with your passkey or Touch ID.", "Recommended"],
-    ["key", "Static key header", "For quick testing if your Claude account supports custom request headers."],
-    ["url", "URL only", "No sign-in step — the secret URL is the only credential. Keep it private."],
+    ["oauth", "Sign in with Pintu", "Claude signs in once and you confirm it. Each connected app gets its own lock.", "Recommended"],
+    ["key", "Static key header", "For testing if your Claude plan supports custom request headers. Can't distinguish apps — shares one lock."],
+    ["url", "URL only", "No sign-in step — the secret URL is the only credential. Keep it private. Can't distinguish apps — shares one lock."],
   ];
   const modeName = (modes.find((m) => m[0] === c.mode) || [, c.mode])[1];
   const advanced = ui.advanced ? h("div", { class: "row adv" }, h("div", { class: "label" },
@@ -1305,10 +1357,10 @@ function settingsClaude(s) {
         if (ui.keyShown) { ui.keyShown = ""; return render(); }
         try { ui.keyShown = (await api("connector/key", {})).key; render(); } catch (e) { note._set(e.message, "err"); }
       } }, ui.keyShown ? "Hide" : "Show"))) : null,
-    h("p", { class: "foot" }, "Whichever you choose, every session still needs your approval."),
-    h("div", { class: "rotate mt-12" }, h("span", { class: "label" }, "Replace URL and key", h("span", { class: "sub" }, "Use this if your URL or key may have leaked. Active sessions end immediately, Claude is signed out, and you'll need to re-add Pintu in Claude.")),
+    h("p", { class: "foot" }, "Whichever you choose, Pintu stays locked until you unlock it."),
+    h("div", { class: "rotate mt-12" }, h("span", { class: "label" }, "Replace URL and key", h("span", { class: "sub" }, "Use this if your URL or key may have leaked. Pintu locks immediately, connected apps are signed out, and you'll need to re-add Pintu in Claude.")),
       h("button", { class: "btn small danger", type: "button", onclick: async () => {
-        if (!await ask({ title: "Replace URL and key?", body: "All active sessions will end and you'll need to re-add Pintu in Claude.", ok: "Replace", danger: true })) return;
+        if (!await ask({ title: "Replace URL and key?", body: "Pintu will lock immediately and you'll need to re-add Pintu in Claude.", ok: "Replace", danger: true })) return;
         try { await api("connector/rotate", {}); ui.keyShown = ""; note._set("URL and key replaced. Remove the old connector in Claude and add the new URL.", "ok"); } catch (e) { note._set(e.message, "err"); }
         refresh();
       } }, "Replace URL and key…")))) : null;
@@ -1320,7 +1372,7 @@ function settingsClaude(s) {
       conns.length ? conns.map((g) => row(tile("message"), label(g.client,
         `Connected with ${viaShort[g.approved_via] || g.approved_via} ${ago(g.created_at)} · last used ${ago(g.last_used_at)} · expires ${until(g.expires_at)} if unused`),
       h("button", { class: "btn small danger", type: "button", onclick: async () => {
-        if (!await ask({ title: `Disconnect ${g.client}?`, body: "Claude will need to sign in again before requesting sessions.", ok: "Disconnect", danger: true })) return;
+        if (!await ask({ title: `Disconnect ${g.client}?`, body: `${g.client} will need to sign in again before asking to unlock ${W.computer}.`, ok: "Disconnect", danger: true })) return;
         try { await api("connections/" + encodeURIComponent(g.id) + "/revoke", {}); } catch (e) { note._set(e.message, "err"); }
         refresh();
       } }, "Disconnect")))
@@ -1355,7 +1407,7 @@ function settingsMethods(s) {
     form.onsubmit = (ev) => {
       ev.preventDefault();
       busy(confirmBtn, async () => {
-        try { await api("totp/confirm", { code: input.value }); ui.totp = null; note._set("Authenticator app is active. You can now give Claude a 6-digit code to start a session.", "ok"); refresh(); } catch (err) { note._set(err.message, "err"); }
+        try { await api("totp/confirm", { code: input.value }); ui.totp = null; note._set("Authenticator app is active. You can now give Claude a 6-digit code to unlock Pintu.", "ok"); refresh(); } catch (err) { note._set(err.message, "err"); }
       });
     };
     totpPanel = h("div", { class: "row inset" }, h("div", { class: "qr" },
@@ -1374,14 +1426,14 @@ function settingsMethods(s) {
     refresh();
   } }, "Remove") : null;
 
-  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Ways to approve"), h("span", { class: "aside" }, "Whichever you use first approves the request.")),
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Ways to unlock"), h("span", { class: "aside" }, "Whichever you use first unlocks Pintu.")),
     h("div", { class: "group icons" },
       W.local || tid.available ? row(tile("fingerprint"), label(`${W.local || "Approval"} on ${W.computer}`,
         tid.available ? `Approve from the Pintu icon in the ${W.tray} or this window. Nothing to set up.` : tid.detail || "Not available on this computer."),
       on(tid.available, "Active", "Unavailable")) : null,
       ks.map((k) => row(tile(isPhone(k.device) ? "phone" : "laptop"), label(k.device || "Passkey", `Passkey · added ${ago(k.created_at)} · last used ${ago(k.last_used_at)}`),
         h("button", { class: "btn small", type: "button", onclick: async () => {
-          if (!await ask({ title: `Remove “${k.device || "this passkey"}”?`, body: "That device won't be able to approve sessions anymore.", ok: "Remove", danger: true })) return;
+          if (!await ask({ title: `Remove “${k.device || "this passkey"}”?`, body: "That device won't be able to unlock Pintu anymore.", ok: "Remove", danger: true })) return;
           try { await api("passkeys/" + encodeURIComponent(k.id) + "/delete", {}); note._set("Passkey removed.", "ok"); } catch (err) { note._set(err.message, "err"); }
           refresh();
         } }, "Remove"))),
@@ -1390,25 +1442,26 @@ function settingsMethods(s) {
       e && e.how === "mac" ? h("div", { class: "row inset" }, h("div", { class: "waiting" }, spinner(), "Finish creating your passkey in the browser tab that just opened."),
         h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.enroll = null; render(); } }, "Done")) : null,
       enrollPanel,
-      row(tile("clock"), label("Authenticator app", `Give Claude a 6-digit code to open a session immediately (“connect to ${W.my}, 603501”). Handy in voice chats.`),
+      row(tile("clock"), label("Authenticator app", `Give Claude a 6-digit code to unlock immediately (“unlock ${W.my}, 603501”). Handy in voice chats.`),
         ui.totp ? null : on(t.enrolled, "Active", "Not set up"), ui.totp ? null : h("span", { class: "side" }, totpBtn, totpRemove)),
       totpPanel),
     s.approval_page === "tailnet" ? h("p", { class: "foot" }, "Approval pages are limited to your Tailscale network. Your phone needs Tailscale connected to approve.") : null,
     note);
 }
 
-function settingsSessions(s) {
-  const n = (s.sessions || []).length;
-  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Sessions")),
+function settingsAutolock(s) {
+  const act = s.sessions || [];
+  const apps = new Set(act.map((x) => x.app && x.app.name));
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Auto-lock")),
     h("div", { class: "group icons" },
-      row(tile("timer"), label("Session limits", `Sessions end after ${duration(s.limits.idle_seconds)} idle, or ${duration(s.limits.max_seconds)} at most.`)),
-      row(tile("stop"), label("End all sessions", n ? `${plural(n, "session is", "sessions are")} active right now.` : "No active sessions."),
-        h("button", { class: "btn small danger", type: "button", disabled: !n, onclick: endAll }, "End all sessions"))));
+      row(tile("timer"), label("Lock after idle", `Default idle timeout when unlocking: ${duration(s.limits.idle_seconds)}. Every tool call resets the timer. Maximum ${duration(s.limits.max_seconds)}.`)),
+      row(tile("lock"), label("Lock Pintu", !act.length ? "Locked." : apps.size === 1 ? `Unlocked for ${[...apps][0] || "Claude"} right now.` : `Unlocked for ${apps.size} apps right now.`),
+        h("button", { class: "btn small", type: "button", disabled: !act.length, onclick: lockAll }, "Lock all"))));
 }
 
-async function endAll() {
-  if (!await ask({ title: "End all sessions?", body: "End all active sessions now? Claude loses access right away.", ok: "End all sessions", danger: true })) return;
-  try { await api("sessions/revoke-all", {}); toast("All sessions ended."); } finally { refresh(); }
+async function lockAll() {
+  if (!await ask({ title: "Lock all?", body: "Lock Pintu for all apps now? Connected apps will lose access right away.", ok: "Lock all" })) return;
+  try { await api("sessions/revoke-all", {}); toast("Locked."); } finally { refresh(); }
 }
 
 function settingsNetwork(s) {
@@ -1465,7 +1518,7 @@ function settingsErase() {
   const note = noteFor("erase");
   const btn = h("button", { class: "btn small danger", type: "button" }, "Erase Pintu…");
   btn.onclick = async () => {
-    if (!await ask({ title: "Erase Pintu and start over?", body: `This signs ${W.computer} out of Tailscale, deletes Pintu's data and ${W.keychain}, ends every session, and restarts setup.`, ok: "Erase everything", danger: true })) return;
+    if (!await ask({ title: "Erase Pintu and start over?", body: `This signs ${W.computer} out of Tailscale, deletes Pintu's data and ${W.keychain}, locks all access, and restarts setup.`, ok: "Erase everything", danger: true })) return;
     busy(btn, async () => {
       try { await api("reset", {}); clearInterval(timer); mode = "erased"; render(); } catch (e) { note._set(e.message, "err"); }
     }, "Erasing…");
@@ -1559,7 +1612,7 @@ function viewTools(s) {
     title: "Tools",
     tb: [importBtn(), addBtn()],
     pane: [
-      h("p", { class: "lead-line" }, "Everything Claude can use once you approve a session."),
+      h("p", { class: "lead-line" }, "Everything Claude can use while Pintu is unlocked."),
       d && d.stale ? h("div", { class: "callout warn mb-16" }, icon("info"), h("span", {},
         h("b", {}, "Claude hasn't picked up your latest tool changes yet. "),
         "Start a new chat in Claude — or if the new tools don't appear, toggle Pintu off and on in Customize → Connectors.")) : null,

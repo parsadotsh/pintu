@@ -193,9 +193,6 @@ body.desktop.os-darwin .side-top { height: 52px; }
 .log-tbl .more { display: flex; justify-content: center; padding: 12px; }
 .log-empty { padding: 40px 22px; color: var(--ink-3); text-align: center; font-size: 13px; }
 
-.seg { display: inline-flex; gap: 2px; background: var(--sel); border-radius: 7px; padding: 2px; }
-.seg button { -webkit-appearance: none; appearance: none; border: 0; background: none; font: 500 12px/1 var(--sans); color: var(--ink-2); padding: 5px 10px; border-radius: 5px; cursor: pointer; }
-.seg button.on { background: var(--row); color: var(--ink); box-shadow: 0 0 0 .5px var(--hair-2), 0 1px 1px rgba(0,0,0,.05); }
 .search { display: flex; align-items: center; gap: 6px; width: 180px; height: 28px; padding: 0 9px; border-radius: 7px; background: var(--sel); color: var(--ink-3); }
 .search svg { width: 13px; height: 13px; flex: none; }
 .search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; font: 400 12.5px var(--sans); color: var(--ink); }
@@ -534,3 +531,31 @@ textarea.paste { resize: vertical; min-height: 48px; }
 .probe-result { margin-top: 14px; }
 .port-form { margin-top: 8px; }
 .port-form input { width: 8ch; letter-spacing: 0; font-size: 13px; }
+
+/* All activity, while Pintu is locked: unlock right here. */
+.locked-bar { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: start;
+  padding: 16px 22px; border-bottom: 1px solid var(--hair); background: var(--win); }
+.locked-bar .lb-ic { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center;
+  background: var(--row); box-shadow: 0 0 0 .5px var(--hair-2); color: var(--ink-2); }
+.locked-bar .lb-ic svg { width: 18px; height: 18px; }
+.locked-bar .lb-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.locked-bar .lb-text b { font-size: 13.5px; font-weight: 600; }
+.locked-bar .lb-text > span { font-size: 12.5px; color: var(--ink-2); }
+.locked-bar .idle-pick { margin-top: 10px; }
+.locked-bar .note { margin-top: 6px; }
+.locked-bar .lb-act { display: flex; flex-direction: column; align-items: stretch; gap: 6px; align-self: center; }
+.side-empty.locked { display: flex; align-items: center; gap: 6px; }
+.side-empty.locked svg { width: 13px; height: 13px; flex: none; }
+.req .idle-pick { margin-top: 12px; }
+
+/* Panel: locked. */
+.mod.locked { padding: 12px; }
+.mod.locked .lk-head { display: flex; gap: 10px; align-items: flex-start; }
+.mod.locked .lk-ic { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--sel); color: var(--ink-2); }
+.mod.locked .lk-ic svg { width: 16px; height: 16px; }
+.mod.locked .lk-head b { display: block; font-size: 13.5px; font-weight: 600; }
+.mod.locked .lk-head span > span { font-size: 12px; color: var(--ink-2); }
+.mod.locked .idle-pick { margin-top: 12px; font-size: 12px; }
+.mod.locked .actions.col { flex-direction: column; align-items: stretch; }
+.mod.locked .actions.col .grow { flex: none; }
+.mod.req .idle-pick { margin-top: 10px; justify-content: center; font-size: 12px; }

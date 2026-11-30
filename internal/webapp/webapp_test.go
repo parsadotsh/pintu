@@ -216,7 +216,7 @@ func TestEnrollAndApprove(t *testing.T) {
 	if len(keys) != 1 {
 		t.Fatalf("%d passkeys", len(keys))
 	}
-	r, _ := e.gate.CreateRequest("deploy", "160.79.104.1")
+	r, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "deploy", "160.79.104.1")
 	code, out := e.approve(r.ID)
 	if code != 200 {
 		t.Fatalf("approve: %d %s", code, out["error"])
@@ -247,8 +247,8 @@ func TestEnrollmentTokenSingleUse(t *testing.T) {
 func TestAssertionBoundToAction(t *testing.T) {
 	e := newEnv(t)
 	e.enroll()
-	a, _ := e.gate.CreateRequest("a", "")
-	b, _ := e.gate.CreateRequest("b", "")
+	a, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "a", "")
+	b, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "b", "")
 	// Begin an approval for A, then try to finish it with a signature over B's challenge.
 	_, beginA := e.do("POST", "api/auth/begin", map[string]string{"action": "approve", "target": a.ID}, "")
 	_, beginB := e.do("POST", "api/auth/begin", map[string]string{"action": "approve", "target": b.ID}, "")
@@ -267,8 +267,8 @@ func TestAssertionBoundToAction(t *testing.T) {
 func TestCeremonySingleUse(t *testing.T) {
 	e := newEnv(t)
 	e.enroll()
-	r, _ := e.gate.CreateRequest("", "")
-	_, begin := e.do("POST", "api/auth/begin", map[string]string{"action": "unlock"}, "")
+	r, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "", "")
+	_, begin := e.do("POST", "api/auth/begin", map[string]string{"action": "sign_in"}, "")
 	assertion := e.auth.assert(begin["options"])
 	if code, _ := e.do("POST", "api/auth/finish?ceremony="+str(begin, "ceremony"), assertion, ""); code != 200 {
 		t.Fatal("first use failed")
@@ -283,7 +283,7 @@ func TestUserVerificationRequired(t *testing.T) {
 	e := newEnv(t)
 	e.enroll()
 	e.auth.noUV = true
-	r, _ := e.gate.CreateRequest("", "")
+	r, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "", "")
 	if code, _ := e.approve(r.ID); code != 403 {
 		t.Fatalf("assertion without user verification: %d", code)
 	}
@@ -293,7 +293,7 @@ func TestWrongOriginRejected(t *testing.T) {
 	e := newEnv(t)
 	e.enroll()
 	e.auth.origin = "https://phish.example"
-	r, _ := e.gate.CreateRequest("", "")
+	r, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "", "")
 	if code, _ := e.approve(r.ID); code != 403 {
 		t.Fatalf("assertion from another origin: %d", code)
 	}
@@ -303,7 +303,7 @@ func TestUnknownCredentialRejected(t *testing.T) {
 	e := newEnv(t)
 	e.enroll()
 	e.auth = newAuthenticator("sg.example.ts.net", testOrigin) // never enrolled
-	r, _ := e.gate.CreateRequest("", "")
+	r, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "", "")
 	if code, _ := e.approve(r.ID); code != 403 {
 		t.Fatalf("unenrolled authenticator: %d", code)
 	}
@@ -312,9 +312,9 @@ func TestUnknownCredentialRejected(t *testing.T) {
 func TestFirstApprovalWinsAcrossMethods(t *testing.T) {
 	e := newEnv(t)
 	e.enroll()
-	r, _ := e.gate.CreateRequest("", "")
+	r, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "", "")
 	_, begin := e.do("POST", "api/auth/begin", map[string]string{"action": "approve", "target": r.ID}, "")
-	e.gate.Approve(r.ID, gate.MethodLocal) // Touch ID approves while the phone is mid-ceremony
+	e.gate.Approve(r.ID, gate.MethodLocal, 0) // Touch ID approves while the phone is mid-ceremony
 	code, out := e.do("POST", "api/auth/finish?ceremony="+str(begin, "ceremony"), e.auth.assert(begin["options"]), "")
 	if code != 409 || !strings.Contains(str(out, "error"), "already approved on the computer (Touch ID)") {
 		t.Fatalf("%d %s", code, out["error"])
@@ -350,7 +350,7 @@ func TestLockedEndpointsNeedUIToken(t *testing.T) {
 
 func TestDenyWithRequestID(t *testing.T) {
 	e := newEnv(t)
-	r, _ := e.gate.CreateRequest("", "")
+	r, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "", "")
 	if code, _ := e.do("POST", "api/requests/"+r.ID+"/deny", map[string]any{}, ""); code != 200 {
 		t.Fatalf("deny: %d", code)
 	}
@@ -400,7 +400,7 @@ func TestStaticAndHeaders(t *testing.T) {
 
 func TestCrossSiteRequestsRejected(t *testing.T) {
 	e := newEnv(t)
-	r, _ := e.gate.CreateRequest("", "")
+	r, _ := e.gate.CreateRequest(gate.App{ID: "grant_1", Name: "Claude"}, "", "")
 	req, _ := http.NewRequest("POST", e.srv.URL+PathPrefix+testSecret+"/api/requests/"+r.ID+"/deny", strings.NewReader("{}"))
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	resp, err := http.DefaultClient.Do(req)

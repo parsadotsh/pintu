@@ -143,27 +143,23 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any)
 	return b.String(), res.IsError
 }
 
-var (
-	reqIDRe = regexp.MustCompile(`request_id: (req_[a-z0-9]+)`)
-	tokenRe = regexp.MustCompile(`session_token: (sgs_[a-z0-9]+)`)
-)
+var reqIDRe = regexp.MustCompile(`request_id: (req_[a-z0-9]+)`)
 
-func (e *env) startApproved(cs *mcp.ClientSession) string {
+// startApproved asks to unlock, approves it with a passkey, and claims it.
+func (e *env) startApproved(cs *mcp.ClientSession) {
 	e.t.Helper()
-	out, isErr := call(e.t, cs, "start_session", map[string]any{"reason": "testing"})
+	out, isErr := call(e.t, cs, "unlock", map[string]any{"reason": "testing"})
 	m := reqIDRe.FindStringSubmatch(out)
 	if isErr || m == nil {
-		e.t.Fatalf("start_session: %q", out)
+		e.t.Fatalf("unlock: %q", out)
 	}
-	if _, err := e.gate.Approve(m[1], gate.MethodPasskey); err != nil {
+	if _, err := e.gate.Approve(m[1], gate.MethodPasskey, 0); err != nil {
 		e.t.Fatal(err)
 	}
-	out, isErr = call(e.t, cs, "start_session", map[string]any{"request_id": m[1]})
-	tm := tokenRe.FindStringSubmatch(out)
-	if isErr || tm == nil {
+	out, isErr = call(e.t, cs, "unlock", map[string]any{"request_id": m[1]})
+	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude") {
 		e.t.Fatalf("claim: %q", out)
 	}
-	return tm[1]
 }
 
 func get(t *testing.T, url string, h map[string]string) int {
@@ -222,7 +218,7 @@ func TestConnectorKeyOptional(t *testing.T) {
 		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Key: testKey, Mode: ModeURL} }
 	})
 	cs := e.client(nil)
-	if out, isErr := call(t, cs, "start_session", nil); isErr {
+	if out, isErr := call(t, cs, "unlock", nil); isErr {
 		t.Fatalf("URL-only mode rejected: %s", out)
 	}
 }
@@ -263,7 +259,7 @@ func TestAllowlist(t *testing.T) {
 func TestSpoofedSourceHeaderIgnored(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.client(map[string]string{"Authorization": "Bearer " + testKey, sourceHeader: "160.79.104.1"})
-	call(t, cs, "start_session", nil)
+	call(t, cs, "unlock", nil)
 	items, _ := e.audit.Page(0, 1)
 	if items[0].Source != "127.0.0.1" {
 		t.Fatalf("source = %q", items[0].Source)
@@ -272,7 +268,7 @@ func TestSpoofedSourceHeaderIgnored(t *testing.T) {
 
 // ---- session flow ----
 
-func TestToolsRequireSession(t *testing.T) {
+func TestToolsRequireUnlock(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
 	for tool, args := range map[string]map[string]any{
@@ -280,29 +276,21 @@ func TestToolsRequireSession(t *testing.T) {
 		"read_file":   {"path": "x"},
 		"write_file":  {"path": "x", "content": ""},
 	} {
-		// The schema marks session_token as required.
 		out, isErr := call(t, cs, tool, args)
-		if !isErr || !strings.Contains(out, "session_token") {
-			t.Errorf("%s without token: %q", tool, out)
-		}
-		for _, tok := range []string{"", "sgs_bogus"} {
-			args["session_token"] = tok
-			out, isErr = call(t, cs, tool, args)
-			if !isErr || !strings.Contains(out, "start_session") || !strings.Contains(out, "Do not retry automatically") {
-				t.Errorf("%s with token %q: isErr=%v %q", tool, tok, isErr, out)
-			}
+		if !isErr || out != "Pintu is locked for Claude. Call unlock with a short reason to ask the user to unlock their computer. Do not retry automatically." {
+			t.Errorf("%s while locked: isErr=%v %q", tool, isErr, out)
 		}
 	}
-	if n, _ := e.audit.Page(0, 100); len(n) != 6 {
-		t.Fatalf("denied calls audited: %d, want 6", len(n))
+	if n, _ := e.audit.Page(0, 100); len(n) != 3 {
+		t.Fatalf("denied calls audited: %d, want 3", len(n))
 	}
 }
 
 func TestPendingFlow(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	out, isErr := call(t, cs, "start_session", map[string]any{"reason": "fix the build"})
-	if isErr || !strings.Contains(out, "Verification code:") || !strings.Contains(out, "Then call start_session with request_id") || !strings.Contains(out, "Approval link: https://example.test/r/req_") {
+	out, isErr := call(t, cs, "unlock", map[string]any{"reason": "fix the build"})
+	if isErr || !strings.Contains(out, "Verification code:") || !strings.Contains(out, "Then call unlock with request_id") || !strings.Contains(out, "Unlock link: https://example.test/r/req_") {
 		t.Fatalf("%q", out)
 	}
 	id := reqIDRe.FindStringSubmatch(out)[1]
@@ -311,29 +299,35 @@ func TestPendingFlow(t *testing.T) {
 		t.Fatalf("request %+v", r)
 	}
 
-	out, isErr = call(t, cs, "start_session", map[string]any{"request_id": id})
-	if isErr || !strings.Contains(out, "still waiting") || tokenRe.MatchString(out) {
+	out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id})
+	if isErr || !strings.Contains(out, "still waiting") {
 		t.Fatalf("claim while pending: %q", out)
 	}
 
-	e.gate.Approve(id, gate.MethodPasskey)
-	out, _ = call(t, cs, "start_session", map[string]any{"request_id": id})
-	if !tokenRe.MatchString(out) || !strings.Contains(out, "approved with a passkey") {
+	e.gate.Approve(id, gate.MethodPasskey, 0)
+	out, _ = call(t, cs, "unlock", map[string]any{"request_id": id})
+	if !strings.Contains(out, "Pintu is unlocked for Claude (approved with a passkey)") || !strings.Contains(out, "no token needed") || !strings.Contains(out, "after 15 minutes idle") {
 		t.Fatalf("claim: %q", out)
 	}
-	out, isErr = call(t, cs, "start_session", map[string]any{"request_id": id})
-	if !isErr || !strings.Contains(out, "already issued") {
+	// Claiming again, or asking again, just says it's unlocked.
+	if out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id}); isErr || !strings.Contains(out, "Pintu is unlocked for Claude") {
 		t.Fatalf("second claim: %q", out)
+	}
+	if out, isErr = call(t, cs, "unlock", map[string]any{"reason": "more"}); isErr || !strings.HasPrefix(out, "Pintu is already unlocked for Claude (locks after 15 minutes idle") {
+		t.Fatalf("unlock while unlocked: %q", out)
+	}
+	if len(e.gate.Pending()) != 0 {
+		t.Fatal("asking while unlocked made a request")
 	}
 }
 
 func TestDeniedRequest(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	out, _ := call(t, cs, "start_session", nil)
+	out, _ := call(t, cs, "unlock", nil)
 	id := reqIDRe.FindStringSubmatch(out)[1]
 	e.gate.Deny(id)
-	out, isErr := call(t, cs, "start_session", map[string]any{"request_id": id})
+	out, isErr := call(t, cs, "unlock", map[string]any{"request_id": id})
 	if !isErr || !strings.Contains(out, "denied") {
 		t.Fatalf("%q", out)
 	}
@@ -342,17 +336,17 @@ func TestDeniedRequest(t *testing.T) {
 func TestTOTPApproval(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	out, _ := call(t, cs, "start_session", nil)
+	out, _ := call(t, cs, "unlock", nil)
 	if !strings.Contains(out, "authenticator app") {
 		t.Fatalf("TOTP hint missing: %q", out)
 	}
 	id := reqIDRe.FindStringSubmatch(out)[1]
-	out, isErr := call(t, cs, "start_session", map[string]any{"request_id": id, "totp_code": "000000"})
-	if !isErr || !strings.Contains(out, "Wrong") {
+	out, isErr := call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "000000"})
+	if !isErr || !strings.Contains(out, "That code didn't work") {
 		t.Fatalf("wrong code: %q", out)
 	}
-	out, isErr = call(t, cs, "start_session", map[string]any{"request_id": id, "totp_code": "123456"})
-	if isErr || !strings.Contains(out, "approved with an authenticator code") || !tokenRe.MatchString(out) {
+	out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "123456"})
+	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude (approved with an authenticator code)") {
 		t.Fatalf("good code: %q", out)
 	}
 }
@@ -360,16 +354,16 @@ func TestTOTPApproval(t *testing.T) {
 func TestTOTPWrongCodesCancelRequest(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	out, _ := call(t, cs, "start_session", nil)
+	out, _ := call(t, cs, "unlock", nil)
 	id := reqIDRe.FindStringSubmatch(out)[1]
 	for i := 0; i < 3; i++ {
-		out, _ = call(t, cs, "start_session", map[string]any{"request_id": id, "totp_code": "000000"})
+		out, _ = call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "000000"})
 	}
 	if !strings.Contains(out, "was cancelled") {
 		t.Fatalf("%q", out)
 	}
-	out, isErr := call(t, cs, "start_session", map[string]any{"request_id": id, "totp_code": "123456"})
-	if !isErr || tokenRe.MatchString(out) {
+	out, isErr := call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "123456"})
+	if !isErr || strings.Contains(out, "unlocked") {
 		t.Fatalf("cancelled request still approvable: %q", out)
 	}
 }
@@ -379,16 +373,16 @@ func TestTOTPGlobalLockout(t *testing.T) {
 	cs := e.authed()
 	// 5 failures across two requests (each request dies after 3).
 	for i := 0; i < 2; i++ {
-		out, _ := call(t, cs, "start_session", nil)
+		out, _ := call(t, cs, "unlock", nil)
 		id := reqIDRe.FindStringSubmatch(out)[1]
 		for j := 0; j < 3 && i*3+j < 5; j++ {
-			call(t, cs, "start_session", map[string]any{"request_id": id, "totp_code": "000000"})
+			call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "000000"})
 		}
 	}
-	out, _ := call(t, cs, "start_session", nil)
+	out, _ := call(t, cs, "unlock", nil)
 	id := reqIDRe.FindStringSubmatch(out)[1]
-	out, isErr := call(t, cs, "start_session", map[string]any{"request_id": id, "totp_code": "123456"})
-	if !isErr || !strings.Contains(out, "locked") {
+	out, isErr := call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "123456"})
+	if !isErr || !strings.Contains(out, "paused") {
 		t.Fatalf("correct code during lockout: %q", out)
 	}
 }
@@ -397,13 +391,13 @@ func TestTOTPNotEnrolled(t *testing.T) {
 	e := newEnv(t, nil)
 	e.totp.enrolled = false
 	cs := e.authed()
-	out, _ := call(t, cs, "start_session", nil)
+	out, _ := call(t, cs, "unlock", nil)
 	if strings.Contains(out, "authenticator") {
 		t.Fatalf("mentions TOTP although not enrolled: %q", out)
 	}
 	id := reqIDRe.FindStringSubmatch(out)[1]
-	out, isErr := call(t, cs, "start_session", map[string]any{"request_id": id, "totp_code": "123456"})
-	if !isErr || !strings.Contains(out, "not set up") {
+	out, isErr := call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "123456"})
+	if !isErr || !strings.Contains(out, "aren't set up") {
 		t.Fatalf("%q", out)
 	}
 }
@@ -414,22 +408,22 @@ func TestRunCommandAndFiles(t *testing.T) {
 	}
 	e := newEnv(t, nil)
 	cs := e.authed()
-	tok := e.startApproved(cs)
+	e.startApproved(cs)
 
-	out, isErr := call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "echo hi; echo oops >&2; exit 2"})
+	out, isErr := call(t, cs, "run_command", map[string]any{"command": "echo hi; echo oops >&2; exit 2"})
 	if isErr || !strings.Contains(out, "Exit code 2") || !strings.Contains(out, "stdout (3 bytes):\nhi\n") || !strings.Contains(out, "oops") {
 		t.Fatalf("run_command: %q", out)
 	}
 
-	out, isErr = call(t, cs, "write_file", map[string]any{"session_token": tok, "path": "notes/a.txt", "content": "hello", "create_dirs": true})
+	out, isErr = call(t, cs, "write_file", map[string]any{"path": "notes/a.txt", "content": "hello", "create_dirs": true})
 	if isErr || !strings.Contains(out, "Wrote 5 bytes") || !strings.Contains(out, "(new file)") {
 		t.Fatalf("write_file: %q", out)
 	}
-	out, isErr = call(t, cs, "read_file", map[string]any{"session_token": tok, "path": "~/notes/a.txt"})
+	out, isErr = call(t, cs, "read_file", map[string]any{"path": "~/notes/a.txt"})
 	if isErr || !strings.HasSuffix(out, ":\nhello") {
 		t.Fatalf("read_file: %q", out)
 	}
-	out, isErr = call(t, cs, "read_file", map[string]any{"session_token": tok, "path": "missing"})
+	out, isErr = call(t, cs, "read_file", map[string]any{"path": "missing"})
 	if !isErr || !strings.Contains(out, "no such file") {
 		t.Fatalf("read missing: %q", out)
 	}
@@ -446,36 +440,26 @@ func TestRunCommandAndFiles(t *testing.T) {
 		t.Fatalf("audited %d tool calls, want 4", calls)
 	}
 
-	out, _ = call(t, cs, "end_session", map[string]any{"session_token": tok})
-	if out != "Session ended." {
-		t.Fatalf("end_session: %q", out)
+	out, _ = call(t, cs, "lock", nil)
+	if out != "Pintu is now locked for Claude." {
+		t.Fatalf("lock: %q", out)
 	}
-	out, isErr = call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "id"})
-	if !isErr || !strings.Contains(out, "ended by Claude") {
-		t.Fatalf("after end: %q", out)
+	if out, _ = call(t, cs, "lock", nil); out != "Pintu was already locked." {
+		t.Fatalf("lock again: %q", out)
+	}
+	out, isErr = call(t, cs, "run_command", map[string]any{"command": "id"})
+	if !isErr || !strings.HasPrefix(out, "Pintu is locked for Claude.") {
+		t.Fatalf("after lock: %q", out)
 	}
 }
 
-func TestRevokedSessionMessage(t *testing.T) {
+func TestLockedByOwner(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	tok := e.startApproved(cs)
+	e.startApproved(cs)
 	e.gate.RevokeAll()
-	out, isErr := call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "id"})
-	if !isErr || !strings.Contains(out, "revoked by the owner") {
-		t.Fatalf("%q", out)
-	}
-}
-
-func TestTokenLockout(t *testing.T) {
-	e := newEnv(t, nil)
-	cs := e.authed()
-	tok := e.startApproved(cs)
-	for i := 0; i < 20; i++ {
-		call(t, cs, "read_file", map[string]any{"session_token": "sgs_guess", "path": "x"})
-	}
-	out, isErr := call(t, cs, "read_file", map[string]any{"session_token": tok, "path": "x"})
-	if !isErr || !strings.Contains(out, "Too many invalid session tokens") {
+	out, isErr := call(t, cs, "run_command", map[string]any{"command": "id"})
+	if !isErr || !strings.HasPrefix(out, "Pintu is locked for Claude.") {
 		t.Fatalf("%q", out)
 	}
 }
@@ -485,13 +469,13 @@ func TestStartSessionRateLimit(t *testing.T) {
 	cs := e.authed()
 	var last string
 	for i := 0; i < 8; i++ {
-		out, _ := call(t, cs, "start_session", nil)
+		out, _ := call(t, cs, "unlock", nil)
 		if id := reqIDRe.FindStringSubmatch(out); id != nil {
 			e.gate.Deny(id[1]) // keep MaxPending from being the limit
 		}
 		last = out
 	}
-	if !strings.Contains(last, "Too many session requests") {
+	if !strings.Contains(last, "Too many unlock requests") {
 		t.Fatalf("%q", last)
 	}
 }
@@ -507,28 +491,28 @@ func TestToolListAndInstructions(t *testing.T) {
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
 	}
-	if strings.Join(names, ",") != "end_session,read_file,run_command,start_session,write_file" {
+	if strings.Join(names, ",") != "lock,read_file,run_command,unlock,write_file" {
 		t.Fatalf("tools: %v", names)
 	}
-	if ir := cs.InitializeResult(); ir != nil && !strings.Contains(ir.Instructions, "that call waits until the user approves") {
+	if ir := cs.InitializeResult(); ir != nil && !strings.Contains(ir.Instructions, "Pintu stays locked until the user unlocks it for you") {
 		t.Fatalf("instructions: %q", ir.Instructions)
 	}
 }
 
-// start_session(request_id) waits for the decision and returns as soon as
+// unlock(request_id) waits for the decision and returns as soon as
 // the user approves, so Claude carries on without being told.
 func TestClaimWaitsForApproval(t *testing.T) {
 	e := newEnv(t, func(o *Options) { o.ApprovalWait = 10 * time.Second })
 	cs := e.authed()
-	out, _ := call(t, cs, "start_session", map[string]any{"reason": "wait test"})
+	out, _ := call(t, cs, "unlock", map[string]any{"reason": "wait test"})
 	id := reqIDRe.FindStringSubmatch(out)[1]
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		e.gate.Approve(id, gate.MethodPasskey)
+		e.gate.Approve(id, gate.MethodPasskey, 0)
 	}()
 	start := time.Now()
-	out, isErr := call(t, cs, "start_session", map[string]any{"request_id": id})
-	if isErr || !tokenRe.MatchString(out) {
+	out, isErr := call(t, cs, "unlock", map[string]any{"request_id": id})
+	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude") {
 		t.Fatalf("after approval: %q", out)
 	}
 	if d := time.Since(start); d < 250*time.Millisecond || d > 3*time.Second {
@@ -536,20 +520,21 @@ func TestClaimWaitsForApproval(t *testing.T) {
 	}
 
 	// A denial ends the wait too.
-	out, _ = call(t, cs, "start_session", map[string]any{"reason": "deny test"})
+	call(t, cs, "lock", nil)
+	out, _ = call(t, cs, "unlock", map[string]any{"reason": "deny test"})
 	id = reqIDRe.FindStringSubmatch(out)[1]
 	go func() {
 		time.Sleep(200 * time.Millisecond)
 		e.gate.Deny(id)
 	}()
 	start = time.Now()
-	out, isErr = call(t, cs, "start_session", map[string]any{"request_id": id})
+	out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id})
 	if !isErr || !strings.Contains(out, "denied") || time.Since(start) > 3*time.Second {
 		t.Fatalf("after denial: %q (%v)", out, time.Since(start))
 	}
 }
 
-func TestPreemptiveCodeStartsSessionImmediately(t *testing.T) {
+func TestPreemptiveCodeUnlocksImmediately(t *testing.T) {
 	e := newEnv(t, nil)
 	var created int
 	e.gate.OnEvent = func(ev gate.Event) {
@@ -558,20 +543,20 @@ func TestPreemptiveCodeStartsSessionImmediately(t *testing.T) {
 		}
 	}
 	cs := e.authed()
-	out, isErr := call(t, cs, "start_session", map[string]any{"reason": "voice chat", "totp_code": "123456"})
-	m := tokenRe.FindStringSubmatch(out)
-	if isErr || m == nil || !strings.Contains(out, "approved with an authenticator code") {
+	out, isErr := call(t, cs, "unlock", map[string]any{"reason": "voice chat", "totp_code": "123456"})
+	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude (approved with an authenticator code)") {
 		t.Fatalf("%q", out)
 	}
 	if created != 0 || len(e.gate.Pending()) != 0 {
 		t.Fatal("a pre-emptive code must not create a pending request (or send a push)")
 	}
-	if out, isErr := call(t, cs, "read_file", map[string]any{"session_token": m[1], "path": "nope"}); !isErr || !strings.Contains(out, "no such file") {
-		t.Fatalf("token unusable: %q", out)
+	if out, isErr := call(t, cs, "read_file", map[string]any{"path": "nope"}); !isErr || !strings.Contains(out, "no such file") {
+		t.Fatalf("still locked: %q", out)
 	}
 	// Replay: the same code again is rejected (the fake verifier tracks use).
-	out, isErr = call(t, cs, "start_session", map[string]any{"totp_code": "123456"})
-	if !isErr || tokenRe.MatchString(out) || !strings.Contains(out, "already-used") {
+	call(t, cs, "lock", nil)
+	out, isErr = call(t, cs, "unlock", map[string]any{"totp_code": "123456"})
+	if !isErr || strings.Contains(out, "unlocked") || !strings.Contains(out, "already used") {
 		t.Fatalf("replayed code: %q", out)
 	}
 }
@@ -579,8 +564,8 @@ func TestPreemptiveCodeStartsSessionImmediately(t *testing.T) {
 func TestPreemptiveWrongCode(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	out, isErr := call(t, cs, "start_session", map[string]any{"totp_code": "000000"})
-	if !isErr || !strings.Contains(out, "Do not retry automatically") || !strings.Contains(out, "without totp_code") {
+	out, isErr := call(t, cs, "unlock", map[string]any{"totp_code": "000000"})
+	if !isErr || !strings.Contains(out, "Don't retry automatically") || !strings.Contains(out, "without totp_code") {
 		t.Fatalf("%q", out)
 	}
 	if len(e.gate.Pending()) != 0 {
@@ -588,14 +573,14 @@ func TestPreemptiveWrongCode(t *testing.T) {
 	}
 	// Lockout after 5 failures, even for the right code.
 	for i := 0; i < 4; i++ {
-		call(t, cs, "start_session", map[string]any{"totp_code": "000000"})
+		call(t, cs, "unlock", map[string]any{"totp_code": "000000"})
 	}
-	out, isErr = call(t, cs, "start_session", map[string]any{"totp_code": "123456"})
-	if !isErr || !strings.Contains(out, "locked") {
+	out, isErr = call(t, cs, "unlock", map[string]any{"totp_code": "123456"})
+	if !isErr || !strings.Contains(out, "paused") {
 		t.Fatalf("during lockout: %q", out)
 	}
 	// Push approval still works while code entry is locked.
-	out, _ = call(t, cs, "start_session", nil)
+	out, _ = call(t, cs, "unlock", nil)
 	if !reqIDRe.MatchString(out) {
 		t.Fatalf("fallback request: %q", out)
 	}
@@ -605,8 +590,8 @@ func TestPreemptiveCodeNotEnrolled(t *testing.T) {
 	e := newEnv(t, nil)
 	e.totp.enrolled = false
 	cs := e.authed()
-	out, isErr := call(t, cs, "start_session", map[string]any{"totp_code": "123456"})
-	if !isErr || !strings.Contains(out, "not set up") {
+	out, isErr := call(t, cs, "unlock", map[string]any{"totp_code": "123456"})
+	if !isErr || !strings.Contains(out, "aren't set up") {
 		t.Fatalf("%q", out)
 	}
 }
@@ -614,11 +599,11 @@ func TestPreemptiveCodeNotEnrolled(t *testing.T) {
 func TestCodeAfterAnotherMethodApproved(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	out, _ := call(t, cs, "start_session", nil)
+	out, _ := call(t, cs, "unlock", nil)
 	id := reqIDRe.FindStringSubmatch(out)[1]
-	e.gate.Approve(id, gate.MethodLocal) // Touch ID wins the race
-	out, isErr := call(t, cs, "start_session", map[string]any{"request_id": id, "totp_code": "000000"})
-	if isErr || !strings.Contains(out, "Touch ID") || !tokenRe.MatchString(out) {
+	e.gate.Approve(id, gate.MethodLocal, 0) // Touch ID wins the race
+	out, isErr := call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "000000"})
+	if isErr || !strings.Contains(out, "approved on the computer (Touch ID)") {
 		t.Fatalf("first approval should win regardless of the code: %q", out)
 	}
 }
@@ -630,24 +615,24 @@ func TestApprovalWaysInMessage(t *testing.T) {
 	cs := e.authed()
 
 	// Nothing set up: no request is created; Claude is told what to do.
-	out, isErr := call(t, cs, "start_session", nil)
-	if !isErr || !strings.Contains(out, "no way to approve") || len(e.gate.Pending()) != 0 {
+	out, isErr := call(t, cs, "unlock", nil)
+	if !isErr || !strings.Contains(out, "no unlock method set up") || len(e.gate.Pending()) != 0 {
 		t.Fatalf("nothing set up: %q", out)
 	}
 
 	ap = Approvers{TouchID: true}
-	out, _ = call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "with Touch ID on their computer") || strings.Contains(out, "link") {
+	out, _ = call(t, cs, "unlock", nil)
+	if !strings.Contains(out, "with Touch ID from the Pintu icon in their menu bar") || strings.Contains(out, "link") {
 		t.Fatalf("Touch ID only: %q", out)
 	}
 
 	ap = Approvers{Passkeys: 1, TouchID: true}
 	e.totp.enrolled = true
-	out, _ = call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "by opening the link (on their phone or computer) and confirming with their passkey, with Touch ID on their computer, where Pintu shows the request, or by telling you the 6-digit code") {
+	out, _ = call(t, cs, "unlock", nil)
+	if !strings.Contains(out, "by opening the link and confirming with their passkey, with Touch ID from the Pintu icon in their menu bar, or by giving you the 6-digit code") {
 		t.Fatalf("all methods: %q", out)
 	}
-	if !strings.Contains(out, "Approval link: https://example.test/r/req_") {
+	if !strings.Contains(out, "Unlock link: https://example.test/r/req_") {
 		t.Fatalf("link: %q", out)
 	}
 }
@@ -655,8 +640,8 @@ func TestApprovalWaysInMessage(t *testing.T) {
 func TestErrorMessagesArePunctuated(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	out, _ := call(t, cs, "run_command", map[string]any{"session_token": "sgs_x", "command": "id"})
-	if !strings.Contains(out, "new session. Do not retry") {
+	out, _ := call(t, cs, "run_command", map[string]any{"command": "id"})
+	if !strings.Contains(out, "unlock their computer. Do not retry") {
 		t.Fatalf("%q", out)
 	}
 }
@@ -667,8 +652,8 @@ func TestLargeOutputIsSavedAndReadable(t *testing.T) {
 	}
 	e := newEnv(t, nil)
 	cs := e.authed()
-	tok := e.startApproved(cs)
-	out, isErr := call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "seq 1 30000"})
+	e.startApproved(cs)
+	out, isErr := call(t, cs, "run_command", map[string]any{"command": "seq 1 30000"})
 	m := regexp.MustCompile(`stdout: (\S+\.stdout\.txt)`).FindStringSubmatch(out)
 	if isErr || m == nil || !strings.Contains(out, "only the start and end are shown") || !strings.Contains(out, "\n30000\n") {
 		t.Fatalf("%.600s", out)
@@ -677,23 +662,24 @@ func TestLargeOutputIsSavedAndReadable(t *testing.T) {
 		t.Fatalf("inline output too large: %d bytes", len(out))
 	}
 	// Claude can page through the saved file and grep it.
-	out, isErr = call(t, cs, "read_file", map[string]any{"session_token": tok, "path": m[1], "offset": 0, "max_bytes": 20})
+	out, isErr = call(t, cs, "read_file", map[string]any{"path": m[1], "offset": 0, "max_bytes": 20})
 	if isErr || !strings.Contains(out, ":\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n") || !strings.Contains(out, "offset=20") {
 		t.Fatalf("read_file on saved output: %q", out)
 	}
-	out, _ = call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "grep -c . " + m[1]})
+	out, _ = call(t, cs, "run_command", map[string]any{"command": "grep -c . " + m[1]})
 	if !strings.Contains(out, "30000\n") {
 		t.Fatalf("grep on saved output: %q", out)
 	}
 }
 
-type fakeOAuth struct{ good string }
+// fakeOAuth accepts the tokens it knows; each is a different connected app.
+type fakeOAuth map[string]gate.App
 
-func (f fakeOAuth) Verify(tok string) (string, error) {
-	if tok == f.good {
-		return "Claude", nil
+func (f fakeOAuth) Verify(tok string) (gate.App, error) {
+	if a, ok := f[tok]; ok {
+		return a, nil
 	}
-	return "", errors.New("invalid")
+	return gate.App{}, errors.New("invalid")
 }
 
 func (f fakeOAuth) Challenge(invalid bool) string {
@@ -706,7 +692,7 @@ func (f fakeOAuth) Challenge(invalid bool) string {
 func TestOAuthMode(t *testing.T) {
 	e := newEnv(t, func(o *Options) {
 		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Key: testKey, Mode: ModeOAuth} }
-		o.OAuth = fakeOAuth{good: "sga_good"}
+		o.OAuth = fakeOAuth{"sga_good": {ID: "grant_1", Name: "Claude"}}
 	})
 	url := e.http.URL + PathPrefix + testSecret
 	check := func(name string, h map[string]string, wantCode int, wantHeader string) {
@@ -745,14 +731,53 @@ func TestOAuthMode(t *testing.T) {
 	}
 	check("locked out", map[string]string{"Authorization": "Bearer sga_good"}, 429, "")
 
-	// A session still needs approval.
+	// Connecting doesn't unlock anything.
 	e2 := newEnv(t, func(o *Options) {
 		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Mode: ModeOAuth} }
-		o.OAuth = fakeOAuth{good: "sga_good"}
+		o.OAuth = fakeOAuth{"sga_good": {ID: "grant_1", Name: "Claude"}}
 	})
 	cs := e2.client(map[string]string{"Authorization": "Bearer sga_good"})
-	out, _ := call(t, cs, "start_session", nil)
-	if !strings.Contains(out, "Approval needed") || len(e2.gate.Pending()) != 1 {
-		t.Fatalf("OAuth must not skip session approval: %q", out)
+	out, _ := call(t, cs, "unlock", nil)
+	if !strings.Contains(out, "Unlock needed") || len(e2.gate.Pending()) != 1 {
+		t.Fatalf("OAuth must not skip unlocking: %q", out)
+	}
+}
+
+// Each connected app (OAuth grant) is locked and unlocked on its own: an
+// unlock for Claude is not one for ChatGPT, and one app can't wait on or
+// claim another's request. The app comes from the verified token, never
+// from anything the client says.
+func TestUnlockIsPerApp(t *testing.T) {
+	e := newEnv(t, func(o *Options) {
+		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Mode: ModeOAuth} }
+		o.OAuth = fakeOAuth{"sga_claude": {ID: "grant_claude", Name: "Claude"}, "sga_gpt": {ID: "grant_gpt", Name: "ChatGPT"}}
+	})
+	claude := e.client(map[string]string{"Authorization": "Bearer sga_claude"})
+	// A client claiming to be another app in the headers changes nothing.
+	gpt := e.client(map[string]string{"Authorization": "Bearer sga_gpt", appHeader: "grant_claude", appNameHeader: "Claude"})
+
+	out, _ := call(t, claude, "unlock", map[string]any{"reason": "fix the build"})
+	id := reqIDRe.FindStringSubmatch(out)[1]
+	if r, _ := e.gate.Request(id); r.App.ID != "grant_claude" || r.App.Name != "Claude" {
+		t.Fatalf("request app: %+v", r.App)
+	}
+	if out, isErr := call(t, gpt, "unlock", map[string]any{"request_id": id}); !isErr || !strings.Contains(out, "Unknown request_id") {
+		t.Fatalf("ChatGPT waiting on Claude's request: %q", out)
+	}
+	e.gate.Approve(id, gate.MethodPasskey, 0)
+	if out, isErr := call(t, gpt, "unlock", map[string]any{"request_id": id}); !isErr || strings.Contains(out, "unlocked") {
+		t.Fatalf("ChatGPT claiming Claude's request: %q", out)
+	}
+	if out, isErr := call(t, claude, "unlock", map[string]any{"request_id": id}); isErr || !strings.Contains(out, "Pintu is unlocked for Claude") {
+		t.Fatalf("Claude: %q", out)
+	}
+	if out, isErr := call(t, gpt, "read_file", map[string]any{"path": "x"}); !isErr || !strings.HasPrefix(out, "Pintu is locked for ChatGPT.") {
+		t.Fatalf("ChatGPT while Claude is unlocked: %q", out)
+	}
+	if out, _ := call(t, gpt, "lock", nil); out != "Pintu was already locked." {
+		t.Fatalf("ChatGPT locking: %q", out)
+	}
+	if _, ok := e.gate.Unlocked("grant_claude"); !ok {
+		t.Fatal("ChatGPT's lock locked Claude")
 	}
 }

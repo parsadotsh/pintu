@@ -96,8 +96,9 @@ func (a *App) DeletePasskey(id string) error { return a.opts.DB.Delete(store.Kin
 
 // Actions a passkey assertion can authorise.
 const (
-	actionUnlock  = "unlock"
-	actionApprove = "approve"
+	actionSignIn    = "sign_in"    // open the phone page
+	actionUnlockApp = "unlock_app" // unlock Pintu for a connected app
+	actionApprove   = "approve"
 )
 
 type ceremony struct {

@@ -379,3 +379,19 @@ dialog.ask .btn.primary.danger { background: var(--danger); color: #fff; }
 }
 header.top #lock { margin-left: auto; }
 .urlbox code.words { word-break: normal; overflow-wrap: anywhere; }
+
+/* Segmented control (also the idle picker). */
+.seg { display: inline-flex; gap: 2px; background: var(--sel); border-radius: 7px; padding: 2px; }
+.seg button { -webkit-appearance: none; appearance: none; border: 0; background: none; font: 500 12px/1 var(--sans); color: var(--ink-2); padding: 5px 10px; border-radius: 5px; cursor: pointer; }
+.seg button.on { background: var(--row); color: var(--ink); box-shadow: 0 0 0 .5px var(--hair-2), 0 1px 1px rgba(0,0,0,.05); }
+
+/* "Lock after idle: 15 min · 1 hour", chosen when unlocking. */
+.idle-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-2); }
+.idle-pick .hint { color: var(--ink-3); font-size: 12px; }
+
+/* Phone: the computer's door — locked (unlock it here) or unlocked. */
+.door .title { display: flex; align-items: center; gap: 7px; }
+.door .title svg { width: 16px; height: 16px; flex: none; color: var(--ink-2); }
+.door-unlock { padding: 2px 14px 14px; display: flex; flex-direction: column; gap: 12px; }
+.door-unlock .actions { margin-top: 0; }
+.center-row { display: flex; justify-content: center; }

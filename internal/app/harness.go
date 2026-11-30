@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/parsadotsh/session-gate/internal/config"
+	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/localauth"
 	"github.com/parsadotsh/session-gate/internal/netx"
 )
@@ -234,7 +235,12 @@ func serveControl(addr string, fn *fakeNetwork) {
 			http.Error(w, "not running", 503)
 			return
 		}
-		req, err := a.gate.CreateRequest(r.URL.Query().Get("reason"), "203.0.113.7")
+		// From the connected Claude (the newest connection), as if it asked.
+		app := gate.App{ID: "connector", Name: "Claude"}
+		if gs := a.oauth.Grants(); len(gs) > 0 {
+			app = gate.App{ID: gs[0].ID, Name: gs[0].Client}
+		}
+		req, err := a.gate.CreateRequest(app, r.URL.Query().Get("reason"), "203.0.113.7")
 		if err != nil {
 			http.Error(w, err.Error(), 409)
 			return

@@ -211,17 +211,22 @@ async function main() {
     await shot(mac, "setup-done");
     ok("passkey created on this Mac; setup finished");
 
-    // ---------- the first session, approved on the phone ----------
-    console.log("\nFirst session");
+    // ---------- the first unlock, approved on the phone ----------
+    console.log("\nFirst unlock");
     await mac.click("text=Open Dashboard");
     await mac.waitForSelector('.navi.on:has-text("All activity")');
+    await mac.waitForSelector(".locked-bar");
     await shot(mac, "dashboard-empty");
+    // Locked: every tool says so.
+    let res = await claude.call("run_command", { command: "id" });
+    assert.ok(res.isError && res.text.startsWith("Pintu is locked for Claude."), res.text);
+    ok("locked: tools refuse until Pintu is unlocked");
 
-    let res = await claude.call("start_session", { reason: "List what's on the Desktop" });
+    res = await claude.call("unlock", { reason: "List what's on the Desktop" });
     assert.ok(!res.isError, res.text);
-    const link = res.text.match(/Approval link: (\S+)/)[1];
+    const link = res.text.match(/Unlock link: (\S+)/)[1];
     const reqID = res.text.match(/request_id: (\S+)/)[1];
-    assert.match(link, /\/r\/req_/); ok("start_session gives a per-request link: " + link.replace(/req_.*/, "req_…"));
+    assert.match(link, /\/r\/req_/); ok("unlock gives a per-request link: " + link.replace(/req_.*/, "req_…"));
     // The new request is selected in the window by itself.
     await mac.waitForSelector(".req");
     assert.equal(await mac.locator(".navi.on .t").textContent(), "List what's on the Desktop");
@@ -239,36 +244,37 @@ async function main() {
     const a1 = await authenticator(p1, creds);
     await p1.goto(link);
     await p1.waitForSelector("#view-pending:not([hidden])");
+    await p1.click('.idle-pick button:text-is("1 hour")');
     await shot(p1, "request-phone");
-    const waitClaim = claude.call("start_session", { request_id: reqID }); // waits for the approval
+    const waitClaim = claude.call("unlock", { request_id: reqID }); // waits for the approval
     await sleep(400);
     await p1.click("#p-approve");
     await p1.waitForSelector("#view-done:not([hidden])");
     await shot(p1, "request-phone-approved");
     res = await waitClaim;
-    const token = res.text.match(/session_token: (\S+)/)?.[1];
-    assert.ok(token, "claim returned a token after approval: " + res.text);
-    ok("start_session(request_id) returned the token as soon as the phone approved");
+    assert.ok(res.text.startsWith("Pintu is unlocked for Claude (approved with a passkey)") && /after 1 hour idle/.test(res.text), "claim after approval: " + res.text);
+    ok("unlock(request_id) returned as soon as the phone approved, with the chosen hour");
 
-    // Some activity.
-    await claude.call("run_command", { session_token: token, command: "ls ~/Desktop | head -5" });
-    await claude.call("run_command", { session_token: token, command: "git status --short" , cwd: root });
-    await claude.call("read_file", { session_token: token, path: join(root, "README.md"), max_bytes: 200 });
-    await claude.call("write_file", { session_token: token, path: join(hs.dir, "note.txt"), content: "hello\n" });
-    await claude.call("run_command", { session_token: token, command: "false" });
-    // Once approved, the window shows the new session, with what it did.
+    // Some activity: no token anywhere.
+    await claude.call("run_command", { command: "ls ~/Desktop | head -5" });
+    await claude.call("run_command", { command: "git status --short" , cwd: root });
+    await claude.call("read_file", { path: join(root, "README.md"), max_bytes: 200 });
+    await claude.call("write_file", { path: join(hs.dir, "note.txt"), content: "hello\n" });
+    await claude.call("run_command", { command: "false" });
+    // Once unlocked, the window shows it, with what Claude did.
     await mac.waitForSelector(".counters");
     await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length >= 7);
     const counts = await mac.locator(".counter b").allTextContents();
-    assert.deepEqual(counts, ["3", "1", "1"], "session counters: 3 commands, 1 read, 1 write");
+    assert.deepEqual(counts, ["3", "1", "1"], "unlock counters: 3 commands, 1 read, 1 write");
     await shot(mac, "dashboard-session");
-    ok("the session's own ledger and counters");
+    ok("the unlock's own ledger and counters");
     await mac.click('.navi:has-text("All activity")');
     await mac.waitForSelector(".log-tbl .tr code");
     await shot(mac, "dashboard-activity");
     await mac.click('.seg >> text=Commands');
-    await mac.waitForFunction(() => [...document.querySelectorAll(".log-tbl .tr .c-act")].every((e) => e.textContent.trim() === "Ran"));
-    assert.equal(await mac.locator(".log-tbl .tr").count(), 3);
+    await mac.waitForFunction(() => [...document.querySelectorAll(".log-tbl .tr .c-act")].every((e) => e.textContent.trim() === "Ran" || e.textContent.trim() === "Refused"));
+    // Three ran; the one tried while locked shows as refused.
+    assert.deepEqual((await mac.locator(".log-tbl .tr .c-act").allTextContents()).map((t) => t.trim()), ["Ran", "Ran", "Ran", "Refused"]);
     await mac.fill("#all-search", "git status");
     await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length === 1);
     await shot(mac, "dashboard-activity-filtered");
@@ -277,12 +283,19 @@ async function main() {
     ok("activity filters and search");
     await panel.waitForSelector(".mod.sessions .row");
     await shot(panel, "panel-sessions", { full: false });
+    // Lock from the panel; it then offers to unlock.
+    await panel.click(".mod.sessions >> text=Lock now");
+    await panel.waitForSelector(".mod.locked");
+    await shot(panel, "panel-locked", { full: false });
+    res = await claude.call("read_file", { path: "x" });
+    assert.ok(res.isError && res.text.startsWith("Pintu is locked for Claude."), res.text);
+    ok("locked from the panel; Claude is refused at once");
     await panel.close();
 
     // ---------- request page states ----------
     console.log("\nRequest page states");
-    res = await claude.call("start_session", { reason: "Deploy the site" });
-    let link2 = res.text.match(/Approval link: (\S+)/)[1];
+    res = await claude.call("unlock", { reason: "Deploy the site" });
+    let link2 = res.text.match(/Unlock link: (\S+)/)[1];
     const p2 = await phone.newPage();
     watch(p2, "request2");
     await p2.goto(link2);
@@ -290,16 +303,16 @@ async function main() {
     await p2.click("#show-other");
     await p2.waitForSelector("#ways:not([hidden])");
     await shot(p2, "request-other-ways");
-    // Approve on the Mac (Touch ID): the phone page follows.
+    // Unlock on the Mac (Touch ID): the phone page follows.
     await mac.bringToFront();
     await mac.waitForSelector(".req");
-    await mac.click(".req >> text=Approve with Touch ID");
-    await p2.waitForSelector("text=Already approved", { timeout: 8000 });
+    await mac.click(".req >> text=Unlock with Touch ID");
+    await p2.waitForSelector("text=Already unlocked", { timeout: 8000 });
     await shot(p2, "request-already-approved");
     ok("request page notices an approval made with Touch ID");
 
-    res = await claude.call("start_session", { reason: "Something you'll deny" });
-    link2 = res.text.match(/Approval link: (\S+)/)[1];
+    res = await claude.call("unlock", { reason: "Something you'll deny" });
+    link2 = res.text.match(/Unlock link: (\S+)/)[1];
     await p2.goto(link2);
     await p2.click("#p-deny");
     await p2.waitForSelector("#d-title:text('Denied')");
@@ -310,8 +323,8 @@ async function main() {
     await shot(p2, "request-not-found");
 
     // Desktop browser without a passkey: the other ways show.
-    res = await claude.call("start_session", { reason: "Run the tests" });
-    link2 = res.text.match(/Approval link: (\S+)/)[1];
+    res = await claude.call("unlock", { reason: "Run the tests" });
+    link2 = res.text.match(/Unlock link: (\S+)/)[1];
     const d2 = await desk.newPage();
     watch(d2, "request-desktop");
     await d2.goto(link2);
@@ -328,16 +341,29 @@ async function main() {
     await p3.goto(appURL);
     await p3.waitForSelector("#view-locked:not([hidden])");
     await shot(p3, "phone-locked");
-    res = await claude.call("start_session", { reason: "Check disk space" });
+    res = await claude.call("unlock", { reason: "Check disk space" });
     await p3.click("#unlock-btn");
     await p3.waitForSelector("#view-dashboard:not([hidden])", { timeout: 8000 }).catch(async (e) => {
       throw new Error("unlock failed: " + await p3.locator("#unlock-msg").textContent());
     });
     await p3.waitForSelector("#pending-list .panel");
     await shot(p3, "phone-dashboard");
-    await p3.click("#pending-list >> text=Approve");
-    await p3.waitForSelector("text=Approved. Claude carries on by itself.");
-    ok("approved from the phone dashboard");
+    await p3.click('#pending-list button:text-is("Unlock")');
+    await p3.waitForSelector("text=Unlocked. Claude is continuing now.");
+    res = await claude.call("unlock", { request_id: res.text.match(/request_id: (\S+)/)[1] });
+    assert.ok(res.text.startsWith("Pintu is unlocked for Claude"), res.text);
+    await p3.waitForSelector("#door >> text=Unlocked for Claude");
+    await shot(p3, "phone-unlocked");
+    ok("unlocked from the phone dashboard");
+    // Lock from the phone, then unlock right there for Claude.
+    await p3.click("#door >> text=Lock now");
+    await p3.waitForSelector("#door >> text=Unlock for Claude");
+    await shot(p3, "phone-locked-door");
+    await p3.click("#door >> text=Unlock for Claude");
+    await p3.waitForSelector("#door >> text=Unlocked for Claude");
+    res = await claude.call("run_command", { command: "echo from the phone" });
+    assert.ok(!res.isError, res.text);
+    ok("locked and unlocked from the phone; Claude follows");
 
     // ---------- consent page with a passkey, and from the phone ----------
     console.log("\nConnect page with a passkey");
@@ -382,8 +408,8 @@ async function main() {
     for (const n of ["post_message", "list_channels", "chat__read_file", "notes__post_message", "read_file"]) assert.ok(listed.includes(n), "Claude sees " + n + ": " + listed);
     const post = (await claude.rpc("tools/list", {})).tools.find((t) => t.name === "post_message");
     assert.equal(post.title, "Chat: Post message");
-    assert.ok(post.inputSchema.required.includes("session_token"));
-    ok("Claude sees the servers' tools by name; clashes are renamed; each needs session_token");
+    assert.ok(!JSON.stringify(post.inputSchema).includes("session_token"), "native schema");
+    ok("Claude sees the servers' tools by name, with their own schemas; clashes are renamed");
     await mac.click('.srv-main:has-text("Chat")');
     await mac.waitForSelector("text=Exposed as chat__read_file to avoid a name clash with Pintu.");
     await shot(mac, "tools-server");
@@ -430,17 +456,18 @@ async function main() {
     await claude.rpc("tools/list", {});
     await mac.waitForSelector("text=Claude hasn't picked up", { state: "detached", timeout: 8000 });
     ok("the refresh note goes away once Claude lists the tools");
-    // Claude uses a routed tool in its session.
-    res = await claude.call("post_message", { session_token: token, channel: "pintu", text: "Deploy is done" });
+    // Claude uses a routed tool while unlocked; locked, it can't.
+    res = await claude.call("post_message", { channel: "pintu", text: "Deploy is done" });
     assert.ok(!res.isError && res.text === "Posted to #pintu: Deploy is done", res.text);
+    await claude.call("lock", {});
     res = await claude.call("list_channels", {});
-    assert.ok(res.isError && /session_token/.test(res.text), "no token, no call: " + res.text);
+    assert.ok(res.isError && res.text.startsWith("Pintu is locked for Claude."), "locked, no call: " + res.text);
     await mac.click('.navi:has-text("All activity")');
     await mac.click(".seg >> text=Tools");
     await mac.waitForSelector('.log-tbl .tr:has-text("Post message")');
     assert.match(await mac.locator(".log-tbl .tr").first().textContent(), /Chat.*Post message.*channel="pintu"/);
     await shot(mac, "activity-tools");
-    ok("a routed call runs in the session and shows in the activity log");
+    ok("a routed call runs while unlocked and shows in the activity log");
     await mac.click('.navi:has-text("Tools")');
     if (await mac.locator('.srv-main:has-text("Calendar")').getAttribute("aria-expanded") !== "true") await mac.click('.srv-main:has-text("Calendar")');
     await mac.click('.srv-body:has-text("calendar") >> text=Remove');
@@ -452,7 +479,7 @@ async function main() {
     console.log("\nSettings");
     await mac.bringToFront();
     await mac.click(".navi.settings-row");
-    await mac.waitForSelector("text=Ways to approve");
+    await mac.waitForSelector("text=Ways to unlock");
     await shot(mac, "settings");
     await mac.fill("#settings-search", "passkey");
     await mac.waitForFunction(() => !document.body.innerText.includes("Erase Pintu"));
@@ -468,12 +495,12 @@ async function main() {
     await mac.click(".inline-form >> text=Confirm");
     await mac.waitForSelector("text=Authenticator app is active");
     ok("authenticator app set up");
-    // A code given up front opens a session at once.
+    // A code given up front unlocks at once.
     // (The confirmation used this 30-second step's code; codes work once.)
     await sleep(30000 - (Date.now() % 30000) + 200);
-    res = await claude.call("start_session", { totp_code: totp(secret) });
-    assert.ok(!res.isError && /session_token/.test(res.text), res.text);
-    ok("a code given up front opens a session at once");
+    res = await claude.call("unlock", { totp_code: totp(secret) });
+    assert.ok(!res.isError && res.text.startsWith("Pintu is unlocked for Claude (approved with an authenticator code)"), res.text);
+    ok("a code given up front unlocks at once");
     await mac.click("text=Advanced sign-in options");
     await mac.waitForSelector(".modes");
     await shot(mac, "settings-advanced");
@@ -488,7 +515,7 @@ async function main() {
     await shot(mac, "settings-add-phone");
 
     // ---------- other ways to go online ----------
-    // (Last before Erase: moving to a new address ends sessions, disconnects
+    // (Last before Erase: moving to a new address locks everything, disconnects
     // Claude and removes passkeys, as it should.)
     console.log("\nOther ways to go online");
     // Pages on the old address would lose their server.
@@ -525,7 +552,7 @@ async function main() {
     assert.equal(st.passkeys.length, 0, "passkeys removed after the move");
     assert.equal(st.connections.length, 0, "Claude disconnected after the move");
     assert.ok(st.connector.url.startsWith("https://pintu.example.com/mcp/"));
-    ok("the move ended sessions, disconnected Claude and removed passkeys; the connector URL is new");
+    ok("the move locked everything, disconnected Claude and removed passkeys; the connector URL is new");
     // Cloudflare Tunnel, with a pasted install command.
     await mac.click(".navi.settings-row");
     await mac.click('.row:has-text("Route") >> text=Change…');

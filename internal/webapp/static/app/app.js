@@ -1,8 +1,8 @@
 // Pintu: the phone page (bookmark or Home Screen). Creates passkeys, and
-// once unlocked with one, shows requests, sessions and activity. Every
-// decision is made by the server.
+// once opened with one, shows requests, whether the computer is locked (and
+// unlocks or locks it), and activity. Every decision is made by the server.
 
-import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShort, isMobile, ask, keys } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShort, isMobile, ask, keys, idlePick, duration } from "/assets/ui.js";
 import { createPasskey, usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const base = location.pathname.replace(/[^/]*$/, "");
@@ -11,6 +11,8 @@ const api = client(base + "api/", { headers: () => (uiToken ? { Authorization: "
 let refreshTimer = null;
 let auditBefore = 0;
 let auditDay = { lastDay: "" };
+let idle = 0;       // the idle window chosen when unlocking (seconds)
+let overview = null;
 
 function setToken(t) {
   uiToken = t;
@@ -31,7 +33,7 @@ if ("serviceWorker" in navigator) {
 async function assertPasskey(action, target = "") {
   const begin = await api("auth/begin", { action, target });
   const assertion = await usePasskey(begin.options);
-  const res = await api("auth/finish?ceremony=" + encodeURIComponent(begin.ceremony), assertion);
+  const res = await api("auth/finish?ceremony=" + encodeURIComponent(begin.ceremony) + "&idle=" + idle, assertion);
   if (res.ui_token) setToken(res.ui_token);
   return res;
 }
@@ -43,8 +45,7 @@ function enroll(token) {
   if (!isMobile) {
     const mac = /Mac/.test(navigator.platform);
     $("enroll-title").textContent = mac ? "Create a passkey on this Mac" : "Create a passkey on this computer";
-    $("enroll-body").textContent = (mac ? "You'll approve Claude's sessions with Touch ID." : "You'll approve Claude's sessions with this computer's passkey.") +
-      " If your passkeys sync (iCloud Keychain or a password manager), your phone can approve too.";
+    $("enroll-body").textContent = "Use your device's passkey in this browser to unlock Pintu — and on your phone if your passkeys sync.";
   }
   if (!passkeysSupported()) {
     $("enroll-btn").disabled = true;
@@ -71,7 +72,7 @@ function created() {
   $("created-seal").replaceChildren(icon("check"));
   $("created-tip-icon").replaceChildren(icon("info"));
   if (!isMobile) {
-    $("created-body").textContent = "This computer can now approve Claude's sessions. You can close this tab and go back to Pintu.";
+    $("created-body").textContent = "You're all set. You can close this tab and return to Pintu.";
     $("created-tip").hidden = true;
     $("created-actions").hidden = true;
     $("lock").hidden = true;
@@ -87,14 +88,14 @@ function locked(enrolled) {
   show("locked");
   if (!enrolled) {
     $("locked-title").textContent = "Not set up yet";
-    $("locked-body").textContent = "Open Pintu on your computer and add a passkey from there.";
+    $("locked-body").textContent = "Open Pintu on your computer, go to Settings → Ways to unlock, and scan the QR code to add this phone.";
     $("locked-actions").hidden = true;
     return;
   }
   $("unlock-btn").onclick = () => busy($("unlock-btn"), async () => {
     say($("unlock-msg"), "");
     try {
-      await assertPasskey("unlock");
+      await assertPasskey("sign_in");
       await dashboard();
     } catch (e) {
       say($("unlock-msg"), passkeyError(e), "err");
@@ -125,8 +126,11 @@ async function refresh() {
     if (e.status === 401) locked(true);
     return;
   }
+  overview = ov;
+  const p = (ov.limits && ov.limits.presets) || [];
+  if (!p.includes(idle)) idle = p.includes(ov.limits.idle_seconds) ? ov.limits.idle_seconds : p[0];
   renderPending(ov.pending || []);
-  renderSessions(ov.sessions || []);
+  renderDoor(ov);
   // New activity: reload the log from the top.
   try {
     const top = await api("audit");
@@ -146,13 +150,14 @@ function renderPending(list) {
   for (const r of list) {
     if ($("pending-list").querySelector(`[data-id="${r.id}"]`)) continue;
     const note = h("p", { class: "note", role: "status" });
-    const approve = h("button", { class: "btn primary grow", type: "button" }, icon("key"), "Approve");
+    const c = (r.app && r.app.name) || "Claude";
+    const approve = h("button", { class: "btn primary grow", type: "button" }, icon("key"), "Unlock");
     const deny = h("button", { class: "btn", type: "button" }, "Deny");
     approve.onclick = () => busy(approve, async () => {
       say(note, "");
       try {
         await assertPasskey("approve", r.id);
-        say(note, "Approved. Claude carries on by itself.", "ok");
+        say(note, `Unlocked. ${c} is continuing now.`, "ok");
         approve.hidden = deny.hidden = true;
         setTimeout(refresh, 1500);
       } catch (e) { say(note, passkeyError(e), "err"); }
@@ -162,36 +167,60 @@ function renderPending(list) {
       catch (e) { say(note, e.message, "err"); }
     });
     $("pending-list").append(h("div", { class: "panel req-card", "data-id": r.id },
-      h("p", { class: "eyebrow" }, h("span", { class: "dot gold" }), "Session request", h("span", { class: "when" }, ago(r.created_at))),
-      h("p", { class: "title" }, r.reason || "Claude wants to use your computer"),
+      h("p", { class: "eyebrow" }, h("span", { class: "dot gold" }), "Unlock request", h("span", { class: "when" }, ago(r.created_at))),
+      h("p", { class: "title" }, r.reason || `${c} wants to unlock your computer`),
       h("div", { class: "well mt-12" }, keys(r.code, "md")),
-      h("p", { class: "code-hint" }, "Check that Claude shows the same code. Expires " + until(r.expires_at) + "."),
+      h("p", { class: "code-hint" }, `Check that ${c} shows the same code. Expires ${until(r.expires_at)}.`),
+      h("div", { class: "mt-12 center-row" }, idlePick(ov().limits.presets, idle, (v) => { idle = v; refresh(); })),
       h("div", { class: "actions" }, deny, approve), note));
   }
 }
 
-function renderSessions(list) {
-  $("revoke-all").hidden = list.length < 2;
-  if (!list.length) {
-    $("session-list").replaceChildren(h("p", { class: "empty" }, "No active sessions."));
+const ov = () => overview || { limits: { presets: [] } };
+
+// The computer: locked (unlock it for a connected app, with the passkey) or
+// unlocked (lock it).
+function renderDoor(o) {
+  const computer = o.computer || "Your computer";
+  $("door-title").textContent = computer;
+  const apps = o.apps || [];
+  const open = apps.filter((a) => a.unlocked);
+  $("revoke-all").hidden = open.length < 2;
+  const note = h("p", { class: "note", role: "status" });
+  if (!open.length) {
+    $("door").replaceChildren(h("div", { class: "row" },
+      h("div", { class: "main" }, h("div", { class: "title" }, icon("doorClosed"), "Locked"),
+        h("div", { class: "meta" }, `Nothing can reach ${computer} until you unlock.`))),
+    apps.length ? h("div", { class: "door-unlock" },
+      idlePick(o.limits.presets, idle, (v) => { idle = v; renderDoor(o); }, { hint: `Extends while active · ${duration(o.limits.max_seconds)} max` }),
+      h("div", { class: "actions stack" }, apps.map((a) => {
+        const b = h("button", { class: "btn" + (apps.length === 1 ? " primary" : "") + " large", type: "button" }, icon("key"), `Unlock for ${a.name}`);
+        b.onclick = () => busy(b, async () => {
+          say(note, "");
+          try { await assertPasskey("unlock_app", a.id); say(note, `Unlocked for ${a.name}. Locks after ${duration(idle)} idle.`, "ok"); refresh(); }
+          catch (e) { say(note, passkeyError(e), "err"); }
+        }, "Waiting for passkey…");
+        return b;
+      })), note) : null);
     return;
   }
-  $("session-list").replaceChildren(...list.map((s) => {
-    const btn = h("button", { class: "btn small danger", type: "button" }, "End");
+  $("door").replaceChildren(...open.map((a) => {
+    const s = a.unlocked;
+    const btn = h("button", { class: "btn small", type: "button" }, icon("lock"), "Lock now");
     btn.onclick = () => busy(btn, async () => {
-      try { await api("sessions/" + encodeURIComponent(s.id) + "/revoke", {}); } catch { /* already gone */ }
+      try { await api("sessions/" + encodeURIComponent(s.id) + "/revoke", {}); } catch { /* already locked */ }
       refresh();
     });
     return h("div", { class: "row" },
       h("div", { class: "main" },
-        h("div", { class: "title" }, s.reason || "Session " + s.request_code),
-        h("div", { class: "meta" }, `Since ${clock(s.created_at)} · approved with ${viaShort[s.approved_via] || s.approved_via} · last used ${ago(s.last_used_at)}`)),
+        h("div", { class: "title" }, icon("doorOpen"), `Unlocked for ${a.name}`),
+        h("div", { class: "meta" }, `Locks ${until(s.idle_expires_at)} if idle · unlocked at ${clock(s.created_at)} with ${viaShort[s.approved_via] || s.approved_via}`)),
       h("div", { class: "side" }, btn));
   }));
 }
 
 $("revoke-all").onclick = async () => {
-  if (!await ask({ title: "End all sessions?", body: "Claude loses access right away.", ok: "End all sessions", danger: true })) return;
+  if (!await ask({ title: "Lock all?", body: "Lock Pintu for all apps now? Connected apps will lose access right away.", ok: "Lock all" })) return;
   try { await api("sessions/revoke-all", {}); } finally { refresh(); }
 };
 

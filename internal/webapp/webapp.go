@@ -68,7 +68,9 @@ type Options struct {
 	ComputerName string
 	// ToolServers names the owner's MCP servers a session would also cover.
 	ToolServers func() []string
-	Now         func() time.Time
+	// Apps lists the connected apps that can be unlocked from the phone.
+	Apps func() []gate.App
+	Now  func() time.Time
 }
 
 // App is the approval page. It implements http.Handler for paths under
@@ -475,16 +477,22 @@ func (a *App) api(w http.ResponseWriter, r *http.Request, route string) {
 	case route == "sessions/revoke-all" && method == http.MethodPost:
 		n := a.opts.Gate.RevokeAll()
 		a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: src,
-			Summary: fmt.Sprintf("All sessions ended from the approval page (%d)", n)})
+			Summary: "Locked for all apps from the phone"})
 		writeJSON(w, map[string]int{"revoked": n})
 	case strings.HasPrefix(route, "sessions/") && strings.HasSuffix(route, "/revoke") && method == http.MethodPost:
 		id := strings.TrimSuffix(strings.TrimPrefix(route, "sessions/"), "/revoke")
+		var name string
+		for _, x := range a.opts.Gate.Sessions() {
+			if x.ID == id {
+				name = x.App.Name
+			}
+		}
 		if err := a.opts.Gate.Revoke(id); err != nil {
-			writeError(w, http.StatusNotFound, "That session has already ended.")
+			writeError(w, http.StatusNotFound, "It's already locked.")
 			return
 		}
 		a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: src,
-			Summary: "Session ended from the approval page"})
+			Summary: "Locked for " + name + " from the phone"})
 		writeJSON(w, map[string]bool{"ok": true})
 	case route == "lock" && method == http.MethodPost:
 		a.dropUIToken(r)
@@ -580,8 +588,13 @@ func (a *App) apiAuthBegin(w http.ResponseWriter, r *http.Request, src string) {
 		return
 	}
 	switch body.Action {
-	case actionUnlock:
+	case actionSignIn:
 		body.Target = ""
+	case actionUnlockApp:
+		if _, ok := a.app(body.Target); !ok {
+			writeError(w, http.StatusNotFound, "That app isn't connected any more.")
+			return
+		}
 	case actionApprove:
 		req, ok := a.opts.Gate.Request(body.Target)
 		if !ok {
@@ -605,7 +618,7 @@ func (a *App) apiAuthBegin(w http.ResponseWriter, r *http.Request, src string) {
 }
 
 func (a *App) apiAuthFinish(w http.ResponseWriter, r *http.Request, src string) {
-	action, target, err := a.FinishAssertion(r, r.URL.Query().Get("ceremony"), src, actionUnlock, actionApprove)
+	action, target, err := a.FinishAssertion(r, r.URL.Query().Get("ceremony"), src, actionSignIn, actionApprove, actionUnlockApp)
 	switch {
 	case errors.Is(err, ErrCeremonyExpired):
 		writeError(w, http.StatusBadRequest, "This attempt timed out. Please try again.")
@@ -620,7 +633,7 @@ func (a *App) apiAuthFinish(w http.ResponseWriter, r *http.Request, src string) 
 
 	resp := map[string]any{"ok": true}
 	if action == actionApprove {
-		req, err := a.opts.Gate.Approve(target, gate.MethodPasskey)
+		req, err := a.opts.Gate.Approve(target, gate.MethodPasskey, idleParam(r))
 		if err != nil {
 			// Another method (Touch ID, TOTP, another phone) got there first.
 			writeError(w, http.StatusConflict, "Request "+req.Code+" was "+req.Outcome()+".")
@@ -630,8 +643,31 @@ func (a *App) apiAuthFinish(w http.ResponseWriter, r *http.Request, src string) 
 			Summary: fmt.Sprintf("Request %s approved with a passkey", req.Code)})
 		resp["request"] = req
 	}
+	if action == actionUnlockApp {
+		app, ok := a.app(target)
+		if !ok {
+			writeError(w, http.StatusNotFound, "That app isn't connected any more.")
+			return
+		}
+		sess, err := a.opts.Gate.Unlock(app, "Unlocked from phone", gate.MethodPasskey, idleParam(r))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+			return
+		}
+		a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionStarted, Outcome: audit.OutcomeOK, SessionID: sess.ID, Source: src,
+			Summary: fmt.Sprintf("Unlocked for %s with a passkey (from the phone)", app.Name),
+			Detail:  map[string]any{"reason": sess.Reason, "approved_via": string(gate.MethodPasskey), "app": app.Name}})
+		resp["unlocked"] = sess
+	}
 	resp["ui_token"] = a.issueUIToken()
 	writeJSON(w, resp)
+}
+
+// idleParam is the owner's choice of how long an unlock lasts without use
+// (?idle=<seconds>); 0 means the default. The gate keeps it in range.
+func idleParam(r *http.Request) time.Duration {
+	n, _ := strconv.Atoi(r.URL.Query().Get("idle"))
+	return time.Duration(max(n, 0)) * time.Second
 }
 
 // Errors from FinishAssertion.
@@ -737,10 +773,42 @@ func (a *App) apiDeny(w http.ResponseWriter, r *http.Request, id, src string) {
 }
 
 func (a *App) apiOverview(w http.ResponseWriter, r *http.Request) {
+	type appView struct {
+		gate.App
+		Unlocked *gate.Session `json:"unlocked"`
+	}
+	var apps []appView
+	if a.opts.Apps != nil {
+		for _, x := range a.opts.Apps() {
+			v := appView{App: x}
+			if s, ok := a.opts.Gate.Unlocked(x.ID); ok {
+				v.Unlocked = &s
+			}
+			apps = append(apps, v)
+		}
+	}
+	cfg := a.opts.Gate.Config()
 	writeJSON(w, map[string]any{
 		"pending":  a.opts.Gate.Pending(),
 		"sessions": a.opts.Gate.Sessions(),
+		"apps":     apps,
+		"limits": map[string]any{"idle_seconds": int64(cfg.IdleTimeout.Seconds()), "max_seconds": int64(cfg.MaxLifetime.Seconds()),
+			"presets": []int64{15 * 60, 60 * 60}},
+		"computer": a.opts.ComputerName,
 	})
+}
+
+// app finds a connected app by id.
+func (a *App) app(id string) (gate.App, bool) {
+	if a.opts.Apps == nil {
+		return gate.App{}, false
+	}
+	for _, x := range a.opts.Apps() {
+		if x.ID == id {
+			return x, true
+		}
+	}
+	return gate.App{}, false
 }
 
 func (a *App) apiAudit(w http.ResponseWriter, r *http.Request) {

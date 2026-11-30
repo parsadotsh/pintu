@@ -48,6 +48,8 @@ const shapes = {
   list: '<path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/>',
   bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  doorClosed: '<path d="M10 12h.01"/><path d="M18 20V6a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14"/><path d="M2 20h20"/>',
+  doorOpen: '<path d="M11 20H2"/><path d="M11 4.562v16.157a1 1 0 0 0 1.242.97L19 20V5.562a2 2 0 0 0-1.515-1.94l-4-1A2 2 0 0 0 11 4.561z"/><path d="M11 4H8a2 2 0 0 0-2 2v14"/><path d="M14 12h.01"/><path d="M22 20h-3"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
@@ -253,7 +255,7 @@ export const isMobile = isIOS || /Android/.test(navigator.userAgent);
 const kinds = {
   run_command: "Ran", read_file: "Read", write_file: "Wrote",
   session_requested: "Requested", session_approved: "Approved", session_denied: "Denied",
-  session_started: "Session started", session_ended: "Session ended",
+  session_started: "Unlocked", session_ended: "Locked",
   auth_failed: "Sign-in failed", lockout: "Locked", setup: "Setup", connection: "Connection",
 };
 
@@ -305,6 +307,16 @@ export const viaShort = { passkey: "passkey", totp: "authenticator code", local:
 export const viaTitle = { passkey: "Passkey", totp: "Authenticator", local: "Touch ID" };
 
 // ask shows a confirmation dialog and resolves to true if confirmed.
+// The idle picker shown wherever Pintu is unlocked: "Lock after idle:
+// 15 min · 1 hour". presets and value are in seconds.
+export function idlePick(presets, value, onPick, { hint = "" } = {}) {
+  const name = (s) => s < 3600 ? Math.round(s / 60) + " min" : s === 3600 ? "1 hour" : Math.round(s / 3600) + " hours";
+  return h("div", { class: "idle-pick" }, h("span", {}, "Lock after idle:"),
+    h("div", { class: "seg", role: "radiogroup", "aria-label": "Lock after idle" }, (presets || []).map((s) =>
+      h("button", { type: "button", role: "radio", class: s === value ? "on" : "", "aria-checked": s === value ? "true" : "false", onclick: () => onPick(s) }, name(s)))),
+    hint ? h("span", { class: "hint" }, hint) : null);
+}
+
 export function ask({ title, body, ok = "OK", cancel = "Cancel", danger = false }) {
   return new Promise((resolve) => {
     const okBtn = h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "button", value: "ok" }, ok);

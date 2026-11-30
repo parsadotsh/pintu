@@ -10,13 +10,15 @@ import (
 	"github.com/parsadotsh/session-gate/internal/gate"
 )
 
-// Session history for the dashboard: active sessions (from the gate) and
-// recent ended ones, rebuilt from the activity log, each with what Claude
-// did in it.
+// Unlock history for the dashboard: current unlocks (from the gate) and
+// recent ones that have locked, rebuilt from the activity log, each with
+// what the app did while unlocked. (Internally an unlock is a session.)
 
-// SessionSummary is one session in the dashboard's list.
+// SessionSummary is one unlock in the dashboard's list.
 type SessionSummary struct {
 	ID          string     `json:"id"`
+	App         string     `json:"app,omitempty"` // the app's name, e.g. "Claude"
+	IdleSeconds int64      `json:"idle_seconds,omitempty"`
 	RequestID   string     `json:"request_id,omitempty"`
 	Code        string     `json:"code"`
 	Reason      string     `json:"reason"`
@@ -95,7 +97,7 @@ func (s *Server) history(since time.Time) ([]SessionSummary, error) {
 				continue
 			}
 			ss := &SessionSummary{ID: e.SessionID, RequestID: e.RequestID, Started: e.Time, LastUsed: e.Time,
-				Code: str(e.Detail, "code"), Reason: str(e.Detail, "reason"), ApprovedVia: str(e.Detail, "approved_via")}
+				Code: str(e.Detail, "code"), Reason: str(e.Detail, "reason"), ApprovedVia: str(e.Detail, "approved_via"), App: str(e.Detail, "app")}
 			if m := reStarted.FindStringSubmatch(e.Summary); m != nil {
 				if ss.Code == "" {
 					ss.Code = m[1]
@@ -153,6 +155,7 @@ func (s *Server) history(since time.Time) ([]SessionSummary, error) {
 			if ss.Reason == "" {
 				ss.Reason = sess.Reason
 			}
+			ss.App, ss.IdleSeconds = sess.App.Name, sess.IdleSeconds
 			delete(active, id)
 		} else if ss.Ended == nil {
 			// Ended without its own entry (e.g. "end all sessions"): the
@@ -173,7 +176,7 @@ func (s *Server) history(since time.Time) ([]SessionSummary, error) {
 	// Active sessions older than the scanned activity.
 	for _, sess := range active {
 		idle, end := sess.IdleExpiresAt, sess.EndsAt
-		out = append(out, SessionSummary{ID: sess.ID, Code: sess.RequestCode, Reason: sess.Reason,
+		out = append(out, SessionSummary{ID: sess.ID, App: sess.App.Name, IdleSeconds: sess.IdleSeconds, Code: sess.RequestCode, Reason: sess.Reason,
 			ApprovedVia: string(sess.ApprovedVia), Started: sess.CreatedAt, LastUsed: sess.LastUsedAt,
 			Active: true, IdleEndsAt: &idle, EndsAt: &end})
 	}

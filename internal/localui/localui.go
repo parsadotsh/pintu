@@ -80,7 +80,7 @@ type Deps struct {
 	// ApproveLocal asks for Touch ID and approves the request (a session
 	// request or a connection request); the prompt is dismissed if another
 	// method decides first. Deny refuses either kind.
-	ApproveLocal func(ctx context.Context, id string) (Result, error)
+	ApproveLocal func(ctx context.Context, id string, idle time.Duration) (Result, error)
 	Deny         func(id string) (Result, error)
 	// OAuth lists connection requests and connected apps.
 	OAuth *oauth.Server
@@ -88,6 +88,8 @@ type Deps struct {
 	ConnectorLastSeen func() time.Time
 	// TouchID reports whether Touch ID can be used, and why not.
 	TouchID func() (bool, string)
+	// Apps lists the connected apps that can be unlocked.
+	Apps func() []gate.App
 	// SetupDone reports whether first-run setup has been completed.
 	SetupDone func() bool
 	// Reset wipes Pintu (Tailscale sign-in, data folder, keychain items)
@@ -440,10 +442,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		n := s.d.Gate.RevokeAll()
+		s.d.Gate.RevokeAll()
 		c := s.d.OAuth.RevokeAll()
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: "Pintu",
-			Summary: fmt.Sprintf("Connector URL and key replaced; %d session(s) ended, %d connection(s) revoked", n, c)})
+			Summary: fmt.Sprintf("Connector URL and key replaced; Pintu locked, %d connection(s) signed out", c)})
 		s.changed()
 		writeJSON(w, map[string]bool{"ok": true})
 
@@ -470,21 +472,30 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(route, "desktop/") && post:
 		s.apiDesktop(w, r, strings.TrimPrefix(route, "desktop/"))
 
+	case route == "unlock" && post:
+		s.apiUnlock(w, r)
+
 	case route == "sessions/revoke-all" && post:
 		n := s.d.Gate.RevokeAll()
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, Source: "Pintu",
-			Summary: fmt.Sprintf("All sessions ended in Pintu (%d)", n)})
+			Summary: "Locked for all apps in Pintu"})
 		s.changed()
 		writeJSON(w, map[string]int{"revoked": n})
 
 	case strings.HasPrefix(route, "sessions/") && strings.HasSuffix(route, "/revoke") && post:
 		id := strings.TrimSuffix(strings.TrimPrefix(route, "sessions/"), "/revoke")
+		var name string
+		for _, x := range s.d.Gate.Sessions() {
+			if x.ID == id {
+				name = x.App.Name
+			}
+		}
 		if err := s.d.Gate.Revoke(id); err != nil {
-			writeError(w, http.StatusNotFound, "That session has already ended.")
+			writeError(w, http.StatusNotFound, "It's already locked.")
 			return
 		}
 		s.d.Audit.Record(audit.Entry{Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: id, Source: "Pintu",
-			Summary: "Session ended in Pintu"})
+			Summary: "Locked for " + name + " in Pintu"})
 		s.changed()
 		writeJSON(w, map[string]bool{"ok": true})
 
@@ -555,7 +566,11 @@ func (s *Server) apiRequest(w http.ResponseWriter, r *http.Request, id, action s
 	var err error
 	switch action {
 	case "approve":
-		got, err = s.d.ApproveLocal(r.Context(), id)
+		var body struct {
+			Idle int `json:"idle_seconds"` // how long it stays unlocked without use (0: the default)
+		}
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
+		got, err = s.d.ApproveLocal(r.Context(), id, time.Duration(max(body.Idle, 0))*time.Second)
 	case "deny":
 		got, err = s.d.Deny(id)
 	default:
@@ -617,10 +632,95 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"activity_seq":     s.activitySeq(),
 		"tool_servers":     s.toolServers(),
 		"sessions":         s.d.Gate.Sessions(),
-		"limits": map[string]int64{
+		"apps":             s.apps(),
+		"limits": map[string]any{
 			"idle_seconds": int64(s.d.Sessions.Idle.Seconds()), "max_seconds": int64(s.d.Sessions.Max.Seconds()),
+			"presets": idlePresets,
 		},
 	})
+}
+
+// ---- unlocking ----
+
+// idlePresets are the choices offered when unlocking: lock after 15
+// minutes or an hour without use.
+var idlePresets = []int64{15 * 60, 60 * 60}
+
+// App is a connected app and its unlock, if it has one.
+type App struct {
+	gate.App
+	Unlocked *gate.Session `json:"unlocked"`
+}
+
+// apps lists the connected apps (one per OAuth connection; one for the
+// connector itself when it doesn't sign in), and any app still unlocked.
+func (s *Server) apps() []App {
+	var out []App
+	seen := map[string]bool{}
+	add := func(a gate.App) {
+		if seen[a.ID] {
+			return
+		}
+		seen[a.ID] = true
+		x := App{App: a}
+		if sess, ok := s.d.Gate.Unlocked(a.ID); ok {
+			x.Unlocked = &sess
+		}
+		out = append(out, x)
+	}
+	if s.d.Apps != nil {
+		for _, a := range s.d.Apps() {
+			add(a)
+		}
+	}
+	for _, x := range s.d.Gate.Sessions() {
+		add(x.App)
+	}
+	return out
+}
+
+// apiUnlock unlocks an app from this window or the menu-bar panel, with
+// Touch ID.
+func (s *Server) apiUnlock(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		App  string `json:"app"`
+		Idle int    `json:"idle_seconds"`
+		From string `json:"from"` // "tray" or "app"
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "Bad request.")
+		return
+	}
+	var app gate.App
+	for _, a := range s.apps() {
+		if a.ID == body.App {
+			app = a.App
+		}
+	}
+	if app.ID == "" {
+		writeError(w, http.StatusNotFound, "That app isn't connected any more.")
+		return
+	}
+	if !s.owner(w, r, "unlock this computer for "+app.Name, true) {
+		return
+	}
+	reason := "Unlocked in Pintu"
+	if body.From == "tray" {
+		reason = "Unlocked from the menu bar"
+		if runtime.GOOS != "darwin" {
+			reason = "Unlocked from the system tray"
+		}
+	}
+	sess, err := s.d.Gate.Unlock(app, reason, gate.MethodLocal, time.Duration(max(body.Idle, 0))*time.Second)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+		return
+	}
+	s.d.Audit.Record(audit.Entry{Event: audit.EventSessionStarted, Outcome: audit.OutcomeOK, SessionID: sess.ID, Source: "this computer",
+		Summary: fmt.Sprintf("Unlocked for %s with Touch ID (%s)", app.Name, strings.ToLower(reason[:1])+reason[1:]),
+		Detail:  map[string]any{"reason": reason, "approved_via": string(gate.MethodLocal), "app": app.Name}})
+	s.changed()
+	writeJSON(w, sess)
 }
 
 // ---- helpers ----

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -63,8 +62,8 @@ func (s *Server) SyncRouted() {
 	s.routed.names = next
 }
 
-// routedTool is the definition Claude sees: the server's own tool, titled
-// "<Server>: <Tool>", with a required session_token added.
+// routedTool is the definition Claude sees: the server's own tool, with its
+// own schema, titled "<Server>: <Tool>".
 func routedTool(e router.Exposed) *mcp.Tool {
 	up := e.Tool
 	title := e.Server + ": " + router.Title(up)
@@ -75,24 +74,12 @@ func routedTool(e router.Exposed) *mcp.Tool {
 	if schema == nil || schema["type"] != "object" {
 		schema = map[string]any{"type": "object"}
 	}
-	props, _ := schema["properties"].(map[string]any)
-	props = maps.Clone(props)
-	if props == nil {
-		props = map[string]any{}
-	}
-	props["session_token"] = map[string]any{"type": "string", "description": "The session_token from start_session."}
-	schema["properties"] = props
-	var req []any
-	if r, ok := schema["required"].([]any); ok {
-		req = append(req, r...)
-	}
-	schema["required"] = append(req, "session_token")
 
 	desc := strings.TrimSpace(up.Description)
 	if desc != "" {
 		desc += "\n\n"
 	}
-	desc += fmt.Sprintf("From %s, on the user's computer, through Pintu. Needs session_token from start_session.", e.Server)
+	desc += fmt.Sprintf("From %s, on the user's computer, through Pintu (it must be unlocked).", e.Server)
 
 	ann := &mcp.ToolAnnotations{Title: title}
 	if up.Annotations != nil {
@@ -111,9 +98,7 @@ func (s *Server) routedHandler(name string) mcp.ToolHandler {
 				return toolError("The arguments aren't a JSON object."), nil
 			}
 		}
-		token, _ := args["session_token"].(string)
-		delete(args, "session_token")
-		sess, deny := s.authorize(req, name, token)
+		sess, deny := s.authorize(req, name)
 		if deny != nil {
 			return deny, nil
 		}

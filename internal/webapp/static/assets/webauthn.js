@@ -51,7 +51,7 @@ export async function usePasskey(options) {
 }
 
 export function passkeyError(e) {
-  if (e && e.name === "NotAllowedError") return "Cancelled, or this device has no Pintu passkey. Try again, or approve another way.";
+  if (e && e.name === "NotAllowedError") return "Cancelled, or this device has no Pintu passkey. Try again, or unlock another way.";
   if (e && e.name === "InvalidStateError") return "This device already has a Pintu passkey.";
   if (e && e.name === "SecurityError") return "Passkeys don't work on this address.";
   return (e && e.message) || "Something went wrong. Try again.";

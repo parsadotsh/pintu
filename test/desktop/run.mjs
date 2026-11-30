@@ -79,7 +79,7 @@ try {
   await sleep(1200);
   await snap("main", "ready");
 
-  // A session request while the window is hidden: the panel opens itself.
+  // An unlock request while the window is hidden: the panel opens itself.
   await post("/request?reason=Deploy%20the%20site");
   await click("main", "#bbar .btn.primary");
   await snap("main", "dashboard-request");

@@ -21,7 +21,7 @@
 <body class="web">
 <header class="top">
   <span class="wordmark"><svg class="mark" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><defs><linearGradient id="mk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B3B41"/><stop offset="1" stop-color="#17171A"/></linearGradient></defs><rect x=".5" y=".5" width="23" height="23" rx="6.2" fill="url(#mk)" stroke="rgba(255,255,255,.08)"/><path fill-rule="evenodd" d="M9.6 5.2h4.8a1.8 1.8 0 0 1 1.8 1.8v11.8H7.8V7a1.8 1.8 0 0 1 1.8-1.8zM15 12.4a.95 .95 0 1 0-1.9 0a.95 .95 0 1 0 1.9 0z" fill="#E4B65A"/></svg>Pintu</span>
-  <button class="btn quiet small" id="lock" type="button" hidden>Lock</button>
+  <button class="btn quiet small" id="lock" type="button" hidden>Sign out</button>
 </header>
 <main>
   <section class="loading" id="view-loading" aria-busy="true"><span class="spin"></span>Loading…</section>
@@ -29,7 +29,7 @@
   <section class="panel" id="view-enroll" hidden>
     <p class="eyebrow"><span class="dot gold"></span>Passkey</p>
     <h1 class="mt-8" id="enroll-title">Add this phone</h1>
-    <p class="muted mt-12" id="enroll-body">Use Face&nbsp;ID or Touch&nbsp;ID on this phone to approve Claude's sessions.</p>
+    <p class="muted mt-12" id="enroll-body">Use Face&nbsp;ID or Touch&nbsp;ID on this phone to unlock your computer.</p>
     <div class="actions stack mt-24">
       <button class="btn primary large" id="enroll-btn" type="button">Create passkey</button>
     </div>
@@ -39,10 +39,10 @@
   <section class="panel center" id="view-created" hidden>
     <div class="seal" id="created-seal"></div>
     <h1 class="mt-16">Passkey saved</h1>
-    <p class="muted mt-8" id="created-body">This phone can now approve Claude's sessions.</p>
+    <p class="muted mt-8" id="created-body">This phone can now unlock your computer.</p>
     <div class="callout mt-20 left" id="created-tip">
       <span id="created-tip-icon"></span>
-      <span>Tip: bookmark this page, or on iPhone use <strong>Share → Add to Home Screen</strong>, to see requests and sessions any time.</span>
+      <span>Tip: Bookmark this page — or use <strong>Share → Add to Home Screen</strong> on iPhone — for quick access anytime.</span>
     </div>
     <div class="actions stack mt-20" id="created-actions">
       <button class="btn large" id="created-open" type="button">Open Pintu</button>
@@ -50,10 +50,10 @@
   </section>
 
   <section class="panel center" id="view-locked" hidden>
-    <h1 class="mt-8" id="locked-title">Pintu is locked</h1>
-    <p class="muted mt-12" id="locked-body">Unlock with your passkey to see requests, sessions and activity.</p>
+    <h1 class="mt-8" id="locked-title">Open Pintu</h1>
+    <p class="muted mt-12" id="locked-body">Confirm with your passkey to unlock your computer, lock active access, or view activity.</p>
     <div class="actions stack mt-24" id="locked-actions">
-      <button class="btn primary large" id="unlock-btn" type="button">Unlock with passkey</button>
+      <button class="btn primary large" id="unlock-btn" type="button">Continue with passkey</button>
     </div>
     <p class="note center" id="unlock-msg" role="status"></p>
   </section>
@@ -63,8 +63,8 @@
       <div class="section-title"><h2>Waiting for approval</h2></div>
       <div id="pending-list"></div>
     </div>
-    <div class="section-title"><h2>Active sessions</h2><button class="btn quiet small danger" id="revoke-all" type="button" hidden>End all sessions</button></div>
-    <div class="panel"><div class="list" id="session-list"></div></div>
+    <div class="section-title"><h2 id="door-title">Your computer</h2><button class="btn quiet small" id="revoke-all" type="button" hidden>Lock all</button></div>
+    <div class="panel"><div class="list door" id="door"></div></div>
     <div class="section-title"><h2>Activity</h2></div>
     <div class="panel"><div class="list log" id="audit-list"></div>
       <div class="actions" id="audit-more-wrap" hidden><button class="btn small" id="audit-more" type="button">Show older</button></div>

@@ -83,7 +83,7 @@ func (a *App) serveRequest(w http.ResponseWriter, r *http.Request, rest string) 
 				writeError(w, http.StatusBadRequest, "This attempt timed out. Please try again.")
 				return
 			}
-			req, err := a.opts.Gate.Approve(id, gate.MethodPasskey)
+			req, err := a.opts.Gate.Approve(id, gate.MethodPasskey, idleParam(r))
 			if err != nil {
 				writeError(w, http.StatusConflict, "Request "+req.Code+" was "+req.Outcome()+".")
 				return
@@ -112,12 +112,13 @@ func (a *App) requestInfo(w http.ResponseWriter, id string) {
 func (a *App) requestView(req gate.Request) map[string]any {
 	link := a.RequestURL(req.ID)
 	return map[string]any{
-		"id": req.ID, "code": req.Code, "reason": req.Reason, "state": req.State, "computer": a.opts.ComputerName,
+		"id": req.ID, "code": req.Code, "reason": req.Reason, "state": req.State, "computer": a.opts.ComputerName, "client": clientName(req.App),
 		"approved_via": req.ApprovedVia, "created_at": req.CreatedAt, "expires_at": req.ExpiresAt,
 		"passkeys": a.HasPasskeys(), "touch_id": a.opts.TouchID(),
 		"tool_servers": a.toolServers(),
 		"idle_seconds": int64(a.opts.Gate.Config().IdleTimeout.Seconds()),
 		"max_seconds":  int64(a.opts.Gate.Config().MaxLifetime.Seconds()),
+		"presets":      []int64{15 * 60, 60 * 60},
 		// For "approve on your phone": the same link as a QR code.
 		"link": link, "qr": qrcode.DataURL(link),
 	}
@@ -131,4 +132,12 @@ func (a *App) toolServers() []string {
 		return n
 	}
 	return []string{}
+}
+
+// clientName is the app's name for the page ("Claude" if unknown).
+func clientName(a gate.App) string {
+	if a.Name == "" {
+		return "Claude"
+	}
+	return a.Name
 }

@@ -56,7 +56,7 @@ func TestRoutedTools(t *testing.T) {
 		t.Fatal("listed before any tools/list")
 	}
 
-	// Claude sees it with a title, its own schema and a required session_token.
+	// Claude sees it with a title and exactly its own schema.
 	var found *mcp.Tool
 	for tool, err := range cs.Tools(context.Background(), nil) {
 		if err != nil {
@@ -73,24 +73,24 @@ func TestRoutedTools(t *testing.T) {
 		t.Fatal("tools/list not noticed")
 	}
 	b, _ := json.Marshal(found.InputSchema)
-	if found.Title != "Discord: Post message" || !strings.Contains(string(b), `"required":["channel","session_token"]`) ||
+	if found.Title != "Discord: Post message" || string(b) != `{"properties":{"channel":{"type":"string"},"text":{"type":"string"}},"required":["channel"],"type":"object"}` ||
 		!strings.Contains(string(b), `"text"`) || !strings.Contains(found.Description, "From Discord") || found.Annotations.Title != "Discord: Post message" {
 		t.Fatalf("tool: %+v %s", found, b)
 	}
 
-	// No session: refused, and nothing reaches the server.
+	// Locked: refused, and nothing reaches the server.
 	out, isErr := call(t, cs, "post_message", map[string]any{"channel": "x"})
-	if !isErr || !strings.Contains(out, "start_session") || fr.got != nil {
-		t.Fatalf("without a session: %q", out)
+	if !isErr || !strings.HasPrefix(out, "Pintu is locked for Claude.") || fr.got != nil {
+		t.Fatalf("while locked: %q", out)
 	}
 
-	// With a session: forwarded without the token.
-	tok := e.startApproved(cs)
-	out, isErr = call(t, cs, "post_message", map[string]any{"session_token": tok, "channel": "pintu", "text": "hi"})
+	// Unlocked: forwarded as is.
+	e.startApproved(cs)
+	out, isErr = call(t, cs, "post_message", map[string]any{"channel": "pintu", "text": "hi"})
 	if isErr || out != "posted" {
 		t.Fatalf("call: %q", out)
 	}
-	if _, ok := fr.got["session_token"]; ok || fr.got["channel"] != "pintu" {
+	if len(fr.got) != 2 || fr.got["channel"] != "pintu" {
 		t.Fatalf("forwarded args: %v", fr.got)
 	}
 	items, _ := e.audit.Page(0, 1)
@@ -101,7 +101,7 @@ func TestRoutedTools(t *testing.T) {
 
 	// A server that's down: a plain error for Claude.
 	fr.down = true
-	out, isErr = call(t, cs, "post_message", map[string]any{"session_token": tok, "channel": "x"})
+	out, isErr = call(t, cs, "post_message", map[string]any{"channel": "x"})
 	if !isErr || !strings.Contains(out, "The Discord MCP server isn't running (exit status 1)") {
 		t.Fatalf("down: %q", out)
 	}
@@ -142,12 +142,12 @@ func TestRequestLimit(t *testing.T) {
 	// to do instead.
 	limit = 11 * time.Second // cap: 1 s
 	cs := e.authed()
-	tok := e.startApproved(cs)
-	out, _ := call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "sleep 5", "timeout_seconds": 10})
+	e.startApproved(cs)
+	out, _ := call(t, cs, "run_command", map[string]any{"command": "sleep 5", "timeout_seconds": 10})
 	if !strings.Contains(out, "Timed out after 1.") || !strings.Contains(out, "Cloudflare, which ends any request at 11 s") || !strings.Contains(out, "in the background") {
 		t.Fatalf("capped command: %q", out)
 	}
-	out, _ = call(t, cs, "run_command", map[string]any{"session_token": tok, "command": "sleep 5", "timeout_seconds": 1})
+	out, _ = call(t, cs, "run_command", map[string]any{"command": "sleep 5", "timeout_seconds": 1})
 	if strings.Contains(out, "Cloudflare") {
 		t.Fatalf("own timeout mentions Cloudflare: %q", out)
 	}

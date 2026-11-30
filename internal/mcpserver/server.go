@@ -4,11 +4,11 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -94,8 +94,8 @@ const (
 
 // OAuth verifies access tokens for ModeOAuth (implemented by package oauth).
 type OAuth interface {
-	// Verify returns the name of the connected client.
-	Verify(token string) (client string, err error)
+	// Verify returns the connected app: its grant, and the client's name.
+	Verify(token string) (gate.App, error)
 	// Challenge is the WWW-Authenticate value that starts discovery.
 	Challenge(invalid bool) string
 }
@@ -109,7 +109,6 @@ type Server struct {
 	globalLimit *ratelimit.Limiter
 	ipLimit     *ratelimit.Limiter
 	keyLockout  *ratelimit.Lockout
-	tokLockout  *ratelimit.Lockout
 	totpLockout *ratelimit.Lockout
 	startLimit  *ratelimit.Limiter
 
@@ -126,13 +125,16 @@ func (s *Server) LastSeen() time.Time {
 	return time.Time{}
 }
 
-const instructions = `Pintu runs commands and reads and writes files on the user's own computer, with the user's permissions.
+const instructions = `Pintu lets you run commands, read or write files, and use connected local MCP tools on the user's computer, with their permissions.
 
-Every tool except start_session needs a session_token. To get one, call start_session; the user must approve the session.
+Pintu stays locked until the user unlocks it for you. You do not need to pass any session token to tools: once unlocked, every tool works directly until Pintu locks again.
 
-If the user gives you a 6-digit authenticator code (for example "connect to my laptop, 603501"), pass it to start_session as totp_code and the session starts immediately. Otherwise start_session returns an approval link and a verification code. Show both to the user in your reply, then call start_session again with request_id: that call waits until the user approves.
+- If a tool tells you Pintu is locked, call unlock with a short reason.
+- If the user already gave you a 6-digit authenticator code (e.g. "unlock my Mac, 603501"), pass it as totp_code to unlock immediately.
+- Otherwise, unlock returns an approval link and a verification code. Show both to the user in your reply BEFORE calling unlock again with request_id (which waits until they unlock).
+- Call lock when you are finished using the user's computer.
 
-The user can't easily see your tool calls, so in your replies say which commands you ran and which files you read or changed.`
+Because Claude hides tool details in the UI, always mention in your replies which commands you ran and which files you read or changed.`
 
 // New returns a Server.
 func New(opts Options) *Server {
@@ -148,9 +150,6 @@ func New(opts Options) *Server {
 		ipLimit:     ratelimit.NewLimiter(5, 40, opts.Now),
 		keyLockout: ratelimit.NewLockout(ratelimit.LockoutPolicy{
 			MaxFailures: 10, Window: 10 * time.Minute, BaseLock: time.Minute, MaxLock: time.Hour,
-		}, opts.Now),
-		tokLockout: ratelimit.NewLockout(ratelimit.LockoutPolicy{
-			MaxFailures: 20, Window: 10 * time.Minute, BaseLock: time.Minute, MaxLock: time.Hour,
 		}, opts.Now),
 		totpLockout: ratelimit.NewLockout(ratelimit.LockoutPolicy{
 			MaxFailures: 5, Window: 15 * time.Minute, BaseLock: 5 * time.Minute, MaxLock: 24 * time.Hour,
@@ -213,35 +212,31 @@ func source(req *mcp.CallToolRequest) string {
 	return ""
 }
 
-// authorize validates a session token, with lockout on repeated failures.
-// On failure it returns a result to send back (and records the denial).
-func (s *Server) authorize(req *mcp.CallToolRequest, tool, token string) (gate.Session, *mcp.CallToolResult) {
-	src := source(req)
-	for _, k := range []string{"ip:" + src, "global"} {
-		if ok, retry := s.tokLockout.Check(k); !ok {
-			return gate.Session{}, toolError("Too many invalid session tokens. Try again in %s.", roundUp(retry))
-		}
+// appOf is the connected app a call comes from (set by ServeHTTP).
+func appOf(req *mcp.CallToolRequest) gate.App {
+	if req.Extra == nil || req.Extra.Header == nil || req.Extra.Header.Get(appHeader) == "" {
+		return connectorApp
 	}
-	sess, err := s.opts.Gate.Authorize(token)
+	name, _ := url.QueryUnescape(req.Extra.Header.Get(appNameHeader))
+	if name == "" {
+		name = "Claude"
+	}
+	return gate.App{ID: req.Extra.Header.Get(appHeader), Name: name}
+}
+
+// authorize checks that the calling app is unlocked. If it isn't, it
+// returns a result to send back (and records the denial).
+func (s *Server) authorize(req *mcp.CallToolRequest, tool string) (gate.Session, *mcp.CallToolResult) {
+	app := appOf(req)
+	sess, err := s.opts.Gate.Authorize(app)
 	if err == nil {
 		return sess, nil
 	}
-	var ended *gate.SessionEndedError
-	if !errors.As(err, &ended) {
-		// Unknown tokens count towards the lockout; tokens of ended sessions
-		// don't (that's normal after an expiry).
-		s.tokLockout.Fail("ip:" + src)
-		s.tokLockout.Fail("global")
-	}
 	s.opts.Audit.Record(audit.Entry{
-		Event: audit.EventToolCall, Tool: tool, Outcome: audit.OutcomeDenied, Source: src,
-		Summary: tool + " without a valid session: " + err.Error(),
+		Event: audit.EventToolCall, Tool: tool, Outcome: audit.OutcomeDenied, Source: source(req),
+		Summary: tool + " while Pintu was locked for " + app.Name,
 	})
-	msg := strings.TrimSuffix(err.Error(), ".") + "."
-	if token == "" {
-		msg = "this tool needs a session_token. Call start_session to request a session (the user has to approve it)."
-	}
-	return gate.Session{}, toolError("%s Do not retry automatically.", capitalize(msg))
+	return gate.Session{}, toolError("Pintu is locked for %s. Call unlock with a short reason to ask the user to unlock their computer. Do not retry automatically.", app.Name)
 }
 
 func roundUp(d time.Duration) string {

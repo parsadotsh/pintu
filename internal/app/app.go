@@ -215,19 +215,19 @@ func (a *App) autostartID() string {
 // confirmQuit asks before quitting while Claude is using the computer:
 // with Pintu closed, Claude can't reach it.
 func (a *App) confirmQuit() (title, message, ok string) {
-	n := len(a.gate.Sessions())
-	if n == 0 {
+	unlocks := a.gate.Sessions()
+	if len(unlocks) == 0 {
 		return "", "", ""
 	}
 	computer := map[string]string{"darwin": "this Mac", "windows": "this PC"}[runtime.GOOS]
 	if computer == "" {
 		computer = "this computer"
 	}
-	sessions := "an active session"
-	if n > 1 {
-		sessions = fmt.Sprintf("%d active sessions", n)
+	if len(unlocks) == 1 {
+		c := unlocks[0].App.Name
+		return "Quit Pintu?", fmt.Sprintf("Pintu is unlocked for %s. Until you reopen Pintu, %s won't be able to reach %s.", c, c, computer), "Quit"
 	}
-	return "Quit Pintu?", fmt.Sprintf("Claude has %s on %s. Until you reopen Pintu, Claude won't be able to reach it.", sessions, computer), "Quit"
+	return "Quit Pintu?", fmt.Sprintf("Pintu is unlocked for %d apps. Until you reopen Pintu, they won't be able to reach %s.", len(unlocks), computer), "Quit"
 }
 
 // uiDeps are what Pintu's own page works with.
@@ -245,11 +245,26 @@ func (a *App) uiDeps() localui.Deps {
 		DataDir: a.opts.DataDir, ApprovalPage: a.cfg.ApprovalPage,
 		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
 		OnChanged: a.updateTray,
+		Apps:      a.apps,
 		Router:    a.servers, ToolsListedAt: a.mcp.ToolsListedAt,
 		NetworkControl: &localui.NetworkControl{SetRoute: a.setRoute, SetProxyPort: a.setProxyPort,
 			VerifyURL: a.verifyURL, CheckNow: a.checkNow, SetCloudflare: a.setCloudflare, TunnelLog: a.tunnelLog,
 			Cloudflared: func() bool { _, err := cloudflaredPath(); return err == nil }},
 	}
+}
+
+// apps are the connected apps that can be unlocked: one per OAuth
+// connection, or the connector itself when it doesn't sign in (then every
+// client shares one lock).
+func (a *App) apps() []gate.App {
+	if a.conn == nil || a.conn.Mode() != mcpserver.ModeOAuth {
+		return []gate.App{{ID: "connector", Name: "Claude"}}
+	}
+	var out []gate.App
+	for _, g := range a.oauth.Grants() {
+		out = append(out, gate.App{ID: g.ID, Name: g.Client})
+	}
+	return out
 }
 
 func build(opts Options) (*App, error) {
@@ -315,7 +330,7 @@ func build(opts Options) (*App, error) {
 				return nil
 			}
 			return a.servers.Names()
-		}})
+		}, Apps: func() []gate.App { return a.apps() }})
 	a.web.OnEnrolled(a.updateTray)
 
 	a.network = netx.NewSwitch(a.makeNetwork(cfg))
@@ -543,7 +558,7 @@ func (a *App) approvers() mcpserver.Approvers {
 // a connection request (auth_…). If another method (phone, passkey,
 // authenticator code) decides while the prompt is open, the prompt is
 // dismissed and the result says who won.
-func (a *App) approveLocal(ctx context.Context, id string) (localui.Result, error) {
+func (a *App) approveLocal(ctx context.Context, id string, idle time.Duration) (localui.Result, error) {
 	var current func() (localui.Result, bool) // reports the request and whether it is still pending
 	var reason string
 	var approve func() (localui.Result, error)
@@ -567,9 +582,9 @@ func (a *App) approveLocal(ctx context.Context, id string) (localui.Result, erro
 			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, ok && r.State == gate.StatePending
 		}
 		r, _ := a.gate.Request(id)
-		reason = "approve Claude session " + r.Code
+		reason = fmt.Sprintf("unlock this computer for %s (code %s)", r.App.Name, r.Code)
 		approve = func() (localui.Result, error) {
-			r, err := a.gate.Approve(id, gate.MethodLocal)
+			r, err := a.gate.Approve(id, gate.MethodLocal, idle)
 			if err != nil {
 				return localui.Result{Code: r.Code, Outcome: r.Outcome()}, localui.ErrDecided
 			}
@@ -637,9 +652,9 @@ func (a *App) deny(id, where string) (localui.Result, error) {
 // oauthVerifier adapts the OAuth server to the MCP endpoint.
 type oauthVerifier struct{ s *oauth.Server }
 
-func (v oauthVerifier) Verify(token string) (string, error) {
+func (v oauthVerifier) Verify(token string) (gate.App, error) {
 	g, err := v.s.VerifyAccessToken(token)
-	return g.Client, err
+	return gate.App{ID: g.ID, Name: g.Client}, err
 }
 
 func (v oauthVerifier) Challenge(invalid bool) string { return v.s.Challenge(invalid) }
@@ -747,11 +762,18 @@ func (a *App) updateTray() {
 	a.lastPending = ids
 
 	var headline string
+	unlocks := a.gate.Sessions()
 	switch st := a.network.Status(); st.Phase {
 	case netx.PhaseReady:
-		headline = "Online"
-		if a.needsSetup() {
-			headline = "Finish setting up"
+		switch {
+		case a.needsSetup():
+			headline = "Finish setup"
+		case len(unlocks) == 1:
+			headline = "Unlocked for " + unlocks[0].App.Name
+		case len(unlocks) > 1:
+			headline = fmt.Sprintf("Unlocked for %d apps", len(unlocks))
+		default:
+			headline = "Locked"
 		}
 	case netx.PhaseNeedsLogin:
 		headline = "Sign in to Tailscale"
@@ -766,7 +788,7 @@ func (a *App) updateTray() {
 	default:
 		headline = "Connecting…"
 	}
-	a.shell.SetUnlocked(len(a.gate.Sessions()) > 0)
+	a.shell.SetUnlocked(len(unlocks) > 0)
 	a.shell.SetPending(len(ids), headline)
 	if arrived {
 		a.shell.RequestArrived()

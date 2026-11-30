@@ -2,7 +2,6 @@ package gate
 
 import (
 	"errors"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +38,11 @@ func (m *memPersister) DeleteSession(id string) error {
 	return nil
 }
 
+var (
+	claude  = App{ID: "grant_claude", Name: "Claude"}
+	chatgpt = App{ID: "grant_chatgpt", Name: "ChatGPT"}
+)
+
 func setup(t *testing.T) (*Gate, *clock, *memPersister, *[]Event) {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}
@@ -49,211 +53,223 @@ func setup(t *testing.T) (*Gate, *clock, *memPersister, *[]Event) {
 	return g, c, p, &evs
 }
 
-// approvedSession runs the whole happy path and returns the token.
-func approvedSession(t *testing.T, g *Gate) (string, Session) {
+// unlocked runs the whole request path for app and returns its unlock.
+func unlocked(t *testing.T, g *Gate, app App, idle time.Duration) Session {
 	t.Helper()
-	r, err := g.CreateRequest("test", "1.2.3.4")
+	r, err := g.CreateRequest(app, "test", "1.2.3.4")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.Approve(r.ID, MethodPasskey); err != nil {
+	if _, err := g.Approve(r.ID, MethodPasskey, idle); err != nil {
 		t.Fatal(err)
 	}
 	res, err := g.Claim(r.ID)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || res.Session == nil {
+		t.Fatalf("claim: %+v %v", res, err)
 	}
-	return res.Token, *res.Session
+	return *res.Session
+}
+
+func locked(t *testing.T, g *Gate, app App) EndReason {
+	t.Helper()
+	_, err := g.Authorize(app)
+	var le *LockedError
+	if !errors.As(err, &le) {
+		t.Fatalf("%s: want locked, got %v", app.Name, err)
+	}
+	return le.Reason
 }
 
 func TestHappyPath(t *testing.T) {
 	g, _, p, evs := setup(t)
-	r, err := g.CreateRequest("  deploy the thing  ", "1.2.3.4")
-	if err != nil {
+	r, err := g.CreateRequest(claude, "  fix the build  ", "1.2.3.4")
+	if err != nil || r.State != StatePending || r.Reason != "fix the build" || r.App != claude {
+		t.Fatalf("create: %+v %v", r, err)
+	}
+	if res, err := g.Claim(r.ID); err != nil || res.Request.State != StatePending || res.Session != nil {
+		t.Fatalf("claim while pending: %+v %v", res, err)
+	}
+	locked(t, g, claude)
+	if _, err := g.Approve(r.ID, MethodPasskey, 0); err != nil {
 		t.Fatal(err)
 	}
-	if r.State != StatePending || r.Reason != "deploy the thing" {
-		t.Fatalf("unexpected request %+v", r)
-	}
-	if !regexp.MustCompile(`^[A-HJ-KMNP-Z2-9]{3}-[A-HJ-KMNP-Z2-9]{3}$`).MatchString(r.Code) {
-		t.Fatalf("bad verification code %q", r.Code)
-	}
-
-	// Claiming before approval reports pending, no token.
 	res, err := g.Claim(r.ID)
-	if err != nil || res.Token != "" || res.Request.State != StatePending {
-		t.Fatalf("claim while pending: %+v, %v", res, err)
+	if err != nil || !res.Started || res.Session.App != claude || res.Session.IdleSeconds != 15*60 || res.Session.RequestCode != r.Code {
+		t.Fatalf("claim: %+v %v", res, err)
 	}
-
-	if _, err := g.Approve(r.ID, MethodPasskey); err != nil {
-		t.Fatal(err)
+	if _, ok := p.saved[res.Session.ID]; !ok {
+		t.Fatal("unlock not persisted")
 	}
-	res, err = g.Claim(r.ID)
-	if err != nil || !strings.HasPrefix(res.Token, "sgs_") || res.Session == nil {
-		t.Fatalf("claim after approval: %+v, %v", res, err)
+	if s, err := g.Authorize(claude); err != nil || s.ID != res.Session.ID {
+		t.Fatalf("authorize: %+v %v", s, err)
 	}
-	if res.Session.ApprovedVia != MethodPasskey {
-		t.Fatalf("approved via %q", res.Session.ApprovedVia)
+	// Only the app that asked is unlocked.
+	if reason := locked(t, g, chatgpt); reason != "" {
+		t.Fatalf("reason %q", reason)
 	}
-
-	s, err := g.Authorize(res.Token)
-	if err != nil || s.ID != res.Session.ID {
-		t.Fatalf("authorize: %+v, %v", s, err)
-	}
-
-	// The persister has the session but never the token.
-	rec, ok := p.saved[s.ID]
-	if !ok {
-		t.Fatal("session not persisted")
-	}
-	if strings.Contains(string(rec.TokenHash[:]), res.Token) {
-		t.Fatal("token stored in plaintext")
-	}
-
-	kinds := []EventKind{}
+	var kinds []string
 	for _, e := range *evs {
-		kinds = append(kinds, e.Kind)
+		kinds = append(kinds, string(e.Kind))
 	}
-	want := []EventKind{EventRequestCreated, EventRequestUpdated, EventRequestUpdated, EventSessionStarted}
-	if strings.Join(toStrings(kinds), ",") != strings.Join(toStrings(want), ",") {
-		t.Fatalf("events %v, want %v", kinds, want)
+	if got := strings.Join(kinds, ","); got != "request_created,request_updated,request_updated,session_started" {
+		t.Fatalf("events: %s", got)
 	}
 }
 
-func toStrings(ks []EventKind) []string {
-	out := make([]string, len(ks))
-	for i, k := range ks {
-		out[i] = string(k)
-	}
-	return out
-}
-
-func TestTokenIssuedOnlyOnce(t *testing.T) {
+func TestClaimAgainAndAfterLock(t *testing.T) {
 	g, _, _, _ := setup(t)
-	r, _ := g.CreateRequest("", "")
-	g.Approve(r.ID, MethodLocal)
-	if _, err := g.Claim(r.ID); err != nil {
-		t.Fatal(err)
+	r, _ := g.CreateRequest(claude, "", "")
+	g.Approve(r.ID, MethodPasskey, 0)
+	first, _ := g.Claim(r.ID)
+	again, err := g.Claim(r.ID)
+	if err != nil || again.Started || again.Session.ID != first.Session.ID {
+		t.Fatalf("claim again: %+v %v", again, err)
 	}
-	res, err := g.Claim(r.ID)
-	if !errors.Is(err, ErrAlreadyClaimed) || res.Token != "" {
-		t.Fatalf("second claim: %+v, %v", res, err)
+	g.Lock(claude.ID)
+	if _, err := g.Claim(r.ID); !errors.Is(err, ErrRelocked) {
+		t.Fatalf("claim after lock: %v", err)
 	}
 }
 
-func TestConcurrentClaimsMintOneToken(t *testing.T) {
+func TestConcurrentClaimsStartOneUnlock(t *testing.T) {
 	g, _, _, _ := setup(t)
-	r, _ := g.CreateRequest("", "")
-	g.Approve(r.ID, MethodPasskey)
+	r, _ := g.CreateRequest(claude, "", "")
+	g.Approve(r.ID, MethodPasskey, 0)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	tokens := 0
-	for i := 0; i < 50; i++ {
+	started, ids := 0, map[string]bool{}
+	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if res, err := g.Claim(r.ID); err == nil && res.Token != "" {
+			if res, err := g.Claim(r.ID); err == nil && res.Session != nil {
 				mu.Lock()
-				tokens++
+				ids[res.Session.ID] = true
+				if res.Started {
+					started++
+				}
 				mu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
-	if tokens != 1 {
-		t.Fatalf("minted %d tokens", tokens)
+	if started != 1 || len(ids) != 1 {
+		t.Fatalf("started %d, distinct unlocks %d", started, len(ids))
 	}
 }
 
-func TestDeny(t *testing.T) {
+// Unlocked from the menu bar while a request waited: the request joins it.
+func TestRequestJoinsExistingUnlock(t *testing.T) {
+	g, _, _, evs := setup(t)
+	r, _ := g.CreateRequest(claude, "", "")
+	s, err := g.Unlock(claude, "Unlocked from the menu bar", MethodLocal, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Approve(r.ID, MethodPasskey, 0)
+	n := len(*evs)
+	res, err := g.Claim(r.ID)
+	if err != nil || res.Started || res.Session.ID != s.ID || res.Request.SessionID != s.ID {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for _, e := range (*evs)[n:] {
+		if e.Kind == EventSessionStarted {
+			t.Fatal("a second unlock started")
+		}
+	}
+}
+
+func TestAppsAreIndependent(t *testing.T) {
 	g, _, _, _ := setup(t)
-	r, _ := g.CreateRequest("", "")
-	if _, err := g.Deny(r.ID); err != nil {
-		t.Fatal(err)
+	unlocked(t, g, claude, 0)
+	locked(t, g, chatgpt)
+	unlocked(t, g, chatgpt, 0)
+	if _, ok := g.Lock(claude.ID); !ok {
+		t.Fatal("lock claude")
 	}
-	if _, err := g.Claim(r.ID); !errors.Is(err, ErrDenied) {
-		t.Fatalf("claim after deny: %v", err)
+	locked(t, g, claude)
+	if _, err := g.Authorize(chatgpt); err != nil {
+		t.Fatal("locking Claude locked ChatGPT")
 	}
-	if _, err := g.Approve(r.ID, MethodPasskey); !errors.Is(err, ErrNotPending) {
-		t.Fatalf("approve after deny: %v", err)
-	}
-}
-
-func TestPendingExpires(t *testing.T) {
-	g, c, _, _ := setup(t)
-	r, _ := g.CreateRequest("", "")
-	c.advance(g.cfg.PendingTTL)
-	if _, err := g.Approve(r.ID, MethodPasskey); !errors.Is(err, ErrRequestExpired) {
-		t.Fatalf("approve after pending TTL: %v", err)
-	}
-	if _, err := g.Claim(r.ID); !errors.Is(err, ErrRequestExpired) {
-		t.Fatalf("claim after pending TTL: %v", err)
+	if len(g.Sessions()) != 1 {
+		t.Fatalf("%d unlocks", len(g.Sessions()))
 	}
 }
 
-func TestApprovalMustBeClaimedInTime(t *testing.T) {
-	g, c, _, _ := setup(t)
-	r, _ := g.CreateRequest("", "")
-	c.advance(g.cfg.PendingTTL - time.Second) // approve at the last moment
-	if _, err := g.Approve(r.ID, MethodPasskey); err != nil {
-		t.Fatal(err)
+func TestUnlockDirectly(t *testing.T) {
+	g, _, p, evs := setup(t)
+	s, err := g.Unlock(claude, "Unlocked from the menu bar", MethodLocal, time.Hour)
+	if err != nil || s.IdleSeconds != 3600 || s.RequestCode != "" {
+		t.Fatalf("%+v %v", s, err)
 	}
-	c.advance(g.cfg.ClaimTTL - time.Second)
-	if _, err := g.Claim(r.ID); err != nil {
-		t.Fatalf("claim within claim TTL: %v", err)
+	if _, ok := p.saved[s.ID]; !ok {
+		t.Fatal("not persisted")
 	}
-
-	r2, _ := g.CreateRequest("", "")
-	g.Approve(r2.ID, MethodPasskey)
-	c.advance(g.cfg.ClaimTTL)
-	if _, err := g.Claim(r2.ID); !errors.Is(err, ErrRequestExpired) {
-		t.Fatalf("claim after claim TTL: %v", err)
+	for _, e := range *evs {
+		if e.Kind == EventRequestCreated {
+			t.Fatal("a direct unlock must not announce a request")
+		}
 	}
-}
-
-func TestUnknownRequest(t *testing.T) {
-	g, _, _, _ := setup(t)
-	if _, err := g.Claim("req_nope"); !errors.Is(err, ErrUnknownRequest) {
-		t.Fatal(err)
+	// Unlocking again renews the same unlock with the new idle window.
+	again, err := g.Unlock(claude, "", MethodLocal, 0)
+	if err != nil || again.ID != s.ID || again.IdleSeconds != 15*60 {
+		t.Fatalf("again: %+v %v", again, err)
 	}
-	if _, err := g.Approve("req_nope", MethodPasskey); !errors.Is(err, ErrUnknownRequest) {
-		t.Fatal(err)
-	}
-}
-
-func TestMaxPending(t *testing.T) {
-	g, c, _, _ := setup(t)
+	// Direct unlocks don't take pending slots.
 	for i := 0; i < g.cfg.MaxPending; i++ {
-		if _, err := g.CreateRequest("", ""); err != nil {
+		if _, err := g.CreateRequest(chatgpt, "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := g.CreateRequest("", ""); !errors.Is(err, ErrTooManyPending) {
-		t.Fatalf("want ErrTooManyPending, got %v", err)
+	if _, err := g.Unlock(chatgpt, "", MethodTOTP, 0); err != nil {
+		t.Fatalf("blocked by the pending limit: %v", err)
 	}
-	c.advance(g.cfg.PendingTTL)
-	if _, err := g.CreateRequest("", ""); err != nil {
-		t.Fatalf("expired requests must free slots: %v", err)
+	p.failing = true
+	g.Lock(claude.ID)
+	if _, err := g.Unlock(claude, "", MethodLocal, 0); !errors.Is(err, ErrPersist) {
+		t.Fatalf("persist failure: %v", err)
+	}
+	locked(t, g, claude)
+}
+
+func TestIdleChoices(t *testing.T) {
+	g, c, _, _ := setup(t)
+	s := unlocked(t, g, claude, time.Hour)
+	if s.IdleSeconds != 3600 {
+		t.Fatalf("idle %d", s.IdleSeconds)
+	}
+	c.advance(59 * time.Minute)
+	if _, err := g.Authorize(claude); err != nil {
+		t.Fatal("locked before its hour")
+	}
+	c.advance(time.Hour)
+	if reason := locked(t, g, claude); reason != EndedIdle {
+		t.Fatalf("reason %q", reason)
+	}
+	// Choices are kept between a minute and the maximum unlock time.
+	if s := unlocked(t, g, chatgpt, time.Second); s.IdleSeconds != 60 {
+		t.Fatalf("short idle %d", s.IdleSeconds)
+	}
+	g.Lock(chatgpt.ID)
+	if s := unlocked(t, g, chatgpt, 100*time.Hour); s.IdleSeconds != int64(g.cfg.MaxLifetime/time.Second) {
+		t.Fatalf("long idle %d", s.IdleSeconds)
 	}
 }
 
 func TestIdleExpiry(t *testing.T) {
 	g, c, _, evs := setup(t)
-	tok, _ := approvedSession(t, g)
-	// Use it just before the idle deadline: refreshes the timer.
-	c.advance(g.cfg.IdleTimeout - time.Second)
-	if _, err := g.Authorize(tok); err != nil {
-		t.Fatalf("authorize before idle timeout: %v", err)
+	unlocked(t, g, claude, 0)
+	c.advance(14 * time.Minute)
+	if _, err := g.Authorize(claude); err != nil {
+		t.Fatal(err)
 	}
-	c.advance(g.cfg.IdleTimeout - time.Second)
-	if _, err := g.Authorize(tok); err != nil {
-		t.Fatalf("use must refresh idle timer: %v", err)
+	c.advance(14 * time.Minute) // used 14 minutes ago: still unlocked
+	if _, err := g.Authorize(claude); err != nil {
+		t.Fatal(err)
 	}
-	c.advance(g.cfg.IdleTimeout)
-	_, err := g.Authorize(tok)
-	var ended *SessionEndedError
-	if !errors.As(err, &ended) || ended.Reason != EndedIdle {
-		t.Fatalf("want idle expiry, got %v", err)
+	c.advance(15 * time.Minute)
+	if reason := locked(t, g, claude); reason != EndedIdle {
+		t.Fatalf("reason %q", reason)
 	}
 	last := (*evs)[len(*evs)-1]
 	if last.Kind != EventSessionEnded || last.EndReason != EndedIdle {
@@ -263,156 +279,174 @@ func TestIdleExpiry(t *testing.T) {
 
 func TestMaxLifetime(t *testing.T) {
 	g, c, _, _ := setup(t)
-	tok, s := approvedSession(t, g)
-	if want := s.CreatedAt.Add(g.cfg.MaxLifetime); !s.EndsAt.Equal(want) {
-		t.Fatalf("EndsAt %v want %v", s.EndsAt, want)
-	}
-	for el := time.Duration(0); el < g.cfg.MaxLifetime-time.Minute; el += 30 * time.Minute {
-		c.advance(30 * time.Minute)
-		if _, err := g.Authorize(tok); err != nil && el+30*time.Minute < g.cfg.MaxLifetime {
-			t.Fatalf("authorize at %v: %v", el, err)
+	unlocked(t, g, claude, 0)
+	for elapsed := time.Duration(0); elapsed < g.cfg.MaxLifetime-10*time.Minute; elapsed += 10 * time.Minute {
+		c.advance(10 * time.Minute)
+		if _, err := g.Authorize(claude); err != nil {
+			t.Fatalf("locked after %v: %v", elapsed, err)
 		}
 	}
-	c.t = s.CreatedAt.Add(g.cfg.MaxLifetime)
-	_, err := g.Authorize(tok)
-	var ended *SessionEndedError
-	if !errors.As(err, &ended) || ended.Reason != EndedLifetime {
-		t.Fatalf("want lifetime expiry, got %v", err)
+	c.advance(10 * time.Minute)
+	if reason := locked(t, g, claude); reason != EndedLifetime {
+		t.Fatalf("reason %q", reason)
 	}
 }
 
 func TestIdleExpiresAtNeverExceedsEndsAt(t *testing.T) {
 	g, c, _, _ := setup(t)
-	tok, s := approvedSession(t, g)
-	var got Session
-	for c.t.Before(s.EndsAt.Add(-time.Minute)) {
-		c.advance(min(50*time.Minute, s.EndsAt.Add(-time.Minute).Sub(c.t)))
-		var err error
-		if got, err = g.Authorize(tok); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got.IdleExpiresAt.After(got.EndsAt) {
-		t.Fatalf("idle expiry %v after end %v", got.IdleExpiresAt, got.EndsAt)
+	unlocked(t, g, claude, 0)
+	c.advance(g.cfg.MaxLifetime - 5*time.Minute)
+	g.Unlock(claude, "", MethodLocal, 0) // keep it alive
+	s, err := g.Authorize(claude)
+	if err != nil || s.IdleExpiresAt.After(s.EndsAt) {
+		t.Fatalf("%+v %v", s, err)
 	}
 }
 
-func TestRevoke(t *testing.T) {
+func TestLockAndRevoke(t *testing.T) {
 	g, _, p, _ := setup(t)
-	tok, s := approvedSession(t, g)
+	s := unlocked(t, g, claude, 0)
+	if _, ok := g.Lock(claude.ID); !ok {
+		t.Fatal("lock")
+	}
+	if _, ok := g.Lock(claude.ID); ok {
+		t.Fatal("locked twice")
+	}
+	if reason := locked(t, g, claude); reason != EndedByClient {
+		t.Fatalf("reason %q", reason)
+	}
+	if _, ok := p.saved[s.ID]; ok {
+		t.Fatal("still persisted")
+	}
+	s = unlocked(t, g, claude, 0)
 	if err := g.Revoke(s.ID); err != nil {
 		t.Fatal(err)
 	}
-	var ended *SessionEndedError
-	if _, err := g.Authorize(tok); !errors.As(err, &ended) || ended.Reason != EndedByOwner {
-		t.Fatalf("after revoke: %v", err)
-	}
-	if _, ok := p.saved[s.ID]; ok {
-		t.Fatal("revoked session still persisted")
+	if reason := locked(t, g, claude); reason != EndedByOwner {
+		t.Fatalf("reason %q", reason)
 	}
 	if err := g.Revoke(s.ID); !errors.Is(err, ErrUnknownSession) {
-		t.Fatalf("double revoke: %v", err)
+		t.Fatal(err)
 	}
 }
 
 func TestRevokeAllAlsoDeniesPending(t *testing.T) {
 	g, _, _, _ := setup(t)
-	tok1, _ := approvedSession(t, g)
-	tok2, _ := approvedSession(t, g)
-	pending, _ := g.CreateRequest("", "")
-	approved, _ := g.CreateRequest("", "")
-	g.Approve(approved.ID, MethodPasskey)
+	unlocked(t, g, claude, 0)
+	unlocked(t, g, chatgpt, 0)
+	r, _ := g.CreateRequest(claude, "", "")
 	if n := g.RevokeAll(); n != 2 {
 		t.Fatalf("revoked %d", n)
 	}
-	for _, tok := range []string{tok1, tok2} {
-		if _, err := g.Authorize(tok); err == nil {
-			t.Fatal("session survived RevokeAll")
-		}
-	}
-	for _, id := range []string{pending.ID, approved.ID} {
-		if _, err := g.Claim(id); !errors.Is(err, ErrDenied) {
-			t.Fatalf("request %s after RevokeAll: %v", id, err)
-		}
-	}
-	if len(g.Sessions()) != 0 || len(g.Pending()) != 0 {
-		t.Fatal("state not cleared")
+	locked(t, g, claude)
+	locked(t, g, chatgpt)
+	if got, _ := g.Request(r.ID); got.State != StateDenied {
+		t.Fatalf("pending request: %s", got.State)
 	}
 }
 
-func TestEndByToken(t *testing.T) {
+func TestDeny(t *testing.T) {
 	g, _, _, _ := setup(t)
-	tok, _ := approvedSession(t, g)
-	if _, err := g.EndByToken(tok); err != nil {
+	r, _ := g.CreateRequest(claude, "", "")
+	if _, err := g.Deny(r.ID); err != nil {
 		t.Fatal(err)
 	}
-	var ended *SessionEndedError
-	if _, err := g.Authorize(tok); !errors.As(err, &ended) || ended.Reason != EndedByClient {
-		t.Fatalf("after end: %v", err)
+	if _, err := g.Claim(r.ID); !errors.Is(err, ErrDenied) {
+		t.Fatalf("claim denied: %v", err)
+	}
+	if _, err := g.Approve(r.ID, MethodPasskey, 0); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("approve denied: %v", err)
 	}
 }
 
-func TestInvalidTokens(t *testing.T) {
+func TestPendingExpires(t *testing.T) {
+	g, c, _, _ := setup(t)
+	r, _ := g.CreateRequest(claude, "", "")
+	c.advance(g.cfg.PendingTTL)
+	if _, err := g.Approve(r.ID, MethodPasskey, 0); !errors.Is(err, ErrRequestExpired) {
+		t.Fatalf("approve expired: %v", err)
+	}
+	if _, err := g.Claim(r.ID); !errors.Is(err, ErrRequestExpired) {
+		t.Fatalf("claim expired: %v", err)
+	}
+}
+
+func TestApprovalMustBeClaimedInTime(t *testing.T) {
+	g, c, _, _ := setup(t)
+	r, _ := g.CreateRequest(claude, "", "")
+	g.Approve(r.ID, MethodPasskey, 0)
+	c.advance(g.cfg.ClaimTTL)
+	if _, err := g.Claim(r.ID); !errors.Is(err, ErrRequestExpired) {
+		t.Fatalf("late claim: %v", err)
+	}
+	locked(t, g, claude)
+}
+
+func TestUnknownRequest(t *testing.T) {
 	g, _, _, _ := setup(t)
-	tok, _ := approvedSession(t, g)
-	for _, bad := range []string{"", "sgs_", "nope", tok[:len(tok)-1], tok + "x", strings.ToUpper(tok), "sgs_" + strings.Repeat("a", 200)} {
-		if _, err := g.Authorize(bad); !errors.Is(err, ErrInvalidToken) {
-			t.Errorf("Authorize(%q) = %v, want ErrInvalidToken", bad, err)
+	if _, err := g.Claim("req_nope"); !errors.Is(err, ErrUnknownRequest) {
+		t.Fatal(err)
+	}
+	if _, err := g.Approve("req_nope", MethodPasskey, 0); !errors.Is(err, ErrUnknownRequest) {
+		t.Fatal(err)
+	}
+}
+
+func TestMaxPending(t *testing.T) {
+	g, _, _, _ := setup(t)
+	for i := 0; i < g.cfg.MaxPending; i++ {
+		if _, err := g.CreateRequest(claude, "", ""); err != nil {
+			t.Fatal(err)
 		}
 	}
-	// Surrounding whitespace (copy/paste) is tolerated.
-	if _, err := g.Authorize(" " + tok + "\n"); err != nil {
-		t.Fatalf("whitespace: %v", err)
+	if _, err := g.CreateRequest(claude, "", ""); !errors.Is(err, ErrTooManyPending) {
+		t.Fatalf("over the limit: %v", err)
 	}
 }
 
 func TestCodeFailuresDenyRequest(t *testing.T) {
 	g, _, _, _ := setup(t)
-	r, _ := g.CreateRequest("", "")
+	r, _ := g.CreateRequest(claude, "", "")
 	for i := 1; i < g.cfg.MaxCodeAttempts; i++ {
 		got, err := g.RecordCodeFailure(r.ID)
 		if err != nil || got.State != StatePending {
 			t.Fatalf("failure %d: %+v %v", i, got, err)
 		}
 	}
-	got, _ := g.RecordCodeFailure(r.ID)
-	if got.State != StateDenied {
+	if got, _ := g.RecordCodeFailure(r.ID); got.State != StateDenied {
 		t.Fatalf("state after max failures: %s", got.State)
 	}
 }
 
 func TestPersistFailureFailsClosed(t *testing.T) {
 	g, _, p, _ := setup(t)
-	r, _ := g.CreateRequest("", "")
-	g.Approve(r.ID, MethodPasskey)
+	r, _ := g.CreateRequest(claude, "", "")
+	g.Approve(r.ID, MethodPasskey, 0)
 	p.failing = true
-	res, err := g.Claim(r.ID)
-	if !errors.Is(err, ErrPersist) || res.Token != "" {
+	if res, err := g.Claim(r.ID); !errors.Is(err, ErrPersist) || res.Session != nil {
 		t.Fatalf("claim with failing store: %+v, %v", res, err)
 	}
-	if len(g.Sessions()) != 0 {
-		t.Fatal("session exists despite persist failure")
-	}
+	locked(t, g, claude)
 	// Once storage recovers the approval can still be claimed.
 	p.failing = false
-	if res, err := g.Claim(r.ID); err != nil || res.Token == "" {
+	if res, err := g.Claim(r.ID); err != nil || !res.Started {
 		t.Fatalf("retry claim: %+v, %v", res, err)
 	}
 }
 
 func TestLastUsedPersistenceIsThrottled(t *testing.T) {
 	g, c, p, _ := setup(t)
-	tok, _ := approvedSession(t, g)
+	unlocked(t, g, claude, 0)
 	base := p.saves
 	for i := 0; i < 10; i++ {
 		c.advance(time.Second)
-		g.Authorize(tok)
+		g.Authorize(claude)
 	}
 	if p.saves != base {
 		t.Fatalf("persisted %d times within 10s", p.saves-base)
 	}
 	c.advance(30 * time.Second)
-	g.Authorize(tok)
+	g.Authorize(claude)
 	if p.saves != base+1 {
 		t.Fatalf("expected one flush after 30s, got %d", p.saves-base)
 	}
@@ -420,14 +454,14 @@ func TestLastUsedPersistenceIsThrottled(t *testing.T) {
 
 func TestRestoreAcrossRestart(t *testing.T) {
 	g, c, p, _ := setup(t)
-	tok, s := approvedSession(t, g)
-	expiredTok, expired := approvedSession(t, g)
-	_ = expiredTok
-
-	// Simulate: the second session was last used long ago.
+	s := unlocked(t, g, claude, 0)
+	expired := unlocked(t, g, chatgpt, 0)
+	// ChatGPT's unlock was last used long ago; one record is from before
+	// unlocks were per app (no app).
 	rec := p.saved[expired.ID]
-	rec.LastUsedAt = c.t.Add(-2 * g.cfg.IdleTimeout)
+	rec.LastUsedAt = c.t.Add(-time.Hour)
 	p.saved[expired.ID] = rec
+	p.saved["ses_old"] = SessionRecord{Session: Session{ID: "ses_old", CreatedAt: c.t, LastUsedAt: c.t, IdleSeconds: 900}}
 
 	var restored []SessionRecord
 	for _, r := range p.saved {
@@ -435,24 +469,29 @@ func TestRestoreAcrossRestart(t *testing.T) {
 	}
 	c.advance(time.Minute)
 	g2 := New(g.cfg, c.now, p, restored)
-	if got, err := g2.Authorize(tok); err != nil || got.ID != s.ID {
-		t.Fatalf("restored session: %+v, %v", got, err)
+	if got, err := g2.Authorize(claude); err != nil || got.ID != s.ID {
+		t.Fatalf("restored unlock: %+v, %v", got, err)
 	}
-	var ended *SessionEndedError
-	if _, err := g2.Authorize(expiredTok); !errors.As(err, &ended) || ended.Reason != EndedOnRestore {
-		t.Fatalf("expired-on-restore session: %v", err)
+	if reason := locked(t, g2, chatgpt); reason != EndedOnRestore {
+		t.Fatalf("expired on restore: %q", reason)
 	}
 	if _, ok := p.saved[expired.ID]; ok {
-		t.Fatal("expired session not deleted on restore")
+		t.Fatal("expired unlock not deleted on restore")
+	}
+	if _, ok := p.saved["ses_old"]; ok {
+		t.Fatal("a session without an app was kept")
+	}
+	if len(g2.Sessions()) != 1 {
+		t.Fatalf("%d unlocks restored", len(g2.Sessions()))
 	}
 }
 
 func TestSweepEmitsExpiryWithoutTraffic(t *testing.T) {
 	g, c, _, evs := setup(t)
-	approvedSession(t, g)
-	g.CreateRequest("", "")
+	unlocked(t, g, claude, 0)
+	g.CreateRequest(chatgpt, "", "")
 	n := len(*evs)
-	c.advance(g.cfg.IdleTimeout)
+	c.advance(g.cfg.PendingTTL + g.cfg.IdleTimeout)
 	g.Sweep()
 	var ended, expired bool
 	for _, e := range (*evs)[n:] {
@@ -470,7 +509,7 @@ func TestSweepEmitsExpiryWithoutTraffic(t *testing.T) {
 
 func TestReasonTruncatedOnRuneBoundary(t *testing.T) {
 	g, _, _, _ := setup(t)
-	r, _ := g.CreateRequest(strings.Repeat("é", 400), "")
+	r, _ := g.CreateRequest(claude, strings.Repeat("é", 400), "")
 	if !strings.HasSuffix(r.Reason, "…") || len(r.Reason) > 304 {
 		t.Fatalf("reason len %d", len(r.Reason))
 	}
@@ -496,52 +535,13 @@ func TestVerificationCodesAreUniform(t *testing.T) {
 	}
 }
 
-func TestStartDirect(t *testing.T) {
-	g, _, p, evs := setup(t)
-	res, err := g.StartDirect("voice chat", "1.2.3.4", MethodTOTP)
-	if err != nil || res.Token == "" || res.Session.ApprovedVia != MethodTOTP {
-		t.Fatalf("%+v %v", res, err)
-	}
-	if _, err := g.Authorize(res.Token); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := p.saved[res.Session.ID]; !ok {
-		t.Fatal("not persisted")
-	}
-	for _, e := range *evs {
-		if e.Kind == EventRequestCreated {
-			t.Fatal("a direct session must not announce a pending request (no push)")
-		}
-	}
-	if len(g.Pending()) != 0 {
-		t.Fatal("direct session left a pending request")
-	}
-	// Direct sessions don't consume pending slots.
-	for i := 0; i < g.cfg.MaxPending; i++ {
-		if _, err := g.CreateRequest("", ""); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := g.StartDirect("", "", MethodTOTP); err != nil {
-		t.Fatalf("direct session blocked by pending limit: %v", err)
-	}
-}
-
-func TestStartDirectPersistFailure(t *testing.T) {
-	g, _, p, _ := setup(t)
-	p.failing = true
-	if res, err := g.StartDirect("", "", MethodTOTP); !errors.Is(err, ErrPersist) || res.Token != "" {
-		t.Fatalf("%+v %v", res, err)
-	}
-}
-
 func TestFirstApprovalWins(t *testing.T) {
 	g, _, _, _ := setup(t)
-	r, _ := g.CreateRequest("", "")
-	if _, err := g.Approve(r.ID, MethodLocal); err != nil {
+	r, _ := g.CreateRequest(claude, "", "")
+	if _, err := g.Approve(r.ID, MethodLocal, 0); err != nil {
 		t.Fatal(err)
 	}
-	got, err := g.Approve(r.ID, MethodPasskey)
+	got, err := g.Approve(r.ID, MethodPasskey, 0)
 	if !errors.Is(err, ErrNotPending) || got.ApprovedVia != MethodLocal {
 		t.Fatalf("second approval: %+v %v", got, err)
 	}

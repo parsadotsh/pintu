@@ -1,8 +1,8 @@
-// Pintu: the page for one approval request (/r/<id>), the link Claude
-// shows in the chat. It shows the request and runs a passkey ceremony; the
-// server decides.
+// Pintu: the page for one unlock request (/r/<id>), the link Claude shows
+// in the chat. It shows the request and runs a passkey ceremony; the server
+// decides.
 
-import { $, h, icon, client, say, ago, until, duration, busy, isMobile, keys } from "/assets/ui.js";
+import { $, h, icon, client, say, ago, until, duration, busy, isMobile, keys, idlePick } from "/assets/ui.js";
 import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const id = location.pathname.split("/").filter(Boolean).pop();
@@ -11,6 +11,7 @@ const via = { passkey: "a passkey", totp: "an authenticator code", local: "Touch
 let info = null;
 let poll = null;
 let acting = false;
+let idle = 0; // the idle window chosen when unlocking (seconds)
 
 function serversPhrase(names) {
   if (names.length <= 2) return names.join(" and ");
@@ -36,22 +37,27 @@ function done(kind, title, text) {
 
 function render() {
   const r = info;
+  const c = r.client || "Claude";
   if (r.state === "approved" || r.state === "claimed") {
-    return done("ok", "Already approved", `Request ${r.code} was approved with ${via[r.approved_via] || "another method"}. Claude carries on by itself.`);
+    return done("ok", "Already unlocked", `Request ${r.code} was already approved with ${via[r.approved_via] || "another method"}. ${c} carries on by itself.`);
   }
-  if (r.state === "denied") return done("no", "Denied", `Request ${r.code} was denied. Claude can't use it.`);
-  if (r.state === "expired") return done("no", "Request expired", "This approval link has expired. Ask Claude to start a new session.");
+  if (r.state === "denied") return done("no", "Already denied", `Request ${r.code} was denied. Pintu stayed locked.`);
+  if (r.state === "expired") return done("no", "Request expired", `This unlock link has expired. Ask ${c} to send a new request.`);
 
   show("pending");
   $("p-computer").textContent = r.computer || "your computer";
+  $("p-client").textContent = c;
+  $("p-code-hint").textContent = `Make sure ${c} shows the same code.`;
+  if (!(r.presets || []).includes(idle)) idle = (r.presets || []).includes(r.idle_seconds) ? r.idle_seconds : (r.presets || [0])[0];
   if (r.computer) { $("host").hidden = false; $("host").replaceChildren(icon("laptop"), r.computer); }
   if ($("p-code").dataset.code !== r.code) { $("p-code").dataset.code = r.code; $("p-code").replaceChildren(keys(r.code)); }
   $("p-when").textContent = ago(r.created_at);
-  $("p-fine").replaceChildren(icon("info"), h("span", {}, h("b", {}, "If you approve, "),
-    ((r.tool_servers || []).length ? `Claude can run commands, read or write files, and use ${serversPhrase(r.tool_servers)} with your permissions.` : "Claude can run commands and read or write files with your permissions.") +
-    ` Ends after ${duration(r.idle_seconds)} idle, or ${duration(r.max_seconds)} at most. You can end it anytime.`));
-  if (!$("p-approve").childNodes.length) $("p-approve").replaceChildren(icon("key"), "Approve with passkey");
-  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, r.code), " with Touch ID from the Pintu icon in the menu bar.");
+  $("p-fine").replaceChildren(icon("info"), h("span", {}, h("b", {}, "If you unlock, "),
+    ((r.tool_servers || []).length ? `${c} can run commands, read or write files, and use ${serversPhrase(r.tool_servers)} with your permissions.` : `${c} can run commands and read or write files with your permissions.`) +
+    ` Locks after ${duration(idle)} idle, or ${duration(r.max_seconds)} at most. You can lock anytime.`));
+  $("p-idle").replaceChildren(idlePick(r.presets, idle, (v) => { idle = v; render(); }));
+  if (!$("p-approve").childNodes.length) $("p-approve").replaceChildren(icon("key"), "Unlock with passkey");
+  $("o-touch-text").replaceChildren("Unlock ", h("b", { class: "code-inline" }, r.code), " with Touch ID from the Pintu icon in the menu bar.");
   const reason = $("p-reason");
   reason.textContent = r.reason ? "“" + r.reason + "”" : "";
   reason.hidden = !r.reason;
@@ -59,6 +65,7 @@ function render() {
 
   const canPasskey = r.passkeys && passkeysSupported();
   $("p-approve").hidden = !canPasskey;
+  $("p-idle").hidden = !canPasskey;
 
   // Other ways: Touch ID on the Mac, and (from a computer) the phone, via a
   // QR code of this same page.
@@ -72,7 +79,7 @@ function render() {
   $("ways").hidden = !open;
   $("other-link").hidden = !others || open;
   $("p-deny").className = canPasskey ? "btn large" : "btn";
-  if (!canPasskey && !others) say($("p-note"), "No way to approve is set up yet. Finish setting up Pintu on your computer.", "err");
+  if (!canPasskey && !others) say($("p-note"), "No way to unlock is set up yet. Finish setting up Pintu on your computer.", "err");
   // Without a passkey here, the other ways come first and Deny goes last.
   if (canPasskey) $("p-note").before($("p-actions")); else $("ways").after($("p-actions"));
 }
@@ -82,7 +89,7 @@ async function refresh() {
   try {
     info = await api("info");
   } catch (e) {
-    if (e.status === 404) return done("no", "Request not found", "This approval link isn't valid or has expired. Ask Claude to start a new session.");
+    if (e.status === 404) return done("no", "Request not found", "This unlock link isn't valid or has expired. Ask Claude to send a new request.");
     return; // transient: keep showing what we have
   }
   render();
@@ -96,8 +103,8 @@ $("p-approve").addEventListener("click", () => {
     try {
       const begin = await api("passkey/begin", {});
       const assertion = await usePasskey(begin.options);
-      info = await api("passkey/finish?ceremony=" + encodeURIComponent(begin.ceremony), assertion);
-      done("ok", "Approved", "Claude carries on by itself. You can close this page.");
+      info = await api("passkey/finish?ceremony=" + encodeURIComponent(begin.ceremony) + "&idle=" + idle, assertion);
+      done("ok", "Unlocked", `${info.client || "Claude"} is continuing on its own. Pintu will lock automatically after ${duration(idle || info.idle_seconds)} idle — you can close this page.`);
     } catch (e) {
       if (e.status === 409 || e.status === 404) { acting = false; return refresh(); }
       say($("p-note"), passkeyError(e), "err");
@@ -112,7 +119,7 @@ $("p-deny").addEventListener("click", () => {
   busy($("p-deny"), async () => {
     try {
       info = await api("deny", {});
-      done("no", "Denied", "Claude can't use this request. You can close this page.");
+      done("no", "Denied", "Pintu stayed locked. You can close this page.");
     } catch (e) {
       if (e.status === 409 || e.status === 404) { acting = false; return refresh(); }
       say($("p-note"), e.message, "err");

@@ -13,12 +13,22 @@ import (
 
 	"github.com/parsadotsh/session-gate/internal/audit"
 	"github.com/parsadotsh/session-gate/internal/clientip"
+	"github.com/parsadotsh/session-gate/internal/gate"
 )
 
-// sourceHeader carries the verified client address from the HTTP layer to
-// tool handlers (via mcp.RequestExtra.Header). Any client-supplied value is
+// These carry what the HTTP layer verified to tool handlers (via
+// mcp.RequestExtra.Header): the client address, and the connected app (its
+// OAuth grant) the request comes from. Any client-supplied values are
 // removed first.
-const sourceHeader = "X-Session-Gate-Source"
+const (
+	sourceHeader  = "X-Pintu-Source"
+	appHeader     = "X-Pintu-App"
+	appNameHeader = "X-Pintu-App-Name"
+)
+
+// connectorApp is the app when the connector doesn't use OAuth (a key or
+// the secret URL alone): every client shares it.
+var connectorApp = gate.App{ID: "connector", Name: "Claude"}
 
 // PathPrefix is where the MCP endpoint lives: PathPrefix + <secret>.
 const PathPrefix = "/mcp/"
@@ -49,6 +59,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	app := connectorApp
 	switch creds.Mode {
 	case ModeURL:
 		// The secret path is the only connector credential.
@@ -63,13 +74,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Pintu: sign-in required.", http.StatusUnauthorized)
 			return
 		}
-		if _, err := s.opts.OAuth.Verify(strings.TrimSpace(tok)); err != nil {
+		a, err := s.opts.OAuth.Verify(strings.TrimSpace(tok))
+		if err != nil {
 			s.authFailed(ipKey, "MCP request with an invalid or expired OAuth access token")
 			w.Header().Set("WWW-Authenticate", s.opts.OAuth.Challenge(true))
 			http.Error(w, "Pintu: the access token is invalid or expired.", http.StatusUnauthorized)
 			return
 		}
 		s.keyLockout.Succeed("ip:" + ipKey)
+		app = a
 	default: // ModeKey
 		if !s.checkLockout(w, ipKey) {
 			return
@@ -87,6 +100,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.lastSeen.Store(s.opts.Now().UnixNano())
 	r.Header.Del(sourceHeader)
 	r.Header.Set(sourceHeader, ipKey)
+	r.Header.Del(appHeader)
+	r.Header.Set(appHeader, app.ID)
+	r.Header.Del(appNameHeader)
+	r.Header.Set(appNameHeader, url.QueryEscape(app.Name))
 	s.mcpHandler.ServeHTTP(w, r)
 }
 

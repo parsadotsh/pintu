@@ -14,11 +14,11 @@ func TestLoadCreatesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.IdleTimeout.D() != 60*time.Minute || cfg.Mode != ModeFunnel {
+	if cfg.IdleTimeout.D() != 15*time.Minute || cfg.Mode != ModeFunnel {
 		t.Fatalf("%+v", cfg)
 	}
 	b, _ := os.ReadFile(p)
-	if !strings.Contains(string(b), `"idle_timeout": "1h0m0s"`) {
+	if !strings.Contains(string(b), `"idle_timeout": "15m0s"`) {
 		t.Fatalf("defaults not written:\n%s", b)
 	}
 	again, err := Load(p)

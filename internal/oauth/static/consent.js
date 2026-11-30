@@ -63,6 +63,7 @@ async function refresh() {
   $("d-computer").textContent = info.computer || "";
   $("d-computer-row").hidden = !info.computer;
   if (!$("allow").childNodes.length) $("allow").replaceChildren(icon("key"), "Allow with passkey");
+  for (const id of ["c-client", "c-client2"]) if ($(id)) $(id).textContent = info.client_name || "Claude";
   $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, info.code), " with Touch ID in Pintu or from the Pintu icon in the menu bar.");
   $("o-phone-text").replaceChildren("Scan with your phone to approve ", h("b", { class: "code-inline" }, info.code), " with Face ID or Touch ID.");
 

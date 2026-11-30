@@ -76,7 +76,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// Enrol an authenticator app. Confirm with the previous step's code so
-	// that the current step's code is still fresh for start_session.
+	// that the current step's code is still fresh for unlock.
 	waitForStepMiddle()
 	var begin struct {
 		URI string `json:"uri"`
@@ -99,22 +99,21 @@ func TestEndToEnd(t *testing.T) {
 	cs := connect(t, state.Connector.URL, access)
 
 	// ---- Claude: pre-emptive code ----
-	out := callTool(t, cs, "start_session", map[string]any{"reason": "e2e", "totp_code": totp.CodeAt(secret, now)})
-	tok := regexp.MustCompile(`session_token: (sgs_\w+)`).FindStringSubmatch(out)
-	if tok == nil {
+	out := callTool(t, cs, "unlock", map[string]any{"reason": "e2e", "totp_code": totp.CodeAt(secret, now)})
+	if !strings.Contains(out, "Pintu is unlocked for") {
 		t.Fatalf("pre-emptive code: %s", out)
 	}
-	out = callTool(t, cs, "write_file", map[string]any{"session_token": tok[1], "path": "e2e.txt", "content": "hi from claude"})
+	out = callTool(t, cs, "write_file", map[string]any{"path": "e2e.txt", "content": "hi from claude"})
 	if !strings.Contains(out, "Wrote 14 bytes") {
 		t.Fatal(out)
 	}
-	out = callTool(t, cs, "run_command", map[string]any{"session_token": tok[1], "command": "cat e2e.txt"})
+	out = callTool(t, cs, "run_command", map[string]any{"command": "cat e2e.txt"})
 	if !strings.Contains(out, "Exit code 0") || !strings.Contains(out, "hi from claude") {
 		t.Fatal(out)
 	}
 
 	// Large output is saved to a file, which disappears with the session.
-	out = callTool(t, cs, "run_command", map[string]any{"session_token": tok[1], "command": "seq 1 30000"})
+	out = callTool(t, cs, "run_command", map[string]any{"command": "seq 1 30000"})
 	saved := regexp.MustCompile(`stdout: (\S+\.stdout\.txt)`).FindStringSubmatch(out)
 	if saved == nil || !strings.HasPrefix(saved[1], filepath.Join(dir, "command-output")) {
 		t.Fatalf("no saved output path: %.400s", out)
@@ -122,17 +121,17 @@ func TestEndToEnd(t *testing.T) {
 	if _, err := os.Stat(saved[1]); err != nil {
 		t.Fatal(err)
 	}
-	callTool(t, cs, "end_session", map[string]any{"session_token": tok[1]})
+	callTool(t, cs, "lock", nil)
 	if _, err := os.Stat(saved[1]); !os.IsNotExist(err) {
-		t.Fatalf("saved output survived the end of its session: %v", err)
+		t.Fatalf("saved output survived the lock: %v", err)
 	}
-	out = callTool(t, cs, "start_session", map[string]any{"totp_code": totp.CodeAt(secret, now)})
-	if !strings.Contains(out, "already-used") {
+	out = callTool(t, cs, "unlock", map[string]any{"totp_code": totp.CodeAt(secret, now)})
+	if !strings.Contains(out, "already used") {
 		t.Fatalf("reused code: %s", out)
 	}
 
 	// ---- Claude: pending request approved with (stubbed) Touch ID ----
-	out = callTool(t, cs, "start_session", map[string]any{"reason": "second"})
+	out = callTool(t, cs, "unlock", map[string]any{"reason": "second"})
 	reqID := regexp.MustCompile(`request_id: (req_\w+)`).FindStringSubmatch(out)
 	if reqID == nil || !strings.Contains(out, "Touch ID") || !strings.Contains(out, "authenticator app") {
 		t.Fatalf("pending request: %s", out)
@@ -142,20 +141,20 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("setup page doesn't show the request: %+v", state.Pending)
 	}
 	postJSON(t, setup, base+"/api/requests/"+reqID[1]+"/approve", nil, nil)
-	out = callTool(t, cs, "start_session", map[string]any{"request_id": reqID[1]})
-	tok2 := regexp.MustCompile(`session_token: (sgs_\w+)`).FindStringSubmatch(out)
-	if tok2 == nil || !strings.Contains(out, "Touch ID") {
+	out = callTool(t, cs, "unlock", map[string]any{"request_id": reqID[1]})
+	if !strings.Contains(out, "Pintu is unlocked for") || !strings.Contains(out, "Touch ID") {
 		t.Fatalf("claim after Touch ID: %s", out)
 	}
-	if len(ownerReasons) < 2 || !strings.Contains(ownerReasons[len(ownerReasons)-1], "approve Claude session") {
+	if len(ownerReasons) < 2 || !strings.Contains(ownerReasons[len(ownerReasons)-1], "unlock this computer for") {
 		t.Fatalf("owner prompts: %q", ownerReasons)
 	}
 
-	// ---- restart: sessions survive, nothing else needed ----
+	// ---- restart: the unlock survives, nothing else needed ----
+	unlocks := a.gate.Sessions()
 	a.stop()
 	a = start(t, opts)
-	if _, err := a.gate.Authorize(tok2[1]); err != nil {
-		t.Fatalf("session lost across restart: %v", err)
+	if len(unlocks) != 1 || len(a.gate.Sessions()) != 1 || a.gate.Sessions()[0].ID != unlocks[0].ID {
+		t.Fatalf("unlock lost across restart: %+v → %+v", unlocks, a.gate.Sessions())
 	}
 	if !a.totp.Enrolled() {
 		t.Fatal("TOTP enrolment lost across restart")
@@ -177,7 +176,8 @@ func TestEndToEnd(t *testing.T) {
 	tok3 := tokenRequest(t, oauthIssuer(state.Connector.URL)+"/oauth/token", url.Values{
 		"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {clientID}})
 	cs = connect(t, state.Connector.URL, tok3["access_token"].(string))
-	if out := callTool(t, cs, "start_session", map[string]any{"reason": "after restart"}); !strings.Contains(out, "Approval needed") {
+	// The same connection (grant), so still unlocked.
+	if out := callTool(t, cs, "unlock", map[string]any{"reason": "after restart"}); !strings.Contains(out, "already unlocked") {
 		t.Fatalf("after restart: %s", out)
 	}
 

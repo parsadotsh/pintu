@@ -125,8 +125,8 @@ func Default() Config {
 		Hostname:           RandomHostname(),
 		LocalAddr:          "localhost:8787",
 		ProxyAddr:          "127.0.0.1:8787",
-		IdleTimeout:        Duration(60 * time.Minute),
-		MaxSessionLifetime: Duration(12 * time.Hour),
+		IdleTimeout:        Duration(15 * time.Minute),
+		MaxSessionLifetime: Duration(8 * time.Hour),
 		ApprovalPage:       ApprovalPublic,
 		IPAllowlist:        IPAllowlist{Enabled: false, CIDRs: slices.Clone(AnthropicOutboundCIDRs)},
 		Commands: Commands{
