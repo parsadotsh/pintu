@@ -305,7 +305,8 @@ func TestPendingFlow(t *testing.T) {
 	}
 
 	out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id})
-	if isErr || !strings.Contains(out, "still waiting") {
+	// Still waiting: the link again, in case it never reached the user.
+	if isErr || !strings.Contains(out, "still waiting") || !strings.Contains(out, "https://example.test/r/"+id) || !strings.Contains(out, r.Code) {
 		t.Fatalf("claim while pending: %q", out)
 	}
 

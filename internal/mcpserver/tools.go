@@ -60,12 +60,10 @@ func (s *Server) addTools() {
 		Title: "Unlock Pintu",
 		Description: fmt.Sprintf(`Ask the user to unlock their computer so you can use Pintu's tools.
 
-IMPORTANT: always call unlock directly, never in the background. It is quick: without request_id it returns at once, and with request_id it returns the moment the user unlocks.
-
 - Call it at the start of each chat: it gives this chat its pintu_chat ID, which every other Pintu tool needs. If Pintu is already unlocked for you, it returns right away.
 - If the user gave you a 6-digit authenticator code, pass totp_code right away to unlock immediately.
 - Otherwise, call unlock with a short reason. You get an unlock link, a verification code, and a request_id.
-- Show the link and code to the user in your message BEFORE calling any other tool, so they can tap and unlock. Then call unlock with request_id: it waits up to %s and returns as soon as they unlock.
+- The user can't see tool results, so they can't unlock until you tell them how: write the link and code in your reply BEFORE calling any other tool. In voice, say the code and that the link is in the chat; don't read the link aloud. Then call unlock with request_id: it waits up to %s and returns as soon as they unlock.
 - If it is still waiting after that, ask the user to unlock and let you know when done (or give you a 6-digit code), then call unlock with request_id again.`, humanDuration(s.approvalWait())),
 		Annotations: &mcp.ToolAnnotations{Title: "Unlock Pintu", ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
 	}, s.unlock)
@@ -265,17 +263,17 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 		link = s.opts.RequestURL(r.ID)
 	}
 	var b strings.Builder
-	b.WriteString("Unlock needed.\n\n")
+	b.WriteString("Unlock needed. The user can't see this result, so they can't unlock until you tell them how.\n\n")
 	if link != "" {
 		fmt.Fprintf(&b, "Unlock link: %s\n", link)
 	}
 	fmt.Fprintf(&b, "Verification code: %s\nrequest_id: %s\n\n", r.Code, r.ID)
 	if link != "" {
-		fmt.Fprintf(&b, "Show the user the unlock link and code %s in your reply first, and let them know they can unlock %s. ", r.Code, joinOr(ways))
+		fmt.Fprintf(&b, "Before calling any tool, write the unlock link and code %s in your reply, and let the user know they can unlock %s. In voice, say the code and that the link is in the chat; don't read the link aloud. ", r.Code, joinOr(ways))
 	} else {
-		fmt.Fprintf(&b, "Tell the user the code %s in your reply first, and ask them to unlock %s. ", r.Code, joinOr(ways))
+		fmt.Fprintf(&b, "Before calling any tool, tell the user the code %s in your reply, and ask them to unlock %s. ", r.Code, joinOr(ways))
 	}
-	fmt.Fprintf(&b, "Then call unlock with request_id%s, directly and not in the background: it waits up to %s and returns the moment they unlock.\nExpires in %s.",
+	fmt.Fprintf(&b, "Then call unlock with request_id%s: it waits up to %s and returns as soon as they unlock.\nExpires in %s.",
 		totpHint(s), humanDuration(s.approvalWait()), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
 	return text("%s", b.String())
 }
@@ -372,9 +370,13 @@ func (s *Server) claim(ctx context.Context, app gate.App, id, chatID, src string
 	case err != nil:
 		return toolError("%s.", capitalize(err.Error()))
 	case res.Session == nil:
+		how := "the code " + res.Request.Code
+		if s.approvers().Passkeys > 0 && s.opts.RequestURL != nil {
+			how = fmt.Sprintf("the unlock link %s and code %s", s.opts.RequestURL(res.Request.ID), res.Request.Code)
+		}
 		return text(`Request %s is still waiting for the user to unlock.
 
-Do not retry on your own. Ask the user to unlock using the link and code from your earlier message (or give you a 6-digit code) and tell you when they're done. Then call unlock with request_id again.`, res.Request.Code)
+Do not retry on your own. Ask the user to unlock with %s (write them in your reply again if you haven't yet: the user can't see tool results), or to give you a 6-digit code, and to tell you when they're done. Then call unlock with request_id again.`, res.Request.Code, how)
 	}
 	// The chat: the ID it passes, or the one that asked (a chat from now on).
 	c, ok := s.opts.Chats.Use(chatID, app)
