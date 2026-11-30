@@ -269,8 +269,9 @@ function dayLabel(d) {
 }
 
 // activityRows renders audit entries, grouped by day. lastDay carries the
-// current day across pages ("Show older").
-export function activityRows(items, state = { lastDay: "" }) {
+// current day across pages ("Show older"). chats names the chats (id →
+// title): a tool call shows which chat made it.
+export function activityRows(items, state = { lastDay: "" }, chats = {}) {
   const out = [];
   // An approval followed by its unlock reads as one event.
   const unlocked = new Set(items.filter((e) => e.event === "session_started" && e.request_id).map((e) => e.request_id));
@@ -300,6 +301,8 @@ export function activityRows(items, state = { lastDay: "" }) {
     if (e.detail && e.detail.timed_out) meta.push("timed out");
     if (e.detail && e.detail.error) meta.push(e.detail.error);
     if (e.duration_ms >= 1000) meta.push((e.duration_ms / 1000).toFixed(1) + " s");
+    const chat = e.tool && e.detail && e.detail.chat ? chats[e.detail.chat] : undefined;
+    if (chat !== undefined) meta.unshift(chat || "Untitled chat");
     out.push(h("div", { class: "row" + (bad ? " bad" : "") },
       h("div", { class: "when" }, clock(e.time)),
       h("div", { class: "what" }, what, meta.length ? h("div", { class: "meta" }, meta.join(" · ")) : null)));

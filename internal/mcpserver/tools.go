@@ -2,14 +2,18 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/chats"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/tools"
 )
@@ -18,23 +22,29 @@ type unlockIn struct {
 	Reason    string `json:"reason,omitempty" jsonschema:"One short sentence shown to the user when they unlock, saying what you want to do."`
 	TOTPCode  string `json:"totp_code,omitempty" jsonschema:"A 6-digit code the user gave you from their authenticator app. With a valid code Pintu unlocks immediately."`
 	RequestID string `json:"request_id,omitempty" jsonschema:"The request_id from an earlier unlock call. With it, unlock waits until the user unlocks (or denies)."`
+	PintuChat string `json:"pintu_chat,omitempty" jsonschema:"This chat's ID, if an earlier unlock already gave it one."`
 }
 
-type lockIn struct{}
+type lockIn struct {
+	PintuChat string `json:"pintu_chat,omitempty" jsonschema:"This chat's ID."`
+}
 
 type runCommandIn struct {
+	PintuChat      string `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
 	Command        string `json:"command" jsonschema:"Shell command line. Runs in the user's login shell with no stdin (interactive prompts will not work)."`
 	Cwd            string `json:"cwd,omitempty" jsonschema:"Working directory: absolute, ~/..., or relative to the home directory. Default: the home directory."`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"Kill the command after this many seconds. Default 60."`
 }
 
 type readFileIn struct {
-	Path     string `json:"path" jsonschema:"File path: absolute, ~/..., or relative to the home directory."`
-	Offset   int64  `json:"offset,omitempty" jsonschema:"Byte offset to start reading from. Default 0."`
-	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"Maximum number of bytes to return."`
+	PintuChat string `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
+	Path      string `json:"path" jsonschema:"File path: absolute, ~/..., or relative to the home directory."`
+	Offset    int64  `json:"offset,omitempty" jsonschema:"Byte offset to start reading from. Default 0."`
+	MaxBytes  int    `json:"max_bytes,omitempty" jsonschema:"Maximum number of bytes to return."`
 }
 
 type writeFileIn struct {
+	PintuChat  string `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
 	Path       string `json:"path" jsonschema:"File path: absolute, ~/..., or relative to the home directory."`
 	Content    string `json:"content" jsonschema:"The content to write."`
 	Encoding   string `json:"encoding,omitempty" jsonschema:"utf-8 (default) or base64 for binary content."`
@@ -45,12 +55,12 @@ type writeFileIn struct {
 func (s *Server) addTools() {
 	tc := s.opts.Tools.Config()
 
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:  "unlock",
 		Title: "Unlock Pintu",
 		Description: fmt.Sprintf(`Ask the user to unlock their computer so you can use Pintu's tools.
 
-- If Pintu is already unlocked for you, this succeeds right away.
+- Call it at the start of each chat: it gives this chat its pintu_chat ID, which every other Pintu tool needs. If Pintu is already unlocked for you, it returns right away.
 - If the user gave you a 6-digit authenticator code, pass totp_code right away to unlock immediately.
 - Otherwise, call unlock with a short reason. You get an unlock link, a verification code, and a request_id.
 - Show the link and code to the user in your message BEFORE calling any other tool, so they can tap and unlock. Then call unlock with request_id: it waits up to %s and returns as soon as they unlock.
@@ -58,14 +68,14 @@ func (s *Server) addTools() {
 		Annotations: &mcp.ToolAnnotations{Title: "Unlock Pintu", ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
 	}, s.unlock)
 
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "lock",
 		Title:       "Lock Pintu",
 		Description: "Lock Pintu right away when you are done using the user's computer.",
 		Annotations: &mcp.ToolAnnotations{Title: "Lock Pintu", DestructiveHint: ptr(false), IdempotentHint: true, OpenWorldHint: ptr(false)},
 	}, s.lock)
 
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:  "run_command",
 		Title: "Run a command",
 		Description: fmt.Sprintf(`Run a shell command on the user's computer and return its exit code, stdout, and stderr. Always tell the user which command you ran.
@@ -78,19 +88,57 @@ func (s *Server) addTools() {
 		Annotations: &mcp.ToolAnnotations{Title: "Run a command", DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
 	}, s.runCommand)
 
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "read_file",
 		Title:       "Read a file",
 		Description: fmt.Sprintf(`Read a file on the user's computer. Always tell the user which file you read. Text is returned as UTF-8; binary files are base64-encoded. Returns up to %d KB per call; if truncated, call again with the returned offset.`, tc.MaxReadBytes/1000),
 		Annotations: &mcp.ToolAnnotations{Title: "Read a file", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, s.readFile)
 
-	mcp.AddTool(s.mcp, &mcp.Tool{
+	addTool(s, &mcp.Tool{
 		Name:        "write_file",
 		Title:       "Write a file",
 		Description: fmt.Sprintf(`Write a file on the user's computer (up to %d MB). Always tell the user which file you changed. Default mode "overwrite" replaces the file atomically and keeps its permissions. Symlinks write to their target.`, tc.MaxWriteBytes>>20),
 		Annotations: &mcp.ToolAnnotations{Title: "Write a file", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
 	}, s.writeFile)
+}
+
+// addTool registers a built-in tool. As with mcp.AddTool, its input schema
+// is inferred from In (pintu_chat is required there); but Pintu checks the
+// arguments itself, so that a call without pintu_chat, or while Pintu is
+// locked, gets Pintu's own explanation rather than a schema error.
+func addTool[In any](s *Server, t *mcp.Tool, h func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, any, error)) {
+	schema, err := jsonschema.For[In](nil)
+	if err != nil {
+		panic(err)
+	}
+	t.InputSchema = schema
+	lax := *schema
+	lax.Required = slices.DeleteFunc(slices.Clone(schema.Required), func(n string) bool { return n == "pintu_chat" })
+	resolved, err := lax.Resolve(nil)
+	if err != nil {
+		panic(err)
+	}
+	s.mcp.AddTool(t, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args any = map[string]any{}
+		if raw := req.Params.Arguments; len(raw) > 0 {
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return toolError("The arguments aren't a JSON object."), nil
+			}
+		}
+		if args == nil {
+			args = map[string]any{}
+		}
+		if err := resolved.Validate(&args); err != nil {
+			return toolError("Invalid arguments: %v.", err), nil
+		}
+		var in In
+		if b, err := json.Marshal(args); err != nil || json.Unmarshal(b, &in) != nil {
+			return toolError("Invalid arguments."), nil
+		}
+		res, _, err := h(ctx, req, in)
+		return res, err
+	})
 }
 
 // ---- unlock / lock ----
@@ -101,13 +149,14 @@ func (s *Server) unlock(ctx context.Context, req *mcp.CallToolRequest, in unlock
 	code := strings.TrimSpace(in.TOTPCode)
 	if id == "" {
 		if sess, ok := s.opts.Gate.Unlocked(app.ID); ok {
-			return text("Pintu is already unlocked for %s (locks after %s idle, %s left). Go ahead and use any tool.",
-				app.Name, humanDuration(time.Duration(sess.IdleSeconds)*time.Second), humanDuration(time.Until(sess.EndsAt).Round(time.Minute))), nil, nil
+			c := s.chatFor(app, in.PintuChat, in.Reason)
+			return text("Pintu is already unlocked for %s (locks after %s idle, %s left).\n\n%s\n\nGo ahead and use any tool.",
+				app.Name, humanDuration(time.Duration(sess.IdleSeconds)*time.Second), humanDuration(time.Until(sess.EndsAt).Round(time.Minute)), chatLine(c)), nil, nil
 		}
 		if code != "" {
-			return s.unlockWithCode(app, in.Reason, code, src), nil, nil
+			return s.unlockWithCode(app, in.Reason, in.PintuChat, code, src), nil, nil
 		}
-		return s.newRequest(app, in.Reason, src), nil, nil
+		return s.newRequest(app, in.Reason, in.PintuChat, src), nil, nil
 	}
 	// A request belongs to the app that made it.
 	if r, ok := s.opts.Gate.Request(id); !ok || r.App.ID != app.ID {
@@ -118,7 +167,7 @@ func (s *Server) unlock(ctx context.Context, req *mcp.CallToolRequest, in unlock
 			return res, nil, nil
 		}
 	}
-	return s.claim(ctx, app, id, src), nil, nil
+	return s.claim(ctx, app, id, in.PintuChat, src), nil, nil
 }
 
 // checkCode verifies a TOTP code under the global lockout. It returns nil
@@ -156,7 +205,7 @@ const wrongCode = "That code didn't work (it may be wrong, expired, or already u
 
 // unlockWithCode unlocks immediately with an authenticator code given up
 // front. No request is created and no notification is sent.
-func (s *Server) unlockWithCode(app gate.App, reason, code, src string) *mcp.CallToolResult {
+func (s *Server) unlockWithCode(app gate.App, reason, chatID, code, src string) *mcp.CallToolResult {
 	if res := s.checkCode(code, src, "unlock"); res != nil {
 		if textOf(res) == "Wrong code." {
 			return toolError(wrongCode)
@@ -167,7 +216,7 @@ func (s *Server) unlockWithCode(app gate.App, reason, code, src string) *mcp.Cal
 	if err != nil {
 		return toolError("%s.", capitalize(err.Error()))
 	}
-	return s.unlocked(app, sess, "", src)
+	return s.unlocked(app, sess, "", s.chatFor(app, chatID, reason), src)
 }
 
 func textOf(r *mcp.CallToolResult) string {
@@ -180,7 +229,7 @@ func textOf(r *mcp.CallToolResult) string {
 	return b.String()
 }
 
-func (s *Server) newRequest(app gate.App, reason, src string) *mcp.CallToolResult {
+func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallToolResult {
 	ap := s.approvers()
 	ways := s.approvalWays(ap)
 	if len(ways) == 0 {
@@ -193,10 +242,15 @@ func (s *Server) newRequest(app gate.App, reason, src string) *mcp.CallToolResul
 	if err != nil {
 		return toolError("%s. Do not retry automatically.", capitalize(err.Error()))
 	}
+	// The chat that asked: it gets its ID once unlocked.
+	c := s.chatFor(app, chatID, reason)
+	s.reqMu.Lock()
+	s.reqChat[r.ID] = c.ID
+	s.reqMu.Unlock()
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventSessionRequested, Outcome: audit.OutcomeOK, RequestID: r.ID, Source: src,
 		Summary: fmt.Sprintf("%s asked to unlock (%s): %s", app.Name, r.Code, orDash(r.Reason)),
-		Detail:  map[string]any{"code": r.Code, "reason": r.Reason, "app": app.Name},
+		Detail:  map[string]any{"code": r.Code, "reason": r.Reason, "app": app.Name, "chat": c.ID},
 	})
 	link := ""
 	if ap.Passkeys > 0 && s.opts.RequestURL != nil {
@@ -289,7 +343,7 @@ func (s *Server) approveWithCode(id, code, src string) *mcp.CallToolResult {
 	return nil
 }
 
-func (s *Server) claim(ctx context.Context, app gate.App, id, src string) *mcp.CallToolResult {
+func (s *Server) claim(ctx context.Context, app gate.App, id, chatID, src string) *mcp.CallToolResult {
 	if r, ok := s.opts.Gate.Request(id); ok && r.State == gate.StatePending && s.approvalWait() > 0 {
 		wctx, cancel := context.WithTimeout(ctx, s.approvalWait())
 		s.opts.Gate.Wait(wctx, id)
@@ -308,35 +362,48 @@ func (s *Server) claim(ctx context.Context, app gate.App, id, src string) *mcp.C
 
 Do not retry on your own. Ask the user to unlock using the link and code from your earlier message (or give you a 6-digit code) and tell you when they're done. Then call unlock with request_id again.`, res.Request.Code)
 	}
-	if !res.Started {
-		return text("Pintu is unlocked for %s. Go ahead and use any tool.", app.Name)
+	// The chat: the ID it passes, or the one that asked.
+	if _, ok := s.opts.Chats.Use(chatID, app); !ok {
+		s.reqMu.Lock()
+		chatID = s.reqChat[id]
+		s.reqMu.Unlock()
 	}
-	return s.unlocked(app, *res.Session, res.Request.ID, src)
+	c := s.chatFor(app, chatID, res.Request.Reason)
+	if !res.Started {
+		return text("Pintu is unlocked for %s.\n\n%s\n\nGo ahead and use any tool.", app.Name, chatLine(c))
+	}
+	return s.unlocked(app, *res.Session, res.Request.ID, c, src)
 }
 
 // unlocked tells Claude it can go ahead, and records the unlock.
-func (s *Server) unlocked(app gate.App, sess gate.Session, requestID, src string) *mcp.CallToolResult {
+func (s *Server) unlocked(app gate.App, sess gate.Session, requestID string, c chats.Chat, src string) *mcp.CallToolResult {
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventSessionStarted, Outcome: audit.OutcomeOK, RequestID: requestID, SessionID: sess.ID, Source: src,
 		Summary: fmt.Sprintf("Unlocked for %s (approved %s)", app.Name, sess.ApprovedVia.Describe()),
-		Detail:  map[string]any{"code": sess.RequestCode, "reason": sess.Reason, "approved_via": string(sess.ApprovedVia), "app": app.Name},
+		Detail:  map[string]any{"code": sess.RequestCode, "reason": sess.Reason, "approved_via": string(sess.ApprovedVia), "app": app.Name, "chat": c.ID},
 	})
 	return text(`Pintu is unlocked for %s (approved %s).
 
-You can now call run_command, read_file, write_file, and any enabled MCP tools directly, no token needed. Locks automatically after %s idle, at most %s (%s), or when locked by the user. Call lock when you're done.`,
-		app.Name, sess.ApprovedVia.Describe(), humanDuration(time.Duration(sess.IdleSeconds)*time.Second),
+%s
+
+You can now call run_command, read_file, write_file, and any enabled MCP tools. Locks automatically after %s idle, at most %s (%s), or when locked by the user. Call lock when you're done.`,
+		app.Name, sess.ApprovedVia.Describe(), chatLine(c), humanDuration(time.Duration(sess.IdleSeconds)*time.Second),
 		humanDuration(s.opts.Gate.Config().MaxLifetime), sess.EndsAt.UTC().Format("2006-01-02 15:04 UTC"))
 }
 
-func (s *Server) lock(ctx context.Context, req *mcp.CallToolRequest, _ lockIn) (*mcp.CallToolResult, any, error) {
+func (s *Server) lock(ctx context.Context, req *mcp.CallToolRequest, in lockIn) (*mcp.CallToolResult, any, error) {
 	app := appOf(req)
 	sess, ok := s.opts.Gate.Lock(app.ID)
 	if !ok {
 		return text("Pintu was already locked."), nil, nil
 	}
+	d := map[string]any{"app": app.Name}
+	if c, ok := s.opts.Chats.Use(in.PintuChat, app); ok {
+		d["chat"] = c.ID
+	}
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventSessionEnded, Outcome: audit.OutcomeOK, SessionID: sess.ID, Source: source(req),
-		Summary: app.Name + " locked Pintu",
+		Summary: app.Name + " locked Pintu", Detail: d,
 	})
 	return text("Pintu is now locked for %s.", app.Name), nil, nil
 }
@@ -344,7 +411,7 @@ func (s *Server) lock(ctx context.Context, req *mcp.CallToolRequest, _ lockIn) (
 // ---- run_command / read_file / write_file ----
 
 func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in runCommandIn) (*mcp.CallToolResult, any, error) {
-	sess, deny := s.authorize(req, "run_command", "Ran", truncate(in.Command, 120))
+	cl, deny := s.authorize(req, "run_command", "Ran", truncate(in.Command, 120), in.PintuChat)
 	if deny != nil {
 		return deny, nil, nil
 	}
@@ -355,12 +422,12 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 		asked = s.opts.Tools.Config().DefaultTimeout
 	}
 	timeout = s.capTimeout(timeout)
-	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, timeout, sess.ID)
+	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, timeout, cl.sess.ID)
 	entry := audit.Entry{
-		Event: audit.EventToolCall, Tool: "run_command", SessionID: sess.ID, Source: source(req),
+		Event: audit.EventToolCall, Tool: "run_command", SessionID: cl.sess.ID, Source: source(req),
 		Summary:    truncate(in.Command, 300),
 		DurationMS: time.Since(start).Milliseconds(),
-		Detail:     map[string]any{"command": truncate(in.Command, 4000), "cwd": in.Cwd},
+		Detail:     map[string]any{"command": truncate(in.Command, 4000), "cwd": in.Cwd, "chat": cl.chat},
 	}
 	if err != nil {
 		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
@@ -445,14 +512,14 @@ func humanBytes(n int) string {
 }
 
 func (s *Server) readFile(ctx context.Context, req *mcp.CallToolRequest, in readFileIn) (*mcp.CallToolResult, any, error) {
-	sess, deny := s.authorize(req, "read_file", "Read", in.Path)
+	cl, deny := s.authorize(req, "read_file", "Read", in.Path, in.PintuChat)
 	if deny != nil {
 		return deny, nil, nil
 	}
 	res, err := s.opts.Tools.ReadFile(in.Path, in.Offset, in.MaxBytes)
 	entry := audit.Entry{
-		Event: audit.EventToolCall, Tool: "read_file", SessionID: sess.ID, Source: source(req),
-		Summary: "read " + in.Path, Detail: map[string]any{"path": in.Path, "offset": in.Offset},
+		Event: audit.EventToolCall, Tool: "read_file", SessionID: cl.sess.ID, Source: source(req),
+		Summary: "read " + in.Path, Detail: map[string]any{"path": in.Path, "offset": in.Offset, "chat": cl.chat},
 	}
 	if err != nil {
 		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
@@ -480,14 +547,14 @@ func (s *Server) readFile(ctx context.Context, req *mcp.CallToolRequest, in read
 }
 
 func (s *Server) writeFile(ctx context.Context, req *mcp.CallToolRequest, in writeFileIn) (*mcp.CallToolResult, any, error) {
-	sess, deny := s.authorize(req, "write_file", "Wrote", in.Path)
+	cl, deny := s.authorize(req, "write_file", "Wrote", in.Path, in.PintuChat)
 	if deny != nil {
 		return deny, nil, nil
 	}
 	res, err := s.opts.Tools.WriteFile(in.Path, in.Content, in.Encoding, in.Mode, in.CreateDirs)
 	entry := audit.Entry{
-		Event: audit.EventToolCall, Tool: "write_file", SessionID: sess.ID, Source: source(req),
-		Summary: "write " + in.Path, Detail: map[string]any{"path": in.Path, "mode": orDefault(in.Mode, tools.ModeOverwrite)},
+		Event: audit.EventToolCall, Tool: "write_file", SessionID: cl.sess.ID, Source: source(req),
+		Summary: "write " + in.Path, Detail: map[string]any{"path": in.Path, "mode": orDefault(in.Mode, tools.ModeOverwrite), "chat": cl.chat},
 	}
 	if err != nil {
 		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()

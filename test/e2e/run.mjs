@@ -253,14 +253,16 @@ async function main() {
     await shot(p1, "request-phone-approved");
     res = await waitClaim;
     assert.ok(res.text.startsWith("Pintu is unlocked for Claude (approved with a passkey)") && /after 1 hour idle/.test(res.text), "claim after approval: " + res.text);
+    const chat = res.text.match(/pintu_chat: (\S+)/)?.[1];
+    assert.ok(chat, "the chat's ID: " + res.text);
     ok("unlock(request_id) returned as soon as the phone approved, with the chosen hour");
 
     // Some activity: no token anywhere.
-    await claude.call("run_command", { command: "ls ~/Desktop | head -5" });
-    await claude.call("run_command", { command: "git status --short" , cwd: root });
-    await claude.call("read_file", { path: join(root, "README.md"), max_bytes: 200 });
-    await claude.call("write_file", { path: join(hs.dir, "note.txt"), content: "hello\n" });
-    await claude.call("run_command", { command: "false" });
+    await claude.call("run_command", { pintu_chat: chat, command: "ls ~/Desktop | head -5" });
+    await claude.call("run_command", { pintu_chat: chat, command: "git status --short" , cwd: root });
+    await claude.call("read_file", { pintu_chat: chat, path: join(root, "README.md"), max_bytes: 200 });
+    await claude.call("write_file", { pintu_chat: chat, path: join(hs.dir, "note.txt"), content: "hello\n" });
+    await claude.call("run_command", { pintu_chat: chat, command: "false" });
     // Once unlocked, the window shows it, with what Claude did.
     await mac.waitForSelector(".counters");
     await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length >= 7);
@@ -268,13 +270,26 @@ async function main() {
     assert.deepEqual(counts, ["3", "1", "1"], "unlock counters: 3 commands, 1 read, 1 write");
     await shot(mac, "dashboard-session");
     ok("the unlock's own ledger and counters");
+    // A second chat while Claude is unlocked: its own ID at once, its own log.
+    res = await claude.call("unlock", { reason: "Clean up Downloads" });
+    const chat2 = res.text.match(/pintu_chat: (\S+)/)?.[1];
+    assert.ok(res.text.startsWith("Pintu is already unlocked for Claude") && chat2 && chat2 !== chat, res.text);
+    await claude.call("run_command", { pintu_chat: chat2, command: "ls ~/Downloads | head -3" });
+    res = await claude.call("run_command", { command: "id" });
+    assert.ok(res.isError && res.text.startsWith("This tool needs pintu_chat"), "no chat ID: " + res.text);
+    await mac.waitForSelector('.navi:has-text("Clean up Downloads")');
+    await mac.click('.navi:has-text("Clean up Downloads")');
+    await mac.waitForSelector('.log-tbl .tr code:text("ls ~/Downloads | head -3")');
+    assert.equal(await mac.locator(".log-tbl .tr").count(), 1, "only this chat's activity");
+    await shot(mac, "dashboard-chat");
+    ok("each chat gets its own ID and its own log; a call without one is told how");
     await mac.click('.navi:has-text("All activity")');
     await mac.waitForSelector(".log-tbl .tr code");
     await shot(mac, "dashboard-activity");
     await mac.click('.seg >> text=Commands');
     await mac.waitForFunction(() => [...document.querySelectorAll(".log-tbl .tr .c-act")].every((e) => e.textContent.trim() === "Ran" || e.textContent.trim() === "Refused"));
-    // Three ran; the one tried while locked shows as refused.
-    assert.deepEqual((await mac.locator(".log-tbl .tr .c-act").allTextContents()).map((t) => t.trim()), ["Ran", "Ran", "Ran", "Refused"]);
+    // Four ran; the one tried while locked shows as refused.
+    assert.deepEqual((await mac.locator(".log-tbl .tr .c-act").allTextContents()).map((t) => t.trim()), ["Ran", "Ran", "Ran", "Ran", "Refused"]);
     await mac.fill("#all-search", "git status");
     await mac.waitForFunction(() => document.querySelectorAll(".log-tbl .tr").length === 1);
     await shot(mac, "dashboard-activity-filtered");
@@ -287,7 +302,7 @@ async function main() {
     await panel.click(".mod.sessions >> text=Lock now");
     await panel.waitForSelector(".mod.locked");
     await shot(panel, "panel-locked", { full: false });
-    res = await claude.call("read_file", { path: "x" });
+    res = await claude.call("read_file", { pintu_chat: chat, path: "x" });
     assert.ok(res.isError && res.text.startsWith("Pintu is locked for Claude."), res.text);
     ok("locked from the panel; Claude is refused at once");
     await panel.close();
@@ -361,7 +376,7 @@ async function main() {
     await shot(p3, "phone-locked-door");
     await p3.click("#door >> text=Unlock for Claude");
     await p3.waitForSelector("#door >> text=Unlocked for Claude");
-    res = await claude.call("run_command", { command: "echo from the phone" });
+    res = await claude.call("run_command", { pintu_chat: chat, command: "echo from the phone" });
     assert.ok(!res.isError, res.text);
     ok("locked and unlocked from the phone; Claude follows");
 
@@ -457,10 +472,10 @@ async function main() {
     await mac.waitForSelector("text=Claude hasn't picked up", { state: "detached", timeout: 8000 });
     ok("the refresh note goes away once Claude lists the tools");
     // Claude uses a routed tool while unlocked; locked, it can't.
-    res = await claude.call("post_message", { channel: "pintu", text: "Deploy is done" });
+    res = await claude.call("post_message", { pintu_chat: chat, channel: "pintu", text: "Deploy is done" });
     assert.ok(!res.isError && res.text === "Posted to #pintu: Deploy is done", res.text);
     await claude.call("lock", {});
-    res = await claude.call("list_channels", {});
+    res = await claude.call("list_channels", { pintu_chat: chat });
     assert.ok(res.isError && res.text.startsWith("Pintu is locked for Claude."), "locked, no call: " + res.text);
     await mac.click('.navi:has-text("All activity")');
     await mac.click(".seg >> text=Tools");

@@ -146,7 +146,8 @@ func call(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any)
 var reqIDRe = regexp.MustCompile(`request_id: (req_[a-z0-9]+)`)
 
 // startApproved asks to unlock, approves it with a passkey, and claims it.
-func (e *env) startApproved(cs *mcp.ClientSession) {
+// It returns the chat's ID (pintu_chat).
+func (e *env) startApproved(cs *mcp.ClientSession) string {
 	e.t.Helper()
 	out, isErr := call(e.t, cs, "unlock", map[string]any{"reason": "testing"})
 	m := reqIDRe.FindStringSubmatch(out)
@@ -157,10 +158,14 @@ func (e *env) startApproved(cs *mcp.ClientSession) {
 		e.t.Fatal(err)
 	}
 	out, isErr = call(e.t, cs, "unlock", map[string]any{"request_id": m[1]})
-	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude") {
+	c := chatRe.FindStringSubmatch(out)
+	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude") || c == nil {
 		e.t.Fatalf("claim: %q", out)
 	}
+	return c[1]
 }
+
+var chatRe = regexp.MustCompile(`pintu_chat: (c[a-z2-7]+)`)
 
 func get(t *testing.T, url string, h map[string]string) int {
 	t.Helper()
@@ -306,14 +311,22 @@ func TestPendingFlow(t *testing.T) {
 
 	e.gate.Approve(id, gate.MethodPasskey, 0)
 	out, _ = call(t, cs, "unlock", map[string]any{"request_id": id})
-	if !strings.Contains(out, "Pintu is unlocked for Claude (approved with a passkey)") || !strings.Contains(out, "no token needed") || !strings.Contains(out, "after 15 minutes idle") {
+	chat := chatRe.FindStringSubmatch(out)
+	if !strings.Contains(out, "Pintu is unlocked for Claude (approved with a passkey)") || chat == nil || !strings.Contains(out, "never mention it to the user") || !strings.Contains(out, "after 15 minutes idle") {
 		t.Fatalf("claim: %q", out)
 	}
-	// Claiming again, or asking again, just says it's unlocked.
-	if out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id}); isErr || !strings.Contains(out, "Pintu is unlocked for Claude") {
+	// The chat that asked is titled with its reason.
+	if c, ok := e.srv.opts.Chats.Get(chat[1]); !ok || c.Title != "fix the build" {
+		t.Fatalf("chat: %+v", c)
+	}
+	// Claiming again gives the same chat; asking again from another chat
+	// (no pintu_chat) gives it its own, without a request.
+	if out, isErr = call(t, cs, "unlock", map[string]any{"request_id": id}); isErr || !strings.Contains(out, "Pintu is unlocked for Claude") || !strings.Contains(out, chat[1]) {
 		t.Fatalf("second claim: %q", out)
 	}
-	if out, isErr = call(t, cs, "unlock", map[string]any{"reason": "more"}); isErr || !strings.HasPrefix(out, "Pintu is already unlocked for Claude (locks after 15 minutes idle") {
+	out, isErr = call(t, cs, "unlock", map[string]any{"reason": "more"})
+	other := chatRe.FindStringSubmatch(out)
+	if isErr || !strings.HasPrefix(out, "Pintu is already unlocked for Claude (locks after 15 minutes idle") || other == nil || other[1] == chat[1] {
 		t.Fatalf("unlock while unlocked: %q", out)
 	}
 	if len(e.gate.Pending()) != 0 {
@@ -408,22 +421,22 @@ func TestRunCommandAndFiles(t *testing.T) {
 	}
 	e := newEnv(t, nil)
 	cs := e.authed()
-	e.startApproved(cs)
+	chat := e.startApproved(cs)
 
-	out, isErr := call(t, cs, "run_command", map[string]any{"command": "echo hi; echo oops >&2; exit 2"})
+	out, isErr := call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "echo hi; echo oops >&2; exit 2"})
 	if isErr || !strings.Contains(out, "Exit code 2") || !strings.Contains(out, "stdout (3 bytes):\nhi\n") || !strings.Contains(out, "oops") {
 		t.Fatalf("run_command: %q", out)
 	}
 
-	out, isErr = call(t, cs, "write_file", map[string]any{"path": "notes/a.txt", "content": "hello", "create_dirs": true})
+	out, isErr = call(t, cs, "write_file", map[string]any{"pintu_chat": chat, "path": "notes/a.txt", "content": "hello", "create_dirs": true})
 	if isErr || !strings.Contains(out, "Wrote 5 bytes") || !strings.Contains(out, "(new file)") {
 		t.Fatalf("write_file: %q", out)
 	}
-	out, isErr = call(t, cs, "read_file", map[string]any{"path": "~/notes/a.txt"})
+	out, isErr = call(t, cs, "read_file", map[string]any{"pintu_chat": chat, "path": "~/notes/a.txt"})
 	if isErr || !strings.HasSuffix(out, ":\nhello") {
 		t.Fatalf("read_file: %q", out)
 	}
-	out, isErr = call(t, cs, "read_file", map[string]any{"path": "missing"})
+	out, isErr = call(t, cs, "read_file", map[string]any{"pintu_chat": chat, "path": "missing"})
 	if !isErr || !strings.Contains(out, "no such file") {
 		t.Fatalf("read missing: %q", out)
 	}
@@ -447,7 +460,7 @@ func TestRunCommandAndFiles(t *testing.T) {
 	if out, _ = call(t, cs, "lock", nil); out != "Pintu was already locked." {
 		t.Fatalf("lock again: %q", out)
 	}
-	out, isErr = call(t, cs, "run_command", map[string]any{"command": "id"})
+	out, isErr = call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "id"})
 	if !isErr || !strings.HasPrefix(out, "Pintu is locked for Claude.") {
 		t.Fatalf("after lock: %q", out)
 	}
@@ -456,9 +469,9 @@ func TestRunCommandAndFiles(t *testing.T) {
 func TestLockedByOwner(t *testing.T) {
 	e := newEnv(t, nil)
 	cs := e.authed()
-	e.startApproved(cs)
+	chat := e.startApproved(cs)
 	e.gate.RevokeAll()
-	out, isErr := call(t, cs, "run_command", map[string]any{"command": "id"})
+	out, isErr := call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "id"})
 	if !isErr || !strings.HasPrefix(out, "Pintu is locked for Claude.") {
 		t.Fatalf("%q", out)
 	}
@@ -544,13 +557,14 @@ func TestPreemptiveCodeUnlocksImmediately(t *testing.T) {
 	}
 	cs := e.authed()
 	out, isErr := call(t, cs, "unlock", map[string]any{"reason": "voice chat", "totp_code": "123456"})
-	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude (approved with an authenticator code)") {
+	chat := chatRe.FindStringSubmatch(out)
+	if isErr || !strings.Contains(out, "Pintu is unlocked for Claude (approved with an authenticator code)") || chat == nil {
 		t.Fatalf("%q", out)
 	}
 	if created != 0 || len(e.gate.Pending()) != 0 {
 		t.Fatal("a pre-emptive code must not create a pending request (or send a push)")
 	}
-	if out, isErr := call(t, cs, "read_file", map[string]any{"path": "nope"}); !isErr || !strings.Contains(out, "no such file") {
+	if out, isErr := call(t, cs, "read_file", map[string]any{"pintu_chat": chat[1], "path": "nope"}); !isErr || !strings.Contains(out, "no such file") {
 		t.Fatalf("still locked: %q", out)
 	}
 	// Replay: the same code again is rejected (the fake verifier tracks use).
@@ -652,8 +666,8 @@ func TestLargeOutputIsSavedAndReadable(t *testing.T) {
 	}
 	e := newEnv(t, nil)
 	cs := e.authed()
-	e.startApproved(cs)
-	out, isErr := call(t, cs, "run_command", map[string]any{"command": "seq 1 30000"})
+	chat := e.startApproved(cs)
+	out, isErr := call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "seq 1 30000"})
 	m := regexp.MustCompile(`stdout: (\S+\.stdout\.txt)`).FindStringSubmatch(out)
 	if isErr || m == nil || !strings.Contains(out, "only the start and end are shown") || !strings.Contains(out, "\n30000\n") {
 		t.Fatalf("%.600s", out)
@@ -662,11 +676,11 @@ func TestLargeOutputIsSavedAndReadable(t *testing.T) {
 		t.Fatalf("inline output too large: %d bytes", len(out))
 	}
 	// Claude can page through the saved file and grep it.
-	out, isErr = call(t, cs, "read_file", map[string]any{"path": m[1], "offset": 0, "max_bytes": 20})
+	out, isErr = call(t, cs, "read_file", map[string]any{"pintu_chat": chat, "path": m[1], "offset": 0, "max_bytes": 20})
 	if isErr || !strings.Contains(out, ":\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n") || !strings.Contains(out, "offset=20") {
 		t.Fatalf("read_file on saved output: %q", out)
 	}
-	out, _ = call(t, cs, "run_command", map[string]any{"command": "grep -c . " + m[1]})
+	out, _ = call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "grep -c . " + m[1]})
 	if !strings.Contains(out, "30000\n") {
 		t.Fatalf("grep on saved output: %q", out)
 	}
@@ -779,5 +793,52 @@ func TestUnlockIsPerApp(t *testing.T) {
 	}
 	if _, ok := e.gate.Unlocked("grant_claude"); !ok {
 		t.Fatal("ChatGPT's lock locked Claude")
+	}
+}
+
+// Every tool needs the chat's ID (pintu_chat), which only unlock gives out:
+// it groups the activity log. It isn't a key: access is per app.
+func TestChatIDs(t *testing.T) {
+	e := newEnv(t, func(o *Options) {
+		o.Credentials = func() Credentials { return Credentials{PathSecret: testSecret, Mode: ModeOAuth} }
+		o.OAuth = fakeOAuth{"sga_claude": {ID: "grant_claude", Name: "Claude"}, "sga_gpt": {ID: "grant_gpt", Name: "ChatGPT"}}
+	})
+	cs := e.client(map[string]string{"Authorization": "Bearer sga_claude"})
+	gpt := e.client(map[string]string{"Authorization": "Bearer sga_gpt"})
+
+	// Locked: being locked is what Claude hears about, chat or not.
+	if out, _ := call(t, cs, "run_command", map[string]any{"command": "id"}); !strings.HasPrefix(out, "Pintu is locked for Claude.") {
+		t.Fatalf("locked without a chat: %q", out)
+	}
+	chat := e.startApproved(cs)
+
+	// Unlocked, without an ID or with one Pintu never gave: told to ask.
+	if out, isErr := call(t, cs, "run_command", map[string]any{"command": "id"}); !isErr || !strings.HasPrefix(out, "This tool needs pintu_chat") {
+		t.Fatalf("no chat: %q", out)
+	}
+	if out, isErr := call(t, cs, "run_command", map[string]any{"pintu_chat": "cmadeup12", "command": "id"}); !isErr || !strings.HasPrefix(out, "Unknown pintu_chat.") {
+		t.Fatalf("made-up chat: %q", out)
+	}
+	// Another app can't file its calls under Claude's chat.
+	call(t, gpt, "unlock", map[string]any{"totp_code": "123456"})
+	if out, isErr := call(t, gpt, "run_command", map[string]any{"pintu_chat": chat, "command": "id"}); !isErr || !strings.HasPrefix(out, "Unknown pintu_chat.") {
+		t.Fatalf("ChatGPT with Claude's chat: %q", out)
+	}
+	// With its own: it runs, and the log says which chat.
+	if out, isErr := call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "echo hi"}); isErr {
+		t.Fatalf("with the chat: %q", out)
+	}
+	items, _ := e.audit.Page(0, 1)
+	if items[0].Tool != "run_command" || items[0].Detail["chat"] != chat {
+		t.Fatalf("audit: %+v", items[0])
+	}
+	// The chat keeps its ID across a lock and a new unlock.
+	call(t, cs, "lock", map[string]any{"pintu_chat": chat})
+	out, _ := call(t, cs, "unlock", map[string]any{"pintu_chat": chat, "reason": "again"})
+	id := reqIDRe.FindStringSubmatch(out)[1]
+	e.gate.Approve(id, gate.MethodPasskey, 0)
+	out, _ = call(t, cs, "unlock", map[string]any{"request_id": id})
+	if c := chatRe.FindStringSubmatch(out); c == nil || c[1] != chat {
+		t.Fatalf("same chat after unlocking again: %q", out)
 	}
 }

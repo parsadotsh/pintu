@@ -137,7 +137,7 @@ async function refresh() {
     const seq = top.items && top.items[0] ? top.items[0].seq : 0;
     if (lastTop !== null && seq !== lastTop) {
       auditBefore = 0; auditDay = { lastDay: "" }; $("audit-list").replaceChildren();
-      appendAudit(top.items || []);
+      appendAudit(top.items || [], top.chats || {});
     }
     lastTop = seq;
   } catch { /* ignore */ }
@@ -224,20 +224,20 @@ $("revoke-all").onclick = async () => {
   try { await api("sessions/revoke-all", {}); } finally { refresh(); }
 };
 
-function appendAudit(items) {
+function appendAudit(items, chats = {}) {
   if (items.length) auditBefore = items[items.length - 1].seq;
   $("audit-more-wrap").hidden = items.length < 50;
   if (!items.length && !$("audit-list").children.length) {
     $("audit-list").append(h("p", { class: "empty" }, "Nothing yet."));
     return;
   }
-  $("audit-list").append(...activityRows(items, auditDay));
+  $("audit-list").append(...activityRows(items, auditDay, chats));
 }
 
 async function loadAudit() {
   try {
     const data = await api("audit" + (auditBefore ? "?before=" + auditBefore : ""));
-    appendAudit(data.items || []);
+    appendAudit(data.items || [], data.chats || {});
     if (!auditBefore || lastTop === null) lastTop = data.items && data.items[0] ? data.items[0].seq : 0;
   } catch { /* locked; refresh handles it */ }
 }

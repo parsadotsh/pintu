@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/parsadotsh/session-gate/internal/chats"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/router"
 )
@@ -58,7 +59,7 @@ func TestRoutedTools(t *testing.T) {
 		t.Fatal("listed before any tools/list")
 	}
 
-	// Claude sees it with a title and exactly its own schema.
+	// Claude sees it with a title and its own schema, plus pintu_chat.
 	var found *mcp.Tool
 	for tool, err := range cs.Tools(context.Background(), nil) {
 		if err != nil {
@@ -75,7 +76,7 @@ func TestRoutedTools(t *testing.T) {
 		t.Fatal("tools/list not noticed")
 	}
 	b, _ := json.Marshal(found.InputSchema)
-	if found.Title != "Discord: Post message" || string(b) != `{"properties":{"channel":{"type":"string"},"text":{"type":"string"}},"required":["channel"],"type":"object"}` ||
+	if found.Title != "Discord: Post message" || !strings.Contains(string(b), `"required":["channel","pintu_chat"]`) || !strings.Contains(string(b), `"text":{"type":"string"}`) ||
 		!strings.Contains(string(b), `"text"`) || !strings.Contains(found.Description, "From Discord") || found.Annotations.Title != "Discord: Post message" {
 		t.Fatalf("tool: %+v %s", found, b)
 	}
@@ -87,8 +88,8 @@ func TestRoutedTools(t *testing.T) {
 	}
 
 	// Unlocked: forwarded as is.
-	e.startApproved(cs)
-	out, isErr = call(t, cs, "post_message", map[string]any{"channel": "pintu", "text": "hi"})
+	chat := e.startApproved(cs)
+	out, isErr = call(t, cs, "post_message", map[string]any{"pintu_chat": chat, "channel": "pintu", "text": "hi"})
 	if isErr || out != "posted" {
 		t.Fatalf("call: %q", out)
 	}
@@ -103,7 +104,7 @@ func TestRoutedTools(t *testing.T) {
 
 	// A server that's down: a plain error for Claude.
 	fr.down = true
-	out, isErr = call(t, cs, "post_message", map[string]any{"channel": "x"})
+	out, isErr = call(t, cs, "post_message", map[string]any{"pintu_chat": chat, "channel": "x"})
 	if !isErr || !strings.Contains(out, "The Discord MCP server isn't running (exit status 1)") {
 		t.Fatalf("down: %q", out)
 	}
@@ -144,12 +145,12 @@ func TestRequestLimit(t *testing.T) {
 	// to do instead.
 	limit = 11 * time.Second // cap: 1 s
 	cs := e.authed()
-	e.startApproved(cs)
-	out, _ := call(t, cs, "run_command", map[string]any{"command": "sleep 5", "timeout_seconds": 10})
+	chat := e.startApproved(cs)
+	out, _ := call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "sleep 5", "timeout_seconds": 10})
 	if !strings.Contains(out, "Timed out after 1.") || !strings.Contains(out, "Cloudflare, which ends any request at 11 s") || !strings.Contains(out, "in the background") {
 		t.Fatalf("capped command: %q", out)
 	}
-	out, _ = call(t, cs, "run_command", map[string]any{"command": "sleep 5", "timeout_seconds": 1})
+	out, _ = call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "sleep 5", "timeout_seconds": 1})
 	if strings.Contains(out, "Cloudflare") {
 		t.Fatalf("own timeout mentions Cloudflare: %q", out)
 	}
@@ -189,20 +190,20 @@ func TestResumeIsNoticed(t *testing.T) {
 	e := newEnv(t, func(o *Options) {
 		o.Gate = gate.New(gate.DefaultConfig(), clock, nil, nil)
 		o.Now = clock
-		o.OnResumed = func(app gate.App, _ gate.Session, idle time.Duration, action string) {
-			got <- fmt.Sprintf("%s · %v · %s", app.Name, idle, action)
+		o.OnResumed = func(app gate.App, _ gate.Session, idle time.Duration, action string, chat chats.Chat) {
+			got <- fmt.Sprintf("%s · %v · %s · %s", app.Name, idle, action, chat.Title)
 		}
 	})
 	cs := e.authed()
-	e.startApproved(cs)
-	call(t, cs, "run_command", map[string]any{"command": "true"})
+	chat := e.startApproved(cs)
+	call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "true"})
 	advance(4 * time.Minute)
-	call(t, cs, "run_command", map[string]any{"command": "true"})
+	call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "true"})
 	advance(6 * time.Minute)
-	call(t, cs, "run_command", map[string]any{"command": "echo hi"})
+	call(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "echo hi"})
 	select {
 	case s := <-got:
-		if s != "Claude · 6m0s · Ran echo hi" {
+		if s != "Claude · 6m0s · Ran echo hi · testing" {
 			t.Fatalf("resumed: %q", s)
 		}
 	case <-time.After(3 * time.Second):

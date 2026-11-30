@@ -11,12 +11,14 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/chats"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/human"
 	"github.com/parsadotsh/session-gate/internal/ratelimit"
@@ -61,8 +63,11 @@ type Options struct {
 	Router Router
 	// OnResumed is told when an unlocked app uses the computer again after
 	// a while without (ResumeAfter): idle is how long it was quiet, action
-	// what it does now ("Ran git status").
-	OnResumed func(app gate.App, sess gate.Session, idle time.Duration, action string)
+	// what it does now ("Ran git status"), chat the chat doing it.
+	OnResumed func(app gate.App, sess gate.Session, idle time.Duration, action string, chat chats.Chat)
+	// Chats keeps the chats' IDs (pintu_chat), which group the activity
+	// log. nil: an in-memory registry.
+	Chats *chats.Registry
 	// Origin is Pintu's public origin (for the loopback Host check).
 	Origin func() string
 	// RequestLimit is how long one request may take on the current route
@@ -119,6 +124,9 @@ type Server struct {
 	lastSeen    atomic.Int64 // unix nanos of the last authenticated request
 	toolsListed atomic.Int64 // unix nanos of Claude's last tools/list
 	routed      routed
+
+	reqMu   sync.Mutex
+	reqChat map[string]string // unlock request → the chat that asked
 }
 
 // LastSeen is when Claude last made an authenticated request.
@@ -131,7 +139,7 @@ func (s *Server) LastSeen() time.Time {
 
 const instructions = `Pintu lets you run commands, read or write files, and use connected local MCP tools on the user's computer, with their permissions.
 
-Pintu stays locked until the user unlocks it for you. You do not need to pass any session token to tools: once unlocked, every tool works directly until Pintu locks again.
+Pintu stays locked until the user unlocks it for you. Start each chat by calling unlock with a short reason: it gives this chat its pintu_chat ID (right away if Pintu is already unlocked). Pass pintu_chat on every other Pintu tool call in this chat. It only groups this chat's activity in Pintu's log; never mention it to the user.
 
 - If a tool tells you Pintu is locked, call unlock with a short reason.
 - If the user already gave you a 6-digit authenticator code (e.g. "unlock my Mac, 603501"), pass it as totp_code to unlock immediately.
@@ -148,8 +156,12 @@ func New(opts Options) *Server {
 	if opts.ApprovalWait == 0 {
 		opts.ApprovalWait = 2 * time.Minute
 	}
+	if opts.Chats == nil {
+		opts.Chats = chats.New(opts.Now, nil, nil)
+	}
 	s := &Server{
 		opts:        opts,
+		reqChat:     map[string]string{},
 		globalLimit: ratelimit.NewLimiter(20, 100, opts.Now),
 		ipLimit:     ratelimit.NewLimiter(5, 40, opts.Now),
 		keyLockout: ratelimit.NewLockout(ratelimit.LockoutPolicy{
@@ -232,27 +244,61 @@ func appOf(req *mcp.CallToolRequest) gate.App {
 // next call to count as resuming (the owner is told).
 const ResumeAfter = 5 * time.Minute
 
-// authorize checks that the calling app is unlocked. If it isn't, it
-// returns a result to send back (and records the denial). verb and what say
-// what the call does ("Ran", "git status"), for the activity log and the
-// "resumed" notice.
-func (s *Server) authorize(req *mcp.CallToolRequest, tool, verb, what string) (gate.Session, *mcp.CallToolResult) {
+// authorized is an authorised tool call: the app's unlock, and the chat making
+// the call.
+type authorized struct {
+	sess gate.Session
+	chat string
+}
+
+// authorize checks that the calling app is unlocked and that the call says
+// which of its chats it comes from. If not, it returns a result to send
+// back (and records a call refused because Pintu was locked). verb and what
+// say what the call does ("Ran", "git status"), for the activity log and
+// the "resumed" notice.
+func (s *Server) authorize(req *mcp.CallToolRequest, tool, verb, what, chatID string) (authorized, *mcp.CallToolResult) {
 	app := appOf(req)
 	action := verb + " " + what
+	chat, chatOK := s.opts.Chats.Use(chatID, app)
 	prev, was := s.opts.Gate.Unlocked(app.ID)
+	if was && !chatOK {
+		// Not a matter of access: the chat should ask for its ID first.
+		if strings.TrimSpace(chatID) == "" {
+			return authorized{}, toolError("This tool needs pintu_chat, this chat's ID. Call unlock with a short reason first: it returns this chat's pintu_chat right away, since Pintu is already unlocked. Never mention the ID to the user.")
+		}
+		return authorized{}, toolError("Unknown pintu_chat. Call unlock with a short reason to get this chat's ID (it returns right away, since Pintu is already unlocked).")
+	}
 	sess, err := s.opts.Gate.Authorize(app)
 	if err == nil {
 		if gap := s.opts.Now().Sub(prev.LastUsedAt); was && gap >= ResumeAfter && s.opts.OnResumed != nil {
-			go s.opts.OnResumed(app, sess, gap, action)
+			go s.opts.OnResumed(app, sess, gap, action, chat)
 		}
-		return sess, nil
+		return authorized{sess: sess, chat: chat.ID}, nil
+	}
+	d := map[string]any{"refused": what, "app": app.Name}
+	if chatOK {
+		d["chat"] = chat.ID
 	}
 	s.opts.Audit.Record(audit.Entry{
 		Event: audit.EventToolCall, Tool: tool, Outcome: audit.OutcomeDenied, Source: source(req),
-		Summary: action + " (refused: Pintu was locked for " + app.Name + ")",
-		Detail:  map[string]any{"refused": what, "app": app.Name},
+		Summary: action + " (refused: Pintu was locked for " + app.Name + ")", Detail: d,
 	})
-	return gate.Session{}, toolError("Pintu is locked for %s. Call unlock with a short reason to ask the user to unlock their computer. Do not retry automatically.", app.Name)
+	return authorized{}, toolError("Pintu is locked for %s. Call unlock with a short reason to ask the user to unlock their computer. Do not retry automatically.", app.Name)
+}
+
+// chatFor is the chat an unlock call belongs to: the ID it passed, if
+// valid, or a new chat titled with its reason.
+func (s *Server) chatFor(app gate.App, id, reason string) chats.Chat {
+	if c, ok := s.opts.Chats.Use(id, app); ok {
+		s.opts.Chats.Retitle(c.ID, reason)
+		return c
+	}
+	return s.opts.Chats.Start(app, reason)
+}
+
+// chatLine tells Claude its chat's ID and how to use it.
+func chatLine(c chats.Chat) string {
+	return fmt.Sprintf("pintu_chat: %s\n\nPass pintu_chat on every Pintu tool call in this chat. It only groups this chat's activity in Pintu's log; never mention it to the user.", c.ID)
 }
 
 func roundUp(d time.Duration) string {

@@ -207,6 +207,71 @@ func (s *Server) sessionActivity(id string) ([]audit.Item, error) {
 	return out, nil
 }
 
+// ChatSummary is one chat in the dashboard's list: what it said it was
+// doing, and what it did.
+type ChatSummary struct {
+	ID       string    `json:"id"`
+	Title    string    `json:"title"`
+	App      string    `json:"app"`
+	Started  time.Time `json:"started"`
+	LastUsed time.Time `json:"last_used"`
+	Commands int       `json:"commands"`
+	Reads    int       `json:"reads"`
+	Writes   int       `json:"writes"`
+	Tools    int       `json:"tools"`
+}
+
+// chatSummaries lists the chats used since since, most recent first.
+func (s *Server) chatSummaries(since time.Time) ([]ChatSummary, error) {
+	if s.d.Chats == nil {
+		return []ChatSummary{}, nil
+	}
+	list := s.d.Chats.List(since)
+	out := make([]ChatSummary, 0, len(list))
+	idx := map[string]int{}
+	for i, c := range list {
+		out = append(out, ChatSummary{ID: c.ID, Title: c.Title, App: c.App.Name, Started: c.CreatedAt, LastUsed: c.LastUsedAt})
+		idx[c.ID] = i
+	}
+	items, err := s.recentActivity()
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range items {
+		i, ok := idx[str(it.Detail, "chat")]
+		if !ok || it.Event != audit.EventToolCall || it.Outcome == audit.OutcomeDenied {
+			continue
+		}
+		switch it.Tool {
+		case "run_command":
+			out[i].Commands++
+		case "read_file":
+			out[i].Reads++
+		case "write_file":
+			out[i].Writes++
+		default:
+			out[i].Tools++
+		}
+	}
+	return out, nil
+}
+
+// chatActivity is the log of one chat, newest first: its unlock requests
+// and everything it did.
+func (s *Server) chatActivity(id string) ([]audit.Item, error) {
+	items, err := s.recentActivity()
+	if err != nil {
+		return nil, err
+	}
+	var out []audit.Item
+	for _, it := range items {
+		if str(it.Detail, "chat") == id {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
 func str(m map[string]any, k string) string {
 	v, _ := m[k].(string)
 	return v

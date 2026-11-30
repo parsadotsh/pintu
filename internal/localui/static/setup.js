@@ -10,7 +10,8 @@ import {
 
 const api = client("/api/");
 let state = null;
-let hist = [];            // sessions of the last day, from /api/history
+let hist = [];            // unlocks of the last day, from /api/history
+let chatList = [];        // chats of the last day, newest first, from /api/history
 let W = words("darwin");  // OS-specific nouns
 let desktop = null;       // { os, autostart } in the desktop app
 let mode = null;          // "setup" | "app" | "erased"
@@ -961,12 +962,9 @@ function activeList(s) {
   const byId = new Map(hist.map((x) => [x.id, x]));
   return (s.sessions || []).map((x) => ({ ...byId.get(x.id), ...x, app: x.app ? x.app.name : (byId.get(x.id) || {}).app, active: true }));
 }
-function earlierList(s) {
-  const running = new Set((s.sessions || []).map((x) => x.id));
-  return hist.filter((x) => !running.has(x.id) && x.ended && new Date(x.ended).getTime() >= startOfToday())
-    .sort((a, b) => new Date(b.ended) - new Date(a.ended)).slice(0, 8);
-}
 const actions = (x) => (x.commands || 0) + (x.reads || 0) + (x.writes || 0) + (x.tools || 0);
+const chatActions = actions;
+const chatTitle = (id) => { const c = chatList.find((x) => x.id === id); return c ? c.title || "Untitled chat" : ""; };
 const appName = (x) => (x && (typeof x.app === "string" ? x.app : x.app && x.app.name)) || "Claude";
 // An unlock's title: what Claude said it wanted, or how it was unlocked.
 const windowTitle = (x) => (x.reason === "Unlocked from the menu bar" || x.reason === "Unlocked from the system tray") ? `Unlocked from ${W.tray}`
@@ -986,12 +984,13 @@ function select(sel) {
   if (sel === "tools" && ui.sel !== "tools") loadDiscover();
   ui.sel = sel;
   if (sel.startsWith("sess:")) loadSession(sel.slice(5));
+  if (sel.startsWith("chat:")) loadChat(sel.slice(5));
   render();
   $("pane").scrollTop = 0;
 }
 
 function appSide(s) {
-  const wait = waitingList(s), act = activeList(s), early = earlierList(s);
+  const wait = waitingList(s), act = activeList(s);
   const navi = (sel, ind, t, sub, { cls = "", subCls = "" } = {}) => h("button", {
     class: "navi" + (ui.sel === sel ? " on" : "") + (cls ? " " + cls : ""), type: "button", onclick: () => select(sel), "aria-current": ui.sel === sel ? "page" : null,
   }, ind, h("span", { class: "two" }, h("span", { class: "t" }, t), sub ? h("span", { class: "s" + (subCls ? " " + subCls : "") }, sub) : null));
@@ -1003,14 +1002,16 @@ function appSide(s) {
       wait.map((r) => navi("req:" + r.id, h("span", { class: "pend" }),
         r.kind === "connect" ? `${r.client_name || "Claude"} wants to connect` : r.reason || `${appName(r)} wants to unlock ${W.computer}`,
         ["Expires in ", live("short", r.expires_at)], { subCls: "gold" }))] : null,
+    // The lock: per app.
     act.length
       ? [h("div", { class: "side-h" }, h("span", {}, "Unlocked"), h("span", { class: "n" }, String(act.length))),
-        act.map((x) => navi("sess:" + x.id, liveRing(x.idle_expires_at, x.idle_seconds), act.length > 1 || x.reason ? windowTitle(x) : appName(x),
+        act.map((x) => navi("sess:" + x.id, liveRing(x.idle_expires_at, x.idle_seconds), appName(x),
           [live("short", x.idle_expires_at), ` left · ${viaSide[x.approved_via] || x.approved_via}`]))]
       : [h("div", { class: "side-h" }, h("span", {}, "Locked")), h("p", { class: "side-empty locked" }, icon("doorClosed"), `Nothing can use ${W.computer}`)],
-    early.length ? [h("div", { class: "side-h" }, h("span", {}, "Earlier today")),
-      early.map((x) => navi("sess:" + x.id, h("span", { class: "hollow" }), windowTitle(x),
-        `Locked ${clock(x.ended)} · ${plural(actions(x), "action", "actions")}`, { cls: "ended" }))] : null,
+    // The log: per chat.
+    chatList.length ? [h("div", { class: "side-h" }, h("span", {}, "Chats")),
+      chatList.slice(0, 12).map((c) => navi("chat:" + c.id, h("span", { class: "chat-ic" }, icon("message")), c.title || "Untitled chat",
+        [(s.apps || []).length > 1 ? `${c.app} · ` : "", live("ago", c.last_used), ` · ${plural(chatActions(c), "action", "actions")}`]))] : null,
     h("div", { class: "side-spacer" }),
     toolsNavi(),
     h("button", { class: "navi settings-row" + (ui.sel === "settings" ? " on" : ""), type: "button", onclick: () => select("settings") },
@@ -1038,7 +1039,8 @@ function renderApp() {
     if (started) loadSession(started.id);
   }
   patch($("side"), JSON.stringify(["app", ui.sel, wait.map((r) => [r.id, r.reason]), (s.sessions || []).map((x) => [x.id, x.idle_expires_at, x.reason]),
-    hist.map((x) => [x.id, x.ended, actions(x)]), status(s), s.network.machine, W.settingsKey, toolsBadge()]), () => appSide(s));
+    hist.map((x) => [x.id, x.ended, actions(x)]), chatList.map((c) => [c.id, c.title, c.last_used, actions(c)]), (s.apps || []).length,
+    status(s), s.network.machine, W.settingsKey, toolsBadge()]), () => appSide(s));
 
   let v;
   if (ui.sel === "settings") v = viewSettings(s);
@@ -1047,6 +1049,7 @@ function renderApp() {
   else if (ui.sel === "tools") v = viewTools(s);
   else if (ui.sel.startsWith("req:")) v = viewRequest(s, wait.find((r) => "req:" + r.id === ui.sel));
   else if (ui.sel.startsWith("sess:")) v = viewSession(s, ui.sel.slice(5));
+  else if (ui.sel.startsWith("chat:")) v = viewChat(s, ui.sel.slice(5));
   else v = viewAll(s);
   show(v);
 }
@@ -1102,10 +1105,14 @@ function details(e) {
   if (e.event === "session_requested" && d.reason) return ["“" + d.reason + "”", d.code ? h("span", { class: "x" }, d.code) : null];
   return [e.summary];
 }
-function windowName(e) {
-  const x = hist.find((y) => (e.session_id && y.id === e.session_id) || (e.request_id && y.request_id === e.request_id));
-  return x ? windowTitle(x) : e.session_id || e.request_id ? "Unlock" : "—";
+// The Chat column: the chat that made the call, as a link to it.
+function chatCell(e) {
+  const id = e.detail && e.detail.chat;
+  const t = id ? chatTitle(id) : "";
+  if (!t) return "—";
+  return h("button", { class: "link-cell", type: "button", onclick: () => select("chat:" + id) }, t);
 }
+const chatName = (e) => (e.detail && e.detail.chat && chatTitle(e.detail.chat)) || "";
 function dayName(d) {
   const diff = Math.round((startOfToday() - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
   if (diff === 0) return "Today";
@@ -1122,7 +1129,7 @@ function folded(items) {
 function table(items, { withSession = true } = {}) {
   items = folded(items);
   const out = [h("div", { class: "thead" }, h("span", { class: "c-time" }, "Time"), h("span", { class: "c-act" }, "Action"),
-    h("span", { class: "c-det" }, "Details"), withSession ? h("span", { class: "c-ses" }, "Window") : null)];
+    h("span", { class: "c-det" }, "Details"), withSession ? h("span", { class: "c-ses" }, "Chat") : null)];
   const counts = new Map();
   for (const e of items) { const d = dayName(e.time); counts.set(d, (counts.get(d) || 0) + 1); }
   let day = "";
@@ -1134,7 +1141,7 @@ function table(items, { withSession = true } = {}) {
       h("span", { class: "c-time" }, clock(e.time)),
       h("span", { class: "c-act" + (a.tone ? " " + a.tone : "") }, icon(a.ic), a.verb),
       h("span", { class: "c-det" }, details(e)),
-      withSession ? h("span", { class: "c-ses" }, windowName(e)) : null));
+      withSession ? h("span", { class: "c-ses" }, chatCell(e)) : null));
   }
   return out;
 }
@@ -1170,14 +1177,14 @@ async function loadActivity(older) {
 function viewAll(s) {
   const f = KINDS[ui.filter];
   const q = ui.query.trim().toLowerCase();
-  const items = act.items.filter((e) => f(e) && (!q || JSON.stringify([e.summary, e.detail, windowName(e)]).toLowerCase().includes(q)));
+  const items = act.items.filter((e) => f(e) && (!q || JSON.stringify([e.summary, e.detail, chatName(e)]).toLowerCase().includes(q)));
   const seg = h("div", { class: "seg", role: "tablist" }, [["all", "All"], ["commands", "Commands"], ["files", "Files"], ...(hist.some((x) => x.tools) || (tl.data && tl.data.servers.length) ? [["tools", "Tools"]] : []), ["approvals", "Access"]].map(([k, t]) =>
     h("button", { type: "button", role: "tab", class: ui.filter === k ? "on" : "", "aria-selected": ui.filter === k ? "true" : "false", onclick: () => { ui.filter = k; render(); } }, t)));
   const showTry = !ui.tryDismissed && !hist.length && !(s.sessions || []).length;
   const prompt = `Use Pintu to check what's on ${W.my}.`;
   const locked = !(s.sessions || []).length && (s.apps || []).length;
   return {
-    key: ["all", ui.filter, ui.query, act.items.length, act.items[0] && act.items[0].seq, act.more, showTry, hist.map((x) => [x.id, x.reason]),
+    key: ["all", ui.filter, ui.query, act.items.length, act.items[0] && act.items[0].seq, act.more, showTry, hist.map((x) => [x.id, x.reason]), chatList.map((c) => [c.id, c.title]),
       locked, (s.apps || []).map((a) => a.id), ui.idle, s.touch_id.available],
     tbKey: ["all", ui.filter],
     title: "All activity",
@@ -1278,8 +1285,8 @@ function viewSession(s, id) {
   const lastUsed = x.last_used_at || x.last_used;
   const code = x.request_code || x.code;
   return {
-    key: ["sess", id, x.active, x.ended, x.idle_expires_at, x.commands, x.reads, x.writes, x.tools, items && items.length, items && items[0] && items[0].seq],
-    title: [h("span", { class: "selectable" }, windowTitle(x)), h("span", { class: "tag" + (x.active ? " ok" : "") }, x.active ? "Unlocked" : "Locked")],
+    key: ["sess", id, x.active, x.ended, x.idle_expires_at, x.commands, x.reads, x.writes, x.tools, items && items.length, items && items[0] && items[0].seq, chatList.map((c) => [c.id, c.title])],
+    title: [h("span", { class: "selectable" }, appName(x)), h("span", { class: "tag" + (x.active ? " ok" : "") }, x.active ? "Unlocked" : "Locked")],
     tb: [h("span", { class: "meta" }, x.active ? `Locks at ${clock(x.idle_expires_at)} if idle` : x.ended ? "Locked " + clock(x.ended) : ""), lock],
     paneClass: "flush",
     pane: [
@@ -1297,8 +1304,51 @@ function viewSession(s, id) {
           counter("filePen", x.writes || 0, "file written", "files written"),
           x.tools ? counter("plug", x.tools, "tool call", "tool calls") : null)),
       items === null ? h("div", { class: "log-empty" }, h("span", { class: "waiting center-row" }, spinner(), "Loading…"))
+        : items.length ? h("div", { class: "log-tbl" }, table(items))
+          : h("p", { class: "log-empty" }, x.active ? "Door is open. Commands, file access, and tool calls appear here live." : "Nothing happened while unlocked."),
+    ],
+  };
+}
+
+const chatAct = new Map(); // chat id → { items }
+async function loadChat(id) {
+  try {
+    const r = await api("audit?chat=" + encodeURIComponent(id));
+    chatAct.set(id, { items: r.items || [] });
+  } catch { /* keep what we have */ }
+  if (ui.sel === "chat:" + id) render();
+}
+
+// One chat: what it said it was doing, and everything it did, across the
+// unlocks it spanned. The lock isn't the chat's: the button names the app.
+function viewChat(s, id) {
+  const c = chatList.find((x) => x.id === id);
+  if (!c) return viewAll(s);
+  const items = (chatAct.get(id) || { items: null }).items;
+  const unlock = (s.sessions || []).find((x) => x.app && x.app.name === c.app);
+  const lock = unlock ? h("button", { class: "btn small", type: "button", onclick: (ev) => busy(ev.currentTarget, async () => {
+    try { await api("sessions/" + encodeURIComponent(unlock.id) + "/revoke", {}); toast(`Locked for ${c.app}.`); } catch { /* already locked */ }
+    await refresh();
+  }) }, icon("lock"), `Lock ${c.app}`) : null;
+  const counter = (ic, n, one, many) => h("div", { class: "counter" }, tile(ic), h("div", {}, h("b", {}, String(n)), h("span", {}, n === 1 ? one : many)));
+  const same = Math.abs(new Date(c.last_used) - new Date(c.started)) < 2000;
+  return {
+    key: ["chat", id, c.title, c.last_used, actions(c), !!unlock, unlock && unlock.idle_expires_at, items && items.length, items && items[0] && items[0].seq],
+    title: [h("span", { class: "selectable" }, c.title || "Untitled chat")],
+    tb: [h("span", { class: "meta" }, unlock ? h("span", {}, `${c.app} unlocked · `, live("short", unlock.idle_expires_at), " left") : `${c.app} is locked`), lock],
+    paneClass: "flush",
+    pane: [
+      h("div", { class: "sess-top" },
+        h("div", { class: "chat-head" }, h("span", { class: "chat-ic lg" }, icon("message")),
+          h("span", {}, same ? [`${c.app} · Started `, live("ago", c.started)] : [`${c.app} · Started ${clock(c.started)} · Last active `, live("ago", c.last_used)])),
+        h("div", { class: "group counters" },
+          counter("terminal", c.commands || 0, "command", "commands"),
+          counter("fileText", c.reads || 0, "file read", "files read"),
+          counter("filePen", c.writes || 0, "file written", "files written"),
+          c.tools ? counter("plug", c.tools, "tool call", "tool calls") : null)),
+      items === null ? h("div", { class: "log-empty" }, h("span", { class: "waiting center-row" }, spinner(), "Loading…"))
         : items.length ? h("div", { class: "log-tbl" }, table(items, { withSession: false }))
-          : h("p", { class: "log-empty" }, x.active ? "The door is open. Commands, file access, and tool calls appear here live." : "Nothing happened while unlocked."),
+          : h("p", { class: "log-empty" }, unlock ? `Waiting for ${c.app} to run something in this chat.` : "No activity in this chat."),
     ],
   };
 }
@@ -1990,10 +2040,11 @@ async function refresh() {
   const sess = JSON.stringify((state.sessions || []).map((x) => x.id));
   if (seq !== lastSeq || sess !== lastSessions) {
     lastSeq = seq; lastSessions = sess;
-    try { hist = (await api("history")).sessions || []; } catch { /* keep the last */ }
+    try { const r = await api("history"); hist = r.sessions || []; chatList = r.chats || []; } catch { /* keep the last */ }
     if (mode === "app") {
       loadActivity(false);
       if (ui.sel.startsWith("sess:")) loadSession(ui.sel.slice(5));
+      if (ui.sel.startsWith("chat:")) loadChat(ui.sel.slice(5));
     }
   }
   render();

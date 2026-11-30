@@ -29,6 +29,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/chats"
 	"github.com/parsadotsh/session-gate/internal/clientip"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/icon"
@@ -70,6 +71,8 @@ type Options struct {
 	ToolServers func() []string
 	// Apps lists the connected apps that can be unlocked from the phone.
 	Apps func() []gate.App
+	// Chats names the chats in the activity (optional).
+	Chats *chats.Registry
 	Now  func() time.Time
 }
 
@@ -818,7 +821,18 @@ func (a *App) apiAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Could not read the activity log.")
 		return
 	}
-	writeJSON(w, map[string]any{"items": items})
+	// The chats' titles, for the rows that belong to one.
+	titles := map[string]string{}
+	if a.opts.Chats != nil {
+		for _, it := range items {
+			if id, _ := it.Detail["chat"].(string); id != "" {
+				if c, ok := a.opts.Chats.Get(id); ok {
+					titles[id] = c.Title
+				}
+			}
+		}
+	}
+	writeJSON(w, map[string]any{"items": items, "chats": titles})
 }
 
 func capitalize(s string) string {

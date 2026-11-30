@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/chats"
 	"github.com/parsadotsh/session-gate/internal/config"
 	"github.com/parsadotsh/session-gate/internal/desktop"
 	"github.com/parsadotsh/session-gate/internal/gate"
@@ -85,6 +86,7 @@ type App struct {
 
 	db      *store.DB
 	gate    *gate.Gate
+	chats   *chats.Registry
 	audit   *audit.Log
 	web     *webapp.App
 	oauth   *oauth.Server
@@ -248,6 +250,7 @@ func (a *App) uiDeps() localui.Deps {
 		Sessions:  localui.SessionLimits{Idle: gcfg.IdleTimeout, Max: gcfg.MaxLifetime},
 		OnChanged: a.updateTray,
 		Apps:      a.apps,
+		Chats:     a.chats,
 		Router:    a.servers, ToolsListedAt: a.mcp.ToolsListedAt,
 		NetworkControl: &localui.NetworkControl{SetRoute: a.setRoute, SetProxyPort: a.setProxyPort,
 			VerifyURL: a.verifyURL, CheckNow: a.checkNow, SetCloudflare: a.setCloudflare, TunnelLog: a.tunnelLog,
@@ -319,6 +322,16 @@ func build(opts Options) (*App, error) {
 	}
 	a.gate = gate.New(gcfg, nil, persister{db}, recs)
 	a.gate.OnEvent = a.onGateEvent
+	savedChats, err := store.List[chats.Chat](db, store.KindChat)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	var chatList []chats.Chat
+	for _, c := range savedChats {
+		chatList = append(chatList, c)
+	}
+	a.chats = chats.New(nil, chatPersister{db}, chatList)
 
 	appSecret, err := setting(db, "app_path_secret", randomSecret)
 	if err != nil {
@@ -332,7 +345,7 @@ func build(opts Options) (*App, error) {
 				return nil
 			}
 			return a.servers.Names()
-		}, Apps: func() []gate.App { return a.apps() }})
+		}, Apps: func() []gate.App { return a.apps() }, Chats: a.chats})
 	a.web.OnEnrolled(a.updateTray)
 
 	a.network = netx.NewSwitch(a.makeNetwork(cfg))
@@ -385,9 +398,10 @@ func build(opts Options) (*App, error) {
 		Credentials: a.conn.Credentials, OAuth: oauthVerifier{a.oauth}, Allowlist: allow, Approvers: a.approvers,
 		RequestURL: a.web.RequestURL, Version: opts.Version, Router: a.servers, RequestLimit: a.requestLimit,
 		Origin: func() string { return a.network.Status().Origin },
-		OnResumed: func(app gate.App, sess gate.Session, idle time.Duration, action string) {
+		Chats:  a.chats,
+		OnResumed: func(app gate.App, sess gate.Session, idle time.Duration, action string, chat chats.Chat) {
 			if a.shell != nil {
-				a.shell.NotifyResumed(sess.ID, app.Name+" resumed", fmt.Sprintf("After %s idle: %s", human.Duration(idle), action))
+				a.shell.NotifyResumed(sess.ID, app.Name+" resumed", chat.Title, fmt.Sprintf("After %s idle: %s", human.Duration(idle), action))
 			}
 		},
 	})
@@ -844,6 +858,11 @@ func (p persister) SaveSession(r gate.SessionRecord) error {
 	return p.db.Put(store.KindSession, r.ID, r)
 }
 func (p persister) DeleteSession(id string) error { return p.db.Delete(store.KindSession, id) }
+
+type chatPersister struct{ db *store.DB }
+
+func (p chatPersister) SaveChat(c chats.Chat) error { return p.db.Put(store.KindChat, c.ID, c) }
+func (p chatPersister) DeleteChat(id string) error  { return p.db.Delete(store.KindChat, id) }
 
 func setting(db *store.DB, name string, gen func() string) (string, error) {
 	var v string

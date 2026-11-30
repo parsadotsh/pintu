@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -62,8 +63,9 @@ func (s *Server) SyncRouted() {
 	s.routed.names = next
 }
 
-// routedTool is the definition Claude sees: the server's own tool, with its
-// own schema, titled "<Server>: <Tool>".
+// routedTool is the definition Claude sees: the server's own tool, titled
+// "<Server>: <Tool>", with its own schema plus a required pintu_chat (the
+// chat's ID, for the activity log; stripped before the call is forwarded).
 func routedTool(e router.Exposed) *mcp.Tool {
 	up := e.Tool
 	title := e.Server + ": " + router.Title(up)
@@ -74,6 +76,18 @@ func routedTool(e router.Exposed) *mcp.Tool {
 	if schema == nil || schema["type"] != "object" {
 		schema = map[string]any{"type": "object"}
 	}
+	props, _ := schema["properties"].(map[string]any)
+	props = maps.Clone(props)
+	if props == nil {
+		props = map[string]any{}
+	}
+	props["pintu_chat"] = map[string]any{"type": "string", "description": "This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."}
+	schema["properties"] = props
+	var req []any
+	if r, ok := schema["required"].([]any); ok {
+		req = append(req, r...)
+	}
+	schema["required"] = append(req, "pintu_chat")
 
 	desc := strings.TrimSpace(up.Description)
 	if desc != "" {
@@ -98,7 +112,9 @@ func (s *Server) routedHandler(name string) mcp.ToolHandler {
 				return toolError("The arguments aren't a JSON object."), nil
 			}
 		}
-		sess, deny := s.authorize(req, name, "Used", name)
+		chatID, _ := args["pintu_chat"].(string)
+		delete(args, "pintu_chat")
+		cl, deny := s.authorize(req, name, "Used", name, chatID)
 		if deny != nil {
 			return deny, nil
 		}
@@ -107,10 +123,10 @@ func (s *Server) routedHandler(name string) mcp.ToolHandler {
 		dur := s.opts.Now().Sub(start)
 
 		entry := audit.Entry{
-			Event: audit.EventToolCall, Tool: name, SessionID: sess.ID, Source: source(req),
+			Event: audit.EventToolCall, Tool: name, SessionID: cl.sess.ID, Source: source(req),
 			DurationMS: dur.Milliseconds(), Outcome: audit.OutcomeOK,
 			Summary: fmt.Sprintf("%s: %s", ex.Server, ex.Upstream),
-			Detail:  map[string]any{"server": ex.Server, "tool": ex.Upstream, "title": titleOf(ex), "args": argsSummary(args)},
+			Detail:  map[string]any{"server": ex.Server, "tool": ex.Upstream, "title": titleOf(ex), "args": argsSummary(args), "chat": cl.chat},
 		}
 		var down *router.ErrServerDown
 		switch {

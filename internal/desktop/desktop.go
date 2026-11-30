@@ -251,7 +251,7 @@ func (d *App) notesReady() bool {
 
 // NotifyResumed tells the owner an app is using the computer again after a
 // while, with Lock now; clicking it opens that unlock in Pintu.
-func (d *App) NotifyResumed(sessionID, title, body string) {
+func (d *App) NotifyResumed(sessionID, title, subtitle, body string) {
 	if d.notes == nil {
 		return
 	}
@@ -260,7 +260,7 @@ func (d *App) NotifyResumed(sessionID, title, body string) {
 			return
 		}
 		if err := d.notes.SendNotificationWithActions(notifications.NotificationOptions{
-			ID: "resumed-" + sessionID, Title: title, Body: body, CategoryID: "resumed",
+			ID: "resumed-" + sessionID, Title: title, Subtitle: subtitle, Body: body, CategoryID: "resumed",
 			Data: map[string]any{"session": sessionID},
 		}); err != nil {
 			d.opts.Logger.Warn("notification", "err", err)

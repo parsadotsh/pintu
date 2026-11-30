@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/parsadotsh/session-gate/internal/audit"
+	"github.com/parsadotsh/session-gate/internal/chats"
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/icon"
 	"github.com/parsadotsh/session-gate/internal/localauth"
@@ -90,6 +91,8 @@ type Deps struct {
 	TouchID func() (bool, string)
 	// Apps lists the connected apps that can be unlocked.
 	Apps func() []gate.App
+	// Chats keeps the chats that have used Pintu (for grouping activity).
+	Chats *chats.Registry
 	// SetupDone reports whether first-run setup has been completed.
 	SetupDone func() bool
 	// Reset wipes Pintu (Tailscale sign-in, data folder, keychain items)
@@ -318,12 +321,25 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case route == "state" && r.Method == http.MethodGet:
 		s.apiState(w)
 	case route == "history" && r.Method == http.MethodGet:
-		list, err := s.history(time.Now().Add(-24 * time.Hour))
+		since := time.Now().Add(-24 * time.Hour)
+		list, err := s.history(since)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, map[string]any{"sessions": list})
+		chatList, err := s.chatSummaries(since)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"sessions": list, "chats": chatList})
+	case route == "audit" && r.Method == http.MethodGet && r.URL.Query().Get("chat") != "":
+		items, err := s.chatActivity(r.URL.Query().Get("chat"))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, map[string]any{"items": items})
 	case route == "audit" && r.Method == http.MethodGet && r.URL.Query().Get("session") != "":
 		items, err := s.sessionActivity(r.URL.Query().Get("session"))
 		if err != nil {
@@ -728,7 +744,7 @@ func (s *Server) apiUnlock(w http.ResponseWriter, r *http.Request) {
 
 // ---- helpers ----
 
-var viewName = regexp.MustCompile(`^(settings|dashboard|(sess|req):[A-Za-z0-9_-]{1,64})$`)
+var viewName = regexp.MustCompile(`^(settings|dashboard|(sess|req|chat):[A-Za-z0-9_-]{1,64})$`)
 
 // activitySeq is the newest activity entry's number, so the page knows
 // when to reload activity and history.

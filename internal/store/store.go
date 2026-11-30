@@ -36,6 +36,7 @@ const (
 	KindPasskey  = "passkey"
 	KindPushSub  = "push_subscription"
 	KindSession  = "session"
+	KindChat     = "chat" // chats' IDs (pintu_chat), for grouping the activity log
 	KindSetting  = "setting"
 	KindClient   = "oauth_client" // OAuth clients registered dynamically (DCR)
 	KindGrant    = "oauth_grant"  // OAuth grants (refresh token hashes)

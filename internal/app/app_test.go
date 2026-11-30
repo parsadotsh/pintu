@@ -100,20 +100,22 @@ func TestEndToEnd(t *testing.T) {
 
 	// ---- Claude: pre-emptive code ----
 	out := callTool(t, cs, "unlock", map[string]any{"reason": "e2e", "totp_code": totp.CodeAt(secret, now)})
-	if !strings.Contains(out, "Pintu is unlocked for") {
+	chatID := regexp.MustCompile(`pintu_chat: (c\w+)`).FindStringSubmatch(out)
+	if !strings.Contains(out, "Pintu is unlocked for") || chatID == nil {
 		t.Fatalf("pre-emptive code: %s", out)
 	}
-	out = callTool(t, cs, "write_file", map[string]any{"path": "e2e.txt", "content": "hi from claude"})
+	chat := chatID[1]
+	out = callTool(t, cs, "write_file", map[string]any{"pintu_chat": chat, "path": "e2e.txt", "content": "hi from claude"})
 	if !strings.Contains(out, "Wrote 14 bytes") {
 		t.Fatal(out)
 	}
-	out = callTool(t, cs, "run_command", map[string]any{"command": "cat e2e.txt"})
+	out = callTool(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "cat e2e.txt"})
 	if !strings.Contains(out, "Exit code 0") || !strings.Contains(out, "hi from claude") {
 		t.Fatal(out)
 	}
 
 	// Large output is saved to a file, which disappears with the session.
-	out = callTool(t, cs, "run_command", map[string]any{"command": "seq 1 30000"})
+	out = callTool(t, cs, "run_command", map[string]any{"pintu_chat": chat, "command": "seq 1 30000"})
 	saved := regexp.MustCompile(`stdout: (\S+\.stdout\.txt)`).FindStringSubmatch(out)
 	if saved == nil || !strings.HasPrefix(saved[1], filepath.Join(dir, "command-output")) {
 		t.Fatalf("no saved output path: %.400s", out)
