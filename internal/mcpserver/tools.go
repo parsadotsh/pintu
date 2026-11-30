@@ -67,7 +67,9 @@ func (s *Server) addTools() {
 - The user can't see tool results, so they can't unlock until you tell them how: write the link and code in your reply BEFORE calling any other tool. In voice, say the code and that the link is in the chat; don't read the link aloud. Then call unlock with request_id: it waits up to %s and returns as soon as they unlock.
 - If it is still waiting after that, ask the user to unlock and let you know when done (or give you a 6-digit code), then call unlock with request_id again.`, humanDuration(s.approvalWait())),
 		Annotations: &mcp.ToolAnnotations{Title: "Unlock Pintu", ReadOnlyHint: false, DestructiveHint: ptr(false), OpenWorldHint: ptr(false)},
+		Meta:        unlockCardMeta,
 	}, s.unlock)
+	s.addUnlockCard()
 
 	addTool(s, &mcp.Tool{
 		Name:        "lock",
@@ -276,7 +278,12 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 	}
 	fmt.Fprintf(&b, "Then call unlock with request_id%s: it waits up to %s and returns as soon as they unlock.\nExpires in %s.",
 		totpHint(s), humanDuration(s.approvalWait()), humanDuration(time.Until(r.ExpiresAt).Round(time.Minute)))
-	return text("%s", b.String())
+	res := text("%s", b.String())
+	if link != "" {
+		// For the unlock card (shown to the user, not to Claude).
+		res.Meta = mcp.Meta{unlockCardKey: map[string]any{"link": link, "code": r.Code, "reason": r.Reason, "app": app.Name}}
+	}
+	return res
 }
 
 func (s *Server) approvers() Approvers {

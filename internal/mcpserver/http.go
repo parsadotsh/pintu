@@ -1,13 +1,18 @@
 package mcpserver
 
 import (
+	"bytes"
 	"crypto/subtle"
+	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -104,7 +109,44 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Header.Set(appHeader, app.ID)
 	r.Header.Del(appNameHeader)
 	r.Header.Set(appNameHeader, url.QueryEscape(app.Name))
+	s.logClient(r, app)
 	s.mcpHandler.ServeHTTP(w, r)
+}
+
+// logClient logs what a connecting client says about itself (which app and
+// version, and whether it can show Pintu's unlock card), so that what each
+// Claude app supports is visible in the log.
+func (s *Server) logClient(r *http.Request, app gate.App) {
+	if r.Method != http.MethodPost || r.Body == nil {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), r.Body))
+	if err != nil || !bytes.Contains(body, []byte(`"initialize"`)) {
+		return
+	}
+	var msg struct {
+		Method string `json:"method"`
+		Params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+			ClientInfo      struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"clientInfo"`
+			Capabilities struct {
+				Extensions  map[string]json.RawMessage `json:"extensions"`
+				Elicitation json.RawMessage            `json:"elicitation"`
+			} `json:"capabilities"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(body, &msg) != nil || msg.Method != "initialize" {
+		return
+	}
+	p := msg.Params
+	exts := slices.Sorted(maps.Keys(p.Capabilities.Extensions))
+	s.opts.Logger.Info("client connected", "app", app.Name, "client", p.ClientInfo.Name+" "+p.ClientInfo.Version,
+		"protocol", p.ProtocolVersion, "extensions", strings.Join(exts, ","),
+		"unlock_card", p.Capabilities.Extensions[uiExtension] != nil, "elicitation", string(p.Capabilities.Elicitation))
 }
 
 // checkLockout rejects requests from a source (or everyone) locked out after
