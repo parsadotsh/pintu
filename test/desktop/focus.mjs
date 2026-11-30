@@ -42,5 +42,9 @@ try {
   await post("/show");
   await sleep(1500);
   check("Open Pintu: in front and in the Dock again", frontPid() === app.pid && kind() === "Foreground", kind());
+  // (Not checked here: the panel hiding on a click elsewhere. Opening
+  // another app from a script isn't a click, and a panel shown without
+  // one never takes the focus to lose; simulating clicks needs
+  // Accessibility permission.)
 } catch (e) { console.log("FAILED", e.message); bad++; }
 finally { app.kill(); console.log(bad ? `${bad} problem(s)` : "All good."); }

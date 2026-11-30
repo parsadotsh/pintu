@@ -239,7 +239,7 @@ func (a *App) uiDeps() localui.Deps {
 	gcfg := a.gate.Config()
 	return localui.Deps{
 		Gate: a.gate, Audit: a.audit, App: a.web, TOTP: a.totp, Connector: a.conn,
-		Network: a.network.Status, Owner: func(ctx context.Context, reason string) error { return ownerCheck(ctx, reason) },
+		Network: a.network.Status, Owner: a.askOwner,
 		ApproveLocal: a.approveLocal, Deny: func(id string) (localui.Result, error) { return a.deny(id, "Pintu") },
 		OAuth:             a.oauth,
 		TouchID:           touchIDStatus,
@@ -645,7 +645,7 @@ func (a *App) approveLocal(ctx context.Context, id string, idle time.Duration) (
 			}
 		}
 	}()
-	if err := ownerCheck(ctx, reason); err != nil {
+	if err := a.askOwner(ctx, reason); err != nil {
 		if res, pending := current(); !pending {
 			return res, localui.ErrDecided // another method won; not a failure
 		}
@@ -833,6 +833,17 @@ func lockedSummary(app string, why gate.EndReason) string {
 		return "Locked for " + app + " while Pintu wasn't running"
 	}
 	return "Locked for " + app
+}
+
+// askOwner asks for Touch ID. The menu-bar panel stays up meanwhile (the
+// system's Touch ID dialog takes the focus, which would otherwise hide it
+// mid-unlock), so it can show the outcome.
+func (a *App) askOwner(ctx context.Context, reason string) error {
+	if a.shell != nil {
+		a.shell.HoldPanel(true)
+		defer a.shell.HoldPanel(false)
+	}
+	return ownerCheck(ctx, reason)
 }
 
 // lockFromNotification is a notification's Lock now.

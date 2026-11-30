@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -56,8 +57,9 @@ type App struct {
 
 	mu            sync.Mutex
 	pending       int
-	unlocked      bool   // the menu-bar door is open
-	notes         *notes // native notifications (macOS app bundle only)
+	unlocked      bool         // the menu-bar door is open
+	notes         *notes       // native notifications (macOS app bundle only)
+	held          atomic.Int32 // Touch ID prompts in flight (the panel stays up)
 	quitting      bool
 	fakeAutostart bool // when AutostartID is empty
 }
@@ -153,17 +155,16 @@ func New(opts Options) *App {
 	})
 
 	d.panel = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:            "panel",
-		Title:           "Pintu",
-		Width:           panelWidth,
-		Height:          panelHeight,
-		URL:             "/panel",
-		Frameless:       true,
-		Hidden:          true,
-		DisableResize:   true,
-		AlwaysOnTop:     true,
-		HideOnEscape:    true,
-		HideOnFocusLost: true,
+		Name:          "panel",
+		Title:         "Pintu",
+		Width:         panelWidth,
+		Height:        panelHeight,
+		URL:           "/panel",
+		Frameless:     true,
+		Hidden:        true,
+		DisableResize: true,
+		AlwaysOnTop:   true,
+		HideOnEscape:  true,
 		Mac: application.MacWindow{
 			// A non-activating panel: showing it (for example when a request
 			// arrives) never takes the keyboard from the app you're using.
@@ -179,6 +180,16 @@ func New(opts Options) *App {
 			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
 		},
 	})
+	// The panel hides when you click elsewhere, except while it waits for
+	// Touch ID: the system's dialog takes the focus, and the panel should
+	// still be there to show the outcome (see HoldPanel).
+	if runtime.GOOS != "linux" {
+		d.panel.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+			if d.held.Load() == 0 {
+				d.panel.Hide()
+			}
+		})
+	}
 	d.panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if d.isQuitting() {
 			return
@@ -261,6 +272,15 @@ func (d *App) ShowPanel() {
 		d.panel.ExecJS("window.pintuRefresh && window.pintuRefresh()")
 		d.tray.ShowWindow()
 	})
+}
+
+// HoldPanel keeps the panel up while on (Touch ID is being asked for).
+func (d *App) HoldPanel(on bool) {
+	if on {
+		d.held.Add(1)
+	} else {
+		d.held.Add(-1)
+	}
 }
 
 // HideMain hides the main window (as closing it does).
