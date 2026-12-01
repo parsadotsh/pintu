@@ -90,7 +90,16 @@ func (a *App) Passkeys() ([]PasskeyInfo, error) {
 }
 
 // DeletePasskey removes a passkey.
-func (a *App) DeletePasskey(id string) error { return a.opts.DB.Delete(store.KindPasskey, id) }
+// DeletePasskey removes a passkey, and signs out the phone page everywhere:
+// the device it was on (lost, say) shouldn't stay signed in. Other devices
+// sign in again with their own passkey.
+func (a *App) DeletePasskey(id string) error {
+	if err := a.opts.DB.Delete(store.KindPasskey, id); err != nil {
+		return err
+	}
+	a.SignOutPhones()
+	return nil
+}
 
 // ---- ceremonies ----
 

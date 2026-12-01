@@ -214,6 +214,7 @@ func Run(ctx context.Context, opts Options) error {
 	}()
 	a.updateTray()
 	go a.tickTray(ctx)
+	a.folders.OnSettled = a.shell.BringBack
 	// A privacy prompt on the Mac (a command looking into a protected
 	// folder): stop what's waiting on it and tell Claude, instead of
 	// hanging until the command times out. Not while setup is asking for

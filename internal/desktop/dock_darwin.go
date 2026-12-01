@@ -17,8 +17,15 @@ static void setInDock(int on) {
 		if (on) [NSApp activateIgnoringOtherApps:YES];
 	});
 }
+
+// toFront makes Pintu the active app (its window in front of the others).
+static void toFront(void) {
+	dispatch_async(dispatch_get_main_queue(), ^{ [NSApp activateIgnoringOtherApps:YES]; });
+}
 */
 import "C"
+
+func toFront() { C.toFront() }
 
 // inDock: while the main window is open, Pintu shows in the Dock and in
 // Cmd-Tab like any app with a window, so another app taking focus (the

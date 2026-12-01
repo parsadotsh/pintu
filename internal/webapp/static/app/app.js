@@ -6,7 +6,9 @@ import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShor
 import { createPasskey, usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const base = location.pathname.replace(/[^/]*$/, "");
-let uiToken = sessionStorage.getItem("pintu_ui") || "";
+// The sign-in on this device (30 days without use): it only shows things
+// and locks; unlocking always asks for the passkey.
+let uiToken = (() => { try { return localStorage.getItem("pintu_ui") || sessionStorage.getItem("pintu_ui") || ""; } catch { return ""; } })();
 const api = client(base + "api/", { headers: () => (uiToken ? { Authorization: "Bearer " + uiToken } : {}) });
 let refreshTimer = null;
 let auditBefore = 0;
@@ -17,7 +19,10 @@ let overview = null;
 
 function setToken(t) {
   uiToken = t;
-  try { if (t) sessionStorage.setItem("pintu_ui", t); else sessionStorage.removeItem("pintu_ui"); } catch { /* private mode */ }
+  try {
+    if (t) localStorage.setItem("pintu_ui", t); else localStorage.removeItem("pintu_ui");
+    sessionStorage.removeItem("pintu_ui");
+  } catch { /* private mode */ }
   $("lock").hidden = !t;
 }
 

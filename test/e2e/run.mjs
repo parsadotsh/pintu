@@ -431,6 +431,11 @@ async function main() {
     await p3.waitForSelector("#door >> text=Unlocked for Claude");
     await shot(p3, "phone-unlocked");
     ok("unlocked from the phone dashboard");
+    // Reopened later: still signed in on this phone (no passkey to look);
+    // only unlocking asks for it.
+    await p3.reload();
+    await p3.waitForSelector("#view-dashboard:not([hidden])");
+    ok("the phone stays signed in: reopening Pintu needs no passkey");
     // Lock from the phone, then unlock right there for Claude.
     await p3.click("#door >> text=Lock now");
     await p3.waitForSelector("#door >> text=Unlock for Claude");

@@ -59,6 +59,7 @@ type App struct {
 	mu            sync.Mutex
 	pending       int
 	unlocked      bool         // the menu-bar door is open
+	mainOpen      atomic.Bool  // the window is open (however covered)
 	pill          Pill         // what the amber pill shows, while unlocked
 	notes         *notes       // native notifications (macOS app bundle only)
 	held          atomic.Int32 // Touch ID prompts in flight (the panel stays up)
@@ -135,16 +136,18 @@ func New(opts Options) *App {
 		},
 		BackgroundColour: background(),
 		KeyBindings: map[string]func(application.Window){
-			"CmdOrCtrl+W": func(w application.Window) { w.Hide() },
+			"CmdOrCtrl+W": func(application.Window) { d.hideMain() },
 			"CmdOrCtrl+,": func(application.Window) { d.ShowMain("settings") },
 			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
 		},
 	})
 	// While the window is open Pintu is in the Dock and Cmd-Tab, so it can't
 	// get lost behind the browser or Claude; closed, it's a menu-bar app.
+	// (Set where Pintu opens and closes the window, not on Wails's
+	// WindowShow/WindowHide events: those also fire when another app's
+	// windows merely cover it, which took Pintu out of the Dock whenever you
+	// clicked elsewhere.)
 	if !opts.Quiet {
-		d.main.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) { inDock(true) })
-		d.main.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) { inDock(false) })
 		d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.ShowMain("") })
 	}
 	// Closing the window hides it; Pintu keeps running in the tray.
@@ -152,7 +155,7 @@ func New(opts Options) *App {
 		if d.isQuitting() {
 			return
 		}
-		d.main.Hide()
+		d.hideMain()
 		e.Cancel()
 	})
 
@@ -243,14 +246,37 @@ func (d *App) ShowMain(view string) {
 		if view != "" {
 			d.main.ExecJS(fmt.Sprintf("window.pintuShow && window.pintuShow(%q)", view))
 		}
+		d.mainOpen.Store(true)
 		if d.opts.Quiet {
 			d.main.Show()
 			return
 		}
+		inDock(true)
 		d.app.Show()
 		d.main.Show()
 		d.main.Focus()
+		toFront()
 	})
+}
+
+// BringBack puts the open window in front again, after something else took
+// the focus on the owner's behalf: macOS's permission prompts, or System
+// Settings once what it was opened for is on. (macOS then hands the focus
+// to the app used before Pintu, whose windows cover Pintu's.)
+func (d *App) BringBack() {
+	if d.mainOpen.Load() {
+		d.ShowMain("")
+	}
+}
+
+// hideMain closes the window (Pintu stays in the menu bar). On the main
+// thread.
+func (d *App) hideMain() {
+	d.mainOpen.Store(false)
+	d.main.Hide()
+	if !d.opts.Quiet {
+		inDock(false)
+	}
 }
 
 // RequestArrived shows the tray panel for a new request, unless the main
@@ -292,7 +318,7 @@ func (d *App) HoldPanel(on bool) {
 }
 
 // HideMain hides the main window (as closing it does).
-func (d *App) HideMain() { application.InvokeAsync(func() { d.main.Hide() }) }
+func (d *App) HideMain() { application.InvokeAsync(d.hideMain) }
 
 // HidePanel hides the tray panel.
 func (d *App) HidePanel() { application.InvokeAsync(func() { d.panel.Hide() }) }

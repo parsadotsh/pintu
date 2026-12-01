@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,11 +99,21 @@ type App struct {
 	onEnrolled  func()
 }
 
-type uiToken struct{ idle, hard time.Time }
+// uiToken is the phone page's sign-in on one device. It only lets the page
+// show things and lock; unlocking always asks for the passkey again. So it
+// lasts like any app's sign-in: 30 days without use, 90 at most, kept
+// across restarts (hashed).
+type uiToken struct {
+	Idle  time.Time `json:"idle"`
+	Hard  time.Time `json:"hard"`
+	saved time.Time // when Idle was last persisted
+}
+
+const settingPhoneSessions = "phone_sessions"
 
 const (
-	uiIdle     = 15 * time.Minute
-	uiMax      = 2 * time.Hour
+	uiIdle     = 30 * 24 * time.Hour
+	uiMax      = 90 * 24 * time.Hour
 	enrollTTL  = 15 * time.Minute
 	maxBodyLen = 64 << 10
 )
@@ -131,6 +142,7 @@ func New(opts Options) *App {
 		appIcon192:  icon.AppPNG(192),
 		appIcon512:  icon.AppPNG(512),
 	}
+	a.loadUITokens()
 	return a
 }
 
@@ -232,12 +244,56 @@ func (a *App) issueUIToken() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for h, t := range a.ui {
-		if now.After(t.idle) || now.After(t.hard) {
+		if now.After(t.Idle) || now.After(t.Hard) {
 			delete(a.ui, h)
 		}
 	}
-	a.ui[sha256.Sum256([]byte(tok))] = &uiToken{idle: now.Add(uiIdle), hard: now.Add(uiMax)}
+	a.ui[sha256.Sum256([]byte(tok))] = &uiToken{Idle: now.Add(uiIdle), Hard: now.Add(uiMax), saved: now}
+	a.saveUITokensLocked()
 	return tok
+}
+
+// loadUITokens restores the phone page's sign-ins after a restart.
+func (a *App) loadUITokens() {
+	if a.opts.DB == nil {
+		return
+	}
+	var saved map[string]uiToken
+	if a.opts.DB.Get(store.KindSetting, settingPhoneSessions, &saved) != nil {
+		return
+	}
+	now := a.opts.Now()
+	for k, t := range saved {
+		var h [32]byte
+		if b, err := hex.DecodeString(k); err == nil && len(b) == 32 && now.Before(t.Idle) && now.Before(t.Hard) {
+			copy(h[:], b)
+			t := t
+			t.saved = now
+			a.ui[h] = &t
+		}
+	}
+}
+
+func (a *App) saveUITokensLocked() {
+	if a.opts.DB == nil {
+		return
+	}
+	out := make(map[string]uiToken, len(a.ui))
+	for h, t := range a.ui {
+		out[hex.EncodeToString(h[:])] = *t
+	}
+	if err := a.opts.DB.Put(store.KindSetting, settingPhoneSessions, out); err != nil && a.opts.Logger != nil {
+		a.opts.Logger.Warn("saving phone sign-ins", "err", err)
+	}
+}
+
+// SignOutPhones ends every phone page sign-in (a passkey was removed: the
+// device it was on shouldn't stay signed in).
+func (a *App) SignOutPhones() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	clear(a.ui)
+	a.saveUITokensLocked()
 }
 
 func (a *App) checkUIToken(r *http.Request) bool {
@@ -250,11 +306,15 @@ func (a *App) checkUIToken(r *http.Request) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	t, ok := a.ui[h]
-	if !ok || now.After(t.idle) || now.After(t.hard) {
+	if !ok || now.After(t.Idle) || now.After(t.Hard) {
 		delete(a.ui, h)
 		return false
 	}
-	t.idle = now.Add(uiIdle)
+	t.Idle = now.Add(uiIdle)
+	if now.Sub(t.saved) > time.Hour {
+		t.saved = now
+		a.saveUITokensLocked()
+	}
 	return true
 }
 
@@ -262,13 +322,7 @@ func (a *App) dropUIToken(r *http.Request) {
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	a.mu.Lock()
 	delete(a.ui, sha256.Sum256([]byte(tok)))
-	a.mu.Unlock()
-}
-
-// LockAll invalidates every UI token (e.g. after revoking from the tray).
-func (a *App) LockAll() {
-	a.mu.Lock()
-	clear(a.ui)
+	a.saveUITokensLocked()
 	a.mu.Unlock()
 }
 

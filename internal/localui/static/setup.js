@@ -885,7 +885,7 @@ function sketch(url) {
           h("div", { class: "shot-title" }, "Add custom connector"),
           h("div", { class: "shot-fields" },
             h("div", { class: "shot-f" }, h("span", { class: "lbl" }, "Name"), h("span", { class: "in" }, "Pintu")),
-            h("div", { class: "shot-f grow" }, h("span", { class: "lbl" }, "Remote MCP server URL"), h("span", { class: "in hl" }, url))),
+            h("div", { class: "shot-f" }, h("span", { class: "lbl" }, "Remote MCP server URL"), h("span", { class: "in hl" }, url))),
           h("div", { class: "shot-foot" }, h("span"), h("span", { class: "shot-btn" }, "Add")))),
       h("span", { class: "pointer" }, icon("arrowLeft"), "Paste the URL here")));
 }

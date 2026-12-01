@@ -68,6 +68,14 @@ type Store interface {
 type Manager struct {
 	home  string
 	store Store
+	// OnSettled, if set, is called once the owner has answered macOS (the
+	// prompts Ask walked through, or a switch turned on in System Settings),
+	// to bring Pintu's window back in front: macOS hands the focus to
+	// whichever app was used before.
+	OnSettled func()
+	seen      bool // Screen Recording and Full Disk Access, as last seen
+	screenOn  bool
+	fullOn    bool
 
 	mu      sync.Mutex
 	asked   map[string]bool
@@ -120,6 +128,11 @@ func (m *Manager) State() State {
 	case m.asked["screen"]:
 		st.Screen = Denied
 	}
+	// Turned on in System Settings since last time: the owner is done there.
+	if m.seen && ((st.Screen == Allowed && !m.screenOn) || (st.FullDisk && !m.fullOn)) && m.OnSettled != nil {
+		go m.OnSettled()
+	}
+	m.seen, m.screenOn, m.fullOn = true, st.Screen == Allowed, st.FullDisk
 	for _, f := range m.list() {
 		switch {
 		case f.ID == m.asking:
@@ -173,6 +186,9 @@ func (m *Manager) Ask(ids ...string) {
 		m.mu.Lock()
 		m.walking, m.cached = false, time.Time{}
 		m.mu.Unlock()
+		if m.OnSettled != nil {
+			m.OnSettled()
+		}
 	}()
 }
 

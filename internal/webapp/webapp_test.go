@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 
@@ -449,5 +450,40 @@ func TestTailnetOnly(t *testing.T) {
 		if resp.StatusCode != want {
 			t.Errorf("%s: %d, want %d", route, resp.StatusCode, want)
 		}
+	}
+}
+
+// The phone page's sign-in lasts like an app's (it only shows things and
+// locks; unlocking asks for the passkey again): 30 days without use, kept
+// across a restart, and ended everywhere when a passkey is removed.
+func TestPhoneSignInLasts(t *testing.T) {
+	e := newEnv(t)
+	now := time.Now()
+	e.app.opts.Now = func() time.Time { return now }
+	tok := e.app.issueUIToken()
+	ok := func(a *App) bool {
+		req, _ := http.NewRequest("GET", "/", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		return a.checkUIToken(req)
+	}
+	now = now.Add(29 * 24 * time.Hour)
+	if !ok(e.app) {
+		t.Fatal("signed out within 30 days of use")
+	}
+	// A restart: the same database, a new App.
+	again := New(Options{Gate: e.gate, DB: e.app.opts.DB, Logger: e.app.opts.Logger, PathSecret: testSecret, Now: e.app.opts.Now})
+	if !ok(again) {
+		t.Fatal("signed out by a restart")
+	}
+	now = now.Add(31 * 24 * time.Hour)
+	if ok(again) {
+		t.Fatal("still signed in after 31 days unused")
+	}
+	tok = again.issueUIToken()
+	if err := again.DeletePasskey("nope"); err != nil {
+		t.Fatal(err)
+	}
+	if ok(again) {
+		t.Fatal("still signed in after a passkey was removed")
 	}
 }

@@ -136,9 +136,9 @@ body.desktop.os-darwin .side-top { height: 52px; }
 .shot-chrome span { margin-left: 8px; font: 400 9.5px var(--mono); font-stretch: 87.5%; }
 .shot-body { padding: 10px 12px 11px; color: var(--ink-2); }
 .shot-title { font-size: 12px; font-weight: 600; }
-.shot-fields { display: flex; gap: 8px; margin-top: 8px; }
-.shot-f { display: flex; flex-direction: column; gap: 3px; width: 86px; flex: none; }
-.shot-f.grow { flex: 1; min-width: 0; width: auto; }
+/* As in Claude's dialog: Name, then the URL below it. */
+.shot-fields { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }
+.shot-f { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .shot-f .lbl { font-size: 10px; color: var(--ink-3); }
 .shot-f .in { height: 24px; border-radius: 5px; box-shadow: inset 0 0 0 1px var(--hair-2); display: flex; align-items: center; padding: 0 8px; font-size: 11px; background: var(--row); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shot-f .in.hl { display: block; line-height: 24px; font: 400 10px/24px var(--mono); font-stretch: 87.5%; box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--ink); }
