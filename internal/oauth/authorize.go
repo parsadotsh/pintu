@@ -398,7 +398,7 @@ func (s *Server) consentInfo(w http.ResponseWriter, id string) {
 var errorTmpl = template.Must(template.New("e").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>Pintu</title><link rel="icon" type="image/png" href="/assets/icon-192.png"><link rel="stylesheet" href="/assets/app.css"></head>
-<body class="narrow"><header class="top"><a class="wordmark"><img src="/assets/icon-192.png" alt="" width="24" height="24">Pintu</a></header>
+<body class="narrow"><header class="top"><a class="wordmark"><img class="mark" src="/assets/icon-192.png" alt="" width="24" height="24">Pintu</a></header>
 <main><section class="panel center"><h1>{{.Title}}</h1><p class="muted">{{.Detail}}</p><p class="faint">You can close this page.</p></section></main></body></html>`))
 
 func (s *Server) errorPage(w http.ResponseWriter, code int, title, detail string) {

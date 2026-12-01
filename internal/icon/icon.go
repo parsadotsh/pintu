@@ -1,28 +1,68 @@
-// Package icon draws Pintu's icons (a gold door on a graphite tile; in the
-// menu bar, the door closed or open) at any size, so the repository carries
-// no binary image assets.
+// Package icon provides Pintu's icons: the app icon ("Peek": an arched door
+// swung open, eyes peeking out of the doorway, on a cream tile), drawn by
+// scripts/appicon/peek.mjs and resized here, and the menu-bar door, closed
+// or open, drawn here at any size.
 package icon
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/binary"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"sync"
+
+	"golang.org/x/image/draw"
 )
 
-// Brand colours: the tile is a vertical graphite gradient.
+// The app icon at 1024 px (regenerate with node scripts/appicon/peek.mjs).
 var (
-	TileTop    = color.NRGBA{0x3b, 0x3b, 0x41, 0xff}
-	TileBottom = color.NRGBA{0x17, 0x17, 0x1a, 0xff}
-	Background = color.NRGBA{0x29, 0x29, 0x2d, 0xff} // the tile's middle, for flat uses
-	Foreground = color.NRGBA{0xe4, 0xb6, 0x5a, 0xff} // the door
+	//go:embed app.png
+	appSrc []byte // full-bleed
+	//go:embed app-mac.png
+	macSrc []byte // the macOS tile, with its margin and shadow
 )
 
-// The door, in the 24-unit box of the Pintu mark (the same numbers as the
-// web mark in ui.js): x 7.8–16.2, y 5.2–18.8, top corners rounded, and a
-// round knob cut out near the right edge (it is hinged on the left).
+var resizedMu sync.Mutex
+var resizedPNG = map[[2]int][]byte{}
+
+// resized returns the image (0: full-bleed, 1: macOS) at size×size,
+// resampled once per size.
+func resized(which, size int) []byte {
+	src := [2][]byte{appSrc, macSrc}[which]
+	resizedMu.Lock()
+	defer resizedMu.Unlock()
+	if b, ok := resizedPNG[[2]int{which, size}]; ok {
+		return b
+	}
+	img, err := png.Decode(bytes.NewReader(src))
+	if err != nil {
+		panic(err)
+	}
+	b := src
+	if img.Bounds().Dx() != size {
+		dst := image.NewNRGBA(image.Rect(0, 0, size, size))
+		draw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), draw.Src, nil)
+		b = encode(dst)
+	}
+	resizedPNG[[2]int{which, size}] = b
+	return b
+}
+
+// AppPNG returns the full-bleed app icon (home screens, the web pages,
+// Claude's connector list); the drawing stays inside the maskable-icon safe
+// zone.
+func AppPNG(size int) []byte { return resized(0, size) }
+
+// MacPNG returns the macOS app icon: the tile inside the standard
+// transparent margin (824 of 1024 points).
+func MacPNG(size int) []byte { return resized(1, size) }
+
+// The menu-bar door, in a 24-unit box: x 7.8–16.2, y 5.2–18.8, top corners
+// rounded, and a round knob cut out near the right edge (it is hinged on
+// the left).
 const (
 	doorX0, doorX1, doorY0, doorY1, doorR = 7.8, 16.2, 5.2, 18.8, 1.8
 	knobX, knobY, knobR                   = 14.05, 12.4, 0.95
@@ -109,16 +149,9 @@ func at(g glyph, x, y, s float64) bool {
 	return g(((x-0.5)/s+0.5)*24, ((y-0.5)/s+0.5)*24)
 }
 
-// tileColour returns the gradient colour at height t (0 top, 1 bottom).
-func tileColour(t float64) color.NRGBA {
-	t = math.Max(0, math.Min(1, t))
-	mix := func(a, b uint8) uint8 { return uint8(float64(a)*(1-t) + float64(b)*t + 0.5) }
-	return color.NRGBA{mix(TileTop.R, TileBottom.R), mix(TileTop.G, TileBottom.G), mix(TileTop.B, TileBottom.B), 0xff}
-}
-
-// render draws size×size pixels with 4×4 supersampling. A zero bg is
-// transparent; otherwise the background is the graphite gradient.
-func render(g glyph, size int, scale float64, bg, fg color.NRGBA) *image.NRGBA {
+// render draws the glyph in fg on transparent, size×size pixels with 4×4
+// supersampling.
+func render(g glyph, size int, scale float64, fg color.NRGBA) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
 	const ss = 4
 	for py := 0; py < size; py++ {
@@ -133,23 +166,10 @@ func render(g glyph, size int, scale float64, bg, fg color.NRGBA) *image.NRGBA {
 					}
 				}
 			}
-			a := float64(hits) / (ss * ss)
-			b := bg
-			if b.A != 0 {
-				b = tileColour((float64(py) + 0.5) / float64(size))
-			}
-			img.SetNRGBA(px, py, blend(b, fg, a))
+			img.SetNRGBA(px, py, color.NRGBA{fg.R, fg.G, fg.B, uint8(float64(fg.A) * float64(hits) / (ss * ss))})
 		}
 	}
 	return img
-}
-
-func blend(bg, fg color.NRGBA, a float64) color.NRGBA {
-	if bg.A == 0 {
-		return color.NRGBA{fg.R, fg.G, fg.B, uint8(float64(fg.A) * a)}
-	}
-	mix := func(b, f uint8) uint8 { return uint8(float64(b)*(1-a) + float64(f)*a + 0.5) }
-	return color.NRGBA{mix(bg.R, fg.R), mix(bg.G, fg.G), mix(bg.B, fg.B), 0xff}
 }
 
 func encode(img image.Image) []byte {
@@ -159,10 +179,6 @@ func encode(img image.Image) []byte {
 	}
 	return b.Bytes()
 }
-
-// AppPNG returns the full-bleed app icon (home screen, manifest). The door
-// stays inside the maskable-icon safe zone.
-func AppPNG(size int) []byte { return encode(render(closedDoor, size, 1.0, Background, Foreground)) }
 
 func trayGlyph(open bool) glyph {
 	if open {
@@ -174,18 +190,18 @@ func trayGlyph(open bool) glyph {
 // TrayPNG returns a black-on-transparent template icon for the menu bar: the
 // door closed (locked) or open (unlocked).
 func TrayPNG(size int, open bool) []byte {
-	return encode(render(trayGlyph(open), size, 1.45, color.NRGBA{}, color.NRGBA{0, 0, 0, 0xff}))
+	return encode(render(trayGlyph(open), size, 1.45, color.NRGBA{0, 0, 0, 0xff}))
 }
 
 // PillDoorPNG is the open door in white, for the amber pill in the menu bar
 // (macOS, while unlocked).
 func PillDoorPNG(size int) []byte {
-	return encode(render(openDoor, size, 1.45, color.NRGBA{}, color.NRGBA{0xff, 0xff, 0xff, 0xff}))
+	return encode(render(openDoor, size, 1.45, color.NRGBA{0xff, 0xff, 0xff, 0xff}))
 }
 
 // TrayICO wraps a white tray icon in an ICO container (Windows needs ICO).
 func TrayICO(size int, open bool) []byte {
-	p := encode(render(trayGlyph(open), size, 1.45, color.NRGBA{}, color.NRGBA{0xff, 0xff, 0xff, 0xff}))
+	p := encode(render(trayGlyph(open), size, 1.45, color.NRGBA{0xff, 0xff, 0xff, 0xff}))
 	var b bytes.Buffer
 	dim := byte(size)
 	if size >= 256 {
@@ -199,46 +215,4 @@ func TrayICO(size int, open bool) []byte {
 	}{dim, dim, 0, 0, 1, 32, uint32(len(p)), 6 + 16})
 	b.Write(p)
 	return b.Bytes()
-}
-
-// MacPNG returns the macOS app icon: the door on a rounded tile inside
-// the standard transparent margin (824 of 1024 points, 22% corner radius).
-func MacPNG(size int) []byte {
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	const ss = 4
-	const inset, radius = 100.0 / 1024, 185.0 / 1024
-	inTile := func(x, y float64) bool {
-		lo, hi := inset, 1-inset
-		if x < lo || x > hi || y < lo || y > hi {
-			return false
-		}
-		cx := math.Max(lo+radius, math.Min(x, hi-radius))
-		cy := math.Max(lo+radius, math.Min(y, hi-radius))
-		return (x-cx)*(x-cx)+(y-cy)*(y-cy) <= radius*radius
-	}
-	for py := 0; py < size; py++ {
-		for px := 0; px < size; px++ {
-			cover, glyph := 0, 0
-			for sy := 0; sy < ss; sy++ {
-				for sx := 0; sx < ss; sx++ {
-					x := (float64(px) + (float64(sx)+0.5)/ss) / float64(size)
-					y := (float64(py) + (float64(sy)+0.5)/ss) / float64(size)
-					if inTile(x, y) {
-						cover++
-						if at(closedDoor, x, y, 0.8) {
-							glyph++
-						}
-					}
-				}
-			}
-			if cover == 0 {
-				continue
-			}
-			bg := tileColour((float64(py)/float64(size) - inset) / (1 - 2*inset))
-			c := blend(bg, Foreground, float64(glyph)/float64(cover))
-			c.A = uint8(float64(cover) / (ss * ss) * 255)
-			img.SetNRGBA(px, py, c)
-		}
-	}
-	return encode(img)
 }

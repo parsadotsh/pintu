@@ -1,5 +1,6 @@
 // Command appicon writes Pintu's app icon as a macOS .iconset folder (for
-// iconutil) and as a 256 px PNG, from the same drawing the app uses.
+// iconutil), from the same image the app uses (internal/icon, drawn by
+// peek.mjs here).
 //
 //	go run ./scripts/appicon <dir>
 package main

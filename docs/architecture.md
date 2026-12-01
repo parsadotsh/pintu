@@ -76,7 +76,7 @@ An unlocked app has the same power as the owner's user account.
 | `tools`     | run_command / read_file / write_file | no: by design it has full power |
 | `audit`     | append-only, encrypted activity log | no |
 | `netx`      | tsnet + Funnel; local development listener | moderate |
-| `icon`, `qrcode`, `human`, `app` | generated icons (the door, closed or open), QR codes, durations, wiring | no |
+| `icon`, `qrcode`, `human`, `app` | icons: the app icon (drawn by `scripts/appicon/peek.mjs`, embedded and resized) and the menu-bar door, closed or open, QR codes, durations, wiring | no |
 
 The phone page is deliberately thin. It renders state and runs WebAuthn
 ceremonies. Every decision is made in Go: whether a request can be approved,

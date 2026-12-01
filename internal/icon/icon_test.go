@@ -8,25 +8,49 @@ import (
 )
 
 func TestIcons(t *testing.T) {
-	img, err := png.Decode(bytes.NewReader(AppPNG(180)))
-	if err != nil || img.Bounds().Dx() != 180 {
-		t.Fatalf("app icon: %v", err)
+	decode := func(b []byte, size int) image.Image {
+		t.Helper()
+		img, err := png.Decode(bytes.NewReader(b))
+		if err != nil || img.Bounds().Dx() != size || img.Bounds().Dy() != size {
+			t.Fatalf("icon at %d: %v %v", size, err, img.Bounds())
+		}
+		return img
 	}
-	px := func(u float64) int { return int(u / 24 * 180) } // 24-unit box → pixels
-	gold := func(x, y int) bool {
-		r, g, _, _ := img.At(x, y).RGBA()
-		return r>>8 == uint32(Foreground.R) && g>>8 == uint32(Foreground.G)
+	// Full-bleed: opaque cream to the corners, with the dark doorway and
+	// the orange door in it.
+	app := decode(AppPNG(180), 180)
+	for _, c := range [][2]int{{0, 0}, {179, 0}, {0, 179}, {179, 179}} {
+		r, g, b, a := app.At(c[0], c[1]).RGBA()
+		if a>>8 != 255 || r>>8 < 225 || g>>8 < 225 || b>>8 < 220 {
+			t.Fatalf("corner %v is %v, want opaque cream", c, app.At(c[0], c[1]))
+		}
 	}
-	// The top corner is the tile's top colour; the door is gold; its knob
-	// and the cut-off corner above the door are tile.
-	if r, _, _, _ := img.At(2, 1).RGBA(); r>>8 != uint32(TileTop.R) {
-		t.Fatalf("corner pixel %v", img.At(2, 1))
+	var dark, orange int
+	for y := 0; y < 180; y++ {
+		for x := 0; x < 180; x++ {
+			r, g, b, _ := app.At(x, y).RGBA()
+			r, g, b = r>>8, g>>8, b>>8
+			if r < 70 && g < 45 && b < 30 {
+				dark++
+			}
+			if r > 220 && g > 100 && g < 190 && b < 90 {
+				orange++
+			}
+		}
 	}
-	if !gold(px(10), px(15)) {
-		t.Fatalf("door pixel %v", img.At(px(10), px(15)))
+	if dark < 180*180/20 || orange < 180*180/40 {
+		t.Fatalf("doorway %d px, door %d px", dark, orange)
 	}
-	if gold(px(14.05), px(12.4)) || gold(px(8), px(5.3)) {
-		t.Fatal("the knob or the rounded corner is gold")
+	if !bytes.Equal(AppPNG(1024), appSrc) {
+		t.Fatal("the 1024 px icon is re-encoded")
+	}
+	// macOS: transparent margin, opaque tile.
+	mac := decode(MacPNG(64), 64)
+	if _, _, _, a := mac.At(1, 1).RGBA(); a != 0 {
+		t.Fatalf("mac icon corner %v, want transparent", mac.At(1, 1))
+	}
+	if _, _, _, a := mac.At(32, 12).RGBA(); a>>8 != 255 {
+		t.Fatalf("mac icon tile %v, want opaque", mac.At(32, 12))
 	}
 
 	// Menu bar: transparent around; the open door's doorway is empty, its

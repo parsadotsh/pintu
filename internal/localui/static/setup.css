@@ -19,7 +19,7 @@ body.desktop.os-darwin .sidebar { padding-top: 0; }
 .side-top { height: 14px; flex: none; }
 body.desktop.os-darwin .side-top { height: 52px; }
 .brand { display: flex; align-items: center; gap: 8px; margin: 0 8px 12px; }
-.brand svg { width: 22px; height: 22px; flex: none; }
+.brand .mark { width: 22px; height: 22px; flex: none; }
 .brand b { font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
 .brand-lead { font-size: 12px; color: var(--ink-3); margin: -4px 8px 18px; line-height: 1.45; }
 .side-h { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 600; color: var(--ink-3); margin: 14px 8px 4px; }
@@ -215,7 +215,7 @@ body.desktop.os-darwin .side-top { height: 52px; }
 .ready-main h2 { font-size: 26px; letter-spacing: -.025em; margin-top: 16px; }
 .ready-side { border-left: 1px solid var(--hair); padding: 18px 16px; background: var(--win); }
 .appicon { position: relative; width: 58px; height: 58px; }
-.appicon svg.mark { width: 58px; height: 58px; filter: drop-shadow(0 6px 10px rgba(0,0,0,.18)); }
+.appicon .mark { width: 58px; height: 58px; filter: drop-shadow(0 6px 10px rgba(0,0,0,.18)); }
 .appicon .st { position: absolute; right: -6px; bottom: -4px; width: 22px; height: 22px; box-shadow: 0 0 0 3px var(--win); }
 .prompt { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 12px 12px 16px; }
 .prompt q { font-size: 14px; font-weight: 500; quotes: none; }
@@ -228,7 +228,7 @@ body.desktop.os-darwin .side-top { height: 52px; }
 body.panel-page { min-height: 0; background: var(--panel); -webkit-user-select: none; user-select: none; font-size: 13px; }
 .pp { padding: 8px; }
 .pp-head { display: flex; align-items: center; gap: 8px; padding: 3px 4px 8px 6px; }
-.pp-head svg.mark { width: 18px; height: 18px; }
+.pp-head .mark { width: 18px; height: 18px; }
 .pp-head b { font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
 .pp-head .status { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-2); }
 .pp .btn { height: 28px; padding: 0 11px; font-size: 13px; border-radius: 7px; gap: 6px; }
@@ -350,7 +350,7 @@ body.panel-page { min-height: 0; background: var(--panel); -webkit-user-select: 
 .ready-main .foot { max-width: 460px; }
 .ready-main .group.icons { max-width: 460px; }
 .ready-main .group.icons .row { cursor: pointer; }
-.appicon svg.mark { width: 58px; height: 58px; border-radius: 13px; filter: none; box-shadow: 0 6px 16px -6px rgba(0,0,0,.35); }
+.appicon .mark { width: 58px; height: 58px; border-radius: 13px; filter: none; box-shadow: 0 6px 16px -6px rgba(0,0,0,.35); }
 .appicon .st svg { width: 12px; height: 12px; stroke-width: 3; }
 .sum { --inset: 38px; }
 .sum .row { align-items: flex-start; padding-top: 9px; padding-bottom: 9px; }
