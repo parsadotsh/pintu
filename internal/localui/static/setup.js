@@ -188,8 +188,8 @@ function screenRow(p, { settings = false } = {}) {
   const right = on ? h("span", { class: "stxt ok" }, settings ? "Active" : "Allowed")
     : ui.screenAsked ? [waitingMsg("Checking automatically…"), h("button", { class: "btn small", type: "button", onclick: askScreen }, "Open Settings")]
       : h("button", { class: "btn small", type: "button", onclick: askScreen }, settings ? "Open Settings" : "Open Screen Recording");
-  return row(tile("eye"), label("Screen recording", settings ? "Lets Claude take screenshots on this Mac. No restart needed."
-    : "Lets Claude take screenshots on this Mac. Opens System Settings — no restart needed."), h("span", { class: "perm-act" }, right));
+  return row(tile("eye"), label("Screen recording", settings ? "Lets Claude take screenshots on this Mac."
+    : "Lets Claude take screenshots on this Mac. Opens System Settings; if macOS offers to reopen Pintu, either choice works."), h("span", { class: "perm-act" }, right));
 }
 
 function fullDiskCard() {

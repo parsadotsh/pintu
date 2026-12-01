@@ -73,7 +73,7 @@ GOOS=linux GOARCH=arm64 ./scripts/build.sh
 go test -race ./...
 ```
 
-On macOS the script also makes `dist/Pintu-<arch>.app`, ad-hoc signed.
+On macOS the script also makes `dist/mac-<arch>/Pintu.app`, ad-hoc signed.
 Native notifications (such as "Claude resumed") need the app bundle; the
 bare binary goes without.
 

@@ -61,8 +61,10 @@ go build -tags "$tags" -ldflags "-s -w -buildid= -X main.version=${VERSION} ${ld
 if [[ "$GOOS" == darwin ]]; then
   # The macOS app bundle: the name and icon people see (Touch ID prompts say
   # "Pintu is trying to …"), no Dock icon (LSUIElement), ad-hoc signed.
-  app="dist/Pintu-${GOARCH}.app"
-  rm -rf "$app"
+  # Named Pintu.app: macOS shows the bundle's file name in some of its
+  # dialogs ("Pintu may not be able to record … until it is quit").
+  app="dist/mac-${GOARCH}/Pintu.app"
+  rm -rf "$app" "dist/Pintu-${GOARCH}.app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$out" "$app/Contents/MacOS/Pintu"
   icons="$(mktemp -d)"

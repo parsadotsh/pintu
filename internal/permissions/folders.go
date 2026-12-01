@@ -21,6 +21,10 @@ import (
 	"time"
 )
 
+// CheckScreenCommand is Pintu's hidden command that exits 0 if it may
+// record the screen (see screenAllowed).
+const CheckScreenCommand = "check-screen"
+
 // Test builds replace the Screen Recording check and request (the real
 // ones answer for whatever app started the test, and the request prompts).
 var (
@@ -74,6 +78,8 @@ type Manager struct {
 	// whichever app was used before.
 	OnSettled func()
 	seen      bool // Screen Recording and Full Disk Access, as last seen
+	screenAt  time.Time
+	screenNow bool
 	screenOn  bool
 	fullOn    bool
 
@@ -122,8 +128,17 @@ func (m *Manager) State() State {
 		return m.cache
 	}
 	st := State{Supported: true, FullDisk: fullDisk(m.home), Asking: m.walking, Screen: NotAsked}
+	// Checking Screen Recording can start a process (see screenAllowed):
+	// every few seconds while it's being turned on, otherwise now and then.
+	every := 15 * time.Second
+	if m.asked["screen"] && !m.screenNow {
+		every = 2 * time.Second
+	}
+	if time.Since(m.screenAt) >= every {
+		m.screenNow, m.screenAt = ScreenCheck(), time.Now()
+	}
 	switch {
-	case ScreenCheck():
+	case m.screenNow:
 		st.Screen = Allowed
 	case m.asked["screen"]:
 		st.Screen = Denied
@@ -230,7 +245,7 @@ func (m *Manager) AskScreen() bool {
 	m.mu.Lock()
 	m.asked["screen"] = true
 	asked := copyMap(m.asked)
-	m.cached = time.Time{}
+	m.cached, m.screenAt = time.Time{}, time.Time{}
 	m.mu.Unlock()
 	if m.store != nil {
 		m.store.SaveAsked(asked)

@@ -6,12 +6,12 @@
 #
 #   ./scripts/reset-permissions.sh [--data-dir DIR]
 #
-# Runs the built app's `reset-permissions` command (dist/Pintu-<arch>.app),
+# Runs the built app's `reset-permissions` command (dist/mac-<arch>/Pintu.app),
 # or `go run` if there is no build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 arch="$(uname -m)"; [[ "$arch" == x86_64 ]] && arch=amd64
-bin="dist/Pintu-${arch}.app/Contents/MacOS/Pintu"
+bin="dist/mac-${arch}/Pintu.app/Contents/MacOS/Pintu"
 if [[ -x "$bin" ]]; then
   "$bin" reset-permissions "$@"
 else

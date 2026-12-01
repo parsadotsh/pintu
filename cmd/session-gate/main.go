@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/parsadotsh/session-gate/internal/app"
+	"github.com/parsadotsh/session-gate/internal/permissions"
 )
 
 // version is set at build time with -ldflags "-X main.version=…".
@@ -38,6 +39,14 @@ func main() {
 	}
 
 	args := os.Args[1:]
+	// Pintu asking itself, from a fresh process, whether it may record the
+	// screen (macOS keeps the running app's answer until it restarts).
+	if len(args) == 1 && args[0] == permissions.CheckScreenCommand {
+		if permissions.ScreenAllowedHere() {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
 	var command string
 	if len(args) > 0 && (args[0] == "doctor" || args[0] == "reset" || args[0] == "reset-permissions") {
 		command, args = args[0], args[1:]
