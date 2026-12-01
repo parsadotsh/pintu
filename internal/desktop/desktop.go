@@ -194,6 +194,17 @@ func New(opts Options) *App {
 				d.panel.Hide()
 			}
 		})
+		// Opened by itself (a request arrived), the panel doesn't take the
+		// keyboard, so it never had the focus to lose: a click elsewhere
+		// closes it too (macOS).
+		d.panel.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+			watchOutsideClicks(true, d.panel.NativeWindow(), func() {
+				if d.held.Load() == 0 {
+					application.InvokeAsync(func() { d.panel.Hide() })
+				}
+			})
+		})
+		d.panel.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) { watchOutsideClicks(false, nil, nil) })
 	}
 	d.panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if d.isQuitting() {
