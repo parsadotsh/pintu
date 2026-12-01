@@ -77,6 +77,14 @@ On macOS the script also makes `dist/Pintu-<arch>.app`, ad-hoc signed.
 Native notifications (such as "Claude resumed") need the app bundle; the
 bare binary goes without.
 
+macOS remembers privacy permissions (folders, Screen Recording…) by the
+app's signature, and an ad-hoc signature changes with every build. Once per
+Mac, `./scripts/dev-signing.sh` makes a local signing identity (self-signed,
+in its own keychain); `build.sh` then signs with it, and permissions survive
+rebuilds. To go through the first run's permission prompts again, quit Pintu
+and run `./scripts/reset-permissions.sh` (`tccutil reset` for Pintu, and
+Pintu's record of what it asked).
+
 macOS builds use cgo (Wails, Touch ID). Windows and Linux build without cgo
 (on Linux, Wails' purego backend loads GTK 4 and WebKitGTK 6 at run time), so
 every platform cross-compiles. Builds are reproducible: see

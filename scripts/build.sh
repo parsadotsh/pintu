@@ -89,7 +89,19 @@ if [[ "$GOOS" == darwin ]]; then
 </dict>
 </plist>
 PLIST
-  codesign --force --sign - "$app" >/dev/null
+  # The local development identity (scripts/dev-signing.sh) when there is
+  # one: every build then has the same signature, and macOS keeps Pintu's
+  # privacy permissions across rebuilds. Ad-hoc otherwise.
+  dev_kc="$HOME/Library/Keychains/pintu-dev.keychain-db"
+  dev_pw="$HOME/Library/Application Support/Pintu Dev/keychain-password"
+  if [[ -f "$dev_kc" && -f "$dev_pw" ]]; then
+    security unlock-keychain -p "$(cat "$dev_pw")" "$dev_kc"
+    codesign --force --keychain "$dev_kc" --sign "Pintu Dev (local)" "$app" >/dev/null
+    echo "signed:    Pintu Dev (local)"
+  else
+    codesign --force --sign - "$app" >/dev/null
+    echo "signed:    ad hoc (./scripts/dev-signing.sh keeps macOS permissions across rebuilds)"
+  fi
   echo "app:       $app"
 fi
 

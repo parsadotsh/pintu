@@ -33,13 +33,13 @@ func main() {
 	flag.BoolVar(&opts.Verbose, "verbose", false, "log debug details (including Tailscale's)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: pintu [flags]\n       pintu doctor [flags]   check the setup; changes nothing\n       pintu reset [flags]    erase Pintu (Tailscale sign-in, data, keychain items) to start over\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage: pintu [flags]\n       pintu doctor [flags]   check the setup; changes nothing\n       pintu reset [flags]    erase Pintu (Tailscale sign-in, data, keychain items) to start over\n       pintu reset-permissions [flags]   macOS: forget Pintu's privacy permissions, to go through the prompts again\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 
 	args := os.Args[1:]
 	var command string
-	if len(args) > 0 && (args[0] == "doctor" || args[0] == "reset") {
+	if len(args) > 0 && (args[0] == "doctor" || args[0] == "reset" || args[0] == "reset-permissions") {
 		command, args = args[0], args[1:]
 	}
 	flag.CommandLine.Parse(args)
@@ -54,6 +54,12 @@ func main() {
 		os.Exit(app.Doctor(opts))
 	case "reset":
 		if err := app.Reset(opts); err != nil {
+			fmt.Fprintln(os.Stderr, "pintu:", err)
+			os.Exit(1)
+		}
+		return
+	case "reset-permissions":
+		if err := app.ResetPermissions(opts); err != nil {
 			fmt.Fprintln(os.Stderr, "pintu:", err)
 			os.Exit(1)
 		}
