@@ -8,10 +8,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -82,10 +80,7 @@ func restart() {
 		// process, and macOS its menu-bar item, which the new program can't
 		// draw in: a blank gap, and no Pintu icon.
 		if app := appBundle(exe); app != "" {
-			script := `pid=$1; app=$2; shift 2; while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -n "$app" --args "$@"`
-			cmd := exec.Command("/bin/sh", append([]string{"-c", script, "sh", strconv.Itoa(os.Getpid()), app}, os.Args[1:]...)...)
-			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-			if err = cmd.Start(); err == nil {
+			if err = reopenWhenGone(app); err == nil {
 				os.Exit(0)
 			}
 		}
