@@ -160,6 +160,10 @@ func Run(ctx context.Context, opts Options) error {
 	}
 
 	defer func() { shellForHarness = nil }()
+	appIcon := icon.AppPNG
+	if runtime.GOOS == "darwin" {
+		appIcon = icon.MacPNG
+	}
 	a.shell = desktop.New(desktop.Options{
 		Handler: localui.Embedded(a.uiDeps(), &localui.Desktop{
 			OpenURL:   func(u string) error { return a.shell.OpenURL(u) },
@@ -187,7 +191,7 @@ func Run(ctx context.Context, opts Options) error {
 			},
 			OS: runtime.GOOS,
 		}),
-		AppIcon:     icon.AppPNG(512),
+		AppIcon:     appIcon(512),
 		TrayIcon:    trayIcon,
 		PillDoor:    icon.PillDoorPNG(64),
 		Logger:      a.logger,
