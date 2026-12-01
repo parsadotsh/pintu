@@ -131,6 +131,7 @@ type Session struct {
 	ID          string `json:"id"`
 	App         App    `json:"app"`
 	RequestCode string `json:"request_code,omitempty"` // "" when unlocked directly
+	RequestID   string `json:"request_id,omitempty"`   // the request that started it
 	Reason      string `json:"reason"`
 	ApprovedVia Method `json:"approved_via"`
 	// IdleSeconds: it locks after this long without a call.
@@ -551,7 +552,7 @@ func (g *Gate) claimLocked(id string, now time.Time, evs *[]Event) (ClaimResult,
 		*evs = append(*evs, Event{Kind: EventRequestUpdated, Request: &rs, Session: &ss, Claimed: true})
 		return ClaimResult{Request: rs, Session: &ss}, nil
 	}
-	s, err := g.startLocked(r.App, r.Reason, r.Code, r.ApprovedVia, time.Duration(r.IdleSeconds)*time.Second, now)
+	s, err := g.startLocked(r.App, r.Reason, r.Code, r.ApprovedVia, time.Duration(r.IdleSeconds)*time.Second, now, r.ID)
 	if err != nil {
 		return ClaimResult{Request: r.Request}, err
 	}
@@ -563,12 +564,13 @@ func (g *Gate) claimLocked(id string, now time.Time, evs *[]Event) (ClaimResult,
 	return ClaimResult{Request: rs, Session: &ss, Started: true}, nil
 }
 
-func (g *Gate) startLocked(app App, reason, code string, via Method, idle time.Duration, now time.Time) (*session, error) {
+func (g *Gate) startLocked(app App, reason, code string, via Method, idle time.Duration, now time.Time, requestID string) (*session, error) {
 	s := &session{
 		Session: Session{
 			ID:          "ses_" + randomID(10),
 			App:         app,
 			RequestCode: code,
+			RequestID:   requestID,
 			Reason:      reason,
 			ApprovedVia: via,
 			IdleSeconds: int64(g.idle(idle) / time.Second),
@@ -620,7 +622,7 @@ func (g *Gate) Unlock(app App, reason string, via Method, idle time.Duration) (S
 		g.emit(evs)
 		return snap, nil
 	}
-	s, err := g.startLocked(app, truncate(strings.TrimSpace(reason), 300), "", via, idle, now)
+	s, err := g.startLocked(app, truncate(strings.TrimSpace(reason), 300), "", via, idle, now, "")
 	if err != nil {
 		g.mu.Unlock()
 		g.emit(evs)

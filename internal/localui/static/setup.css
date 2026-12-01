@@ -579,3 +579,17 @@ textarea.paste { resize: vertical; min-height: 48px; }
   color: var(--ink); background: var(--row); border: 0; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--hair-2); outline: none; -moz-appearance: textfield; }
 .numf input::-webkit-inner-spin-button, .numf input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .numf input:focus { box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 3px var(--accent-soft); }
+
+/* Permissions (macOS): folders and screen recording. */
+.perm-act { display: flex; align-items: center; gap: 10px; margin-left: auto; flex: none; }
+.perm-act .msg { margin: 0; display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--ink-3); }
+.stxt.faint { color: var(--ink-3); }
+.tile.ok { color: var(--ok); }
+.disclose { margin-top: 14px; border-radius: 10px; box-shadow: inset 0 0 0 .5px var(--hair-2); }
+.disclose-h { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 14px; background: none; border: 0; text-align: left; cursor: pointer; color: var(--ink); font: inherit; }
+.disclose-h .label { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.disclose-h .label .sub { font-size: 12px; color: var(--ink-3); }
+.disclose-h svg { color: var(--ink-3); flex: none; }
+.disclose-b { padding: 0 14px 14px; color: var(--ink-2); font-size: 13px; }
+.disclose-b p { margin: 0 0 10px; }
+.disclose-b .actions { display: flex; align-items: center; gap: 12px; }

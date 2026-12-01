@@ -23,6 +23,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/gate"
 	"github.com/parsadotsh/session-gate/internal/human"
 	"github.com/parsadotsh/session-gate/internal/icon"
+	"github.com/parsadotsh/session-gate/internal/permissions"
 	"github.com/parsadotsh/session-gate/internal/ratelimit"
 	"github.com/parsadotsh/session-gate/internal/tools"
 )
@@ -129,6 +130,9 @@ type Server struct {
 	reqMu   sync.Mutex
 	reqChat map[string]string       // unlock request → the chat (ID) that asked
 	resumes map[string]gate.Request // chat → its request, unlocked but not yet used (for the timeline)
+
+	promptMu   sync.Mutex
+	promptSubs map[chan permissions.Prompt]struct{} // calls in progress, told about privacy prompts
 }
 
 // LastSeen is when Claude last made an authenticated request.
@@ -168,6 +172,7 @@ func New(opts Options) *Server {
 		opts:        opts,
 		reqChat:     map[string]string{},
 		resumes:     map[string]gate.Request{},
+		promptSubs:  map[chan permissions.Prompt]struct{}{},
 		globalLimit: ratelimit.NewLimiter(20, 100, opts.Now),
 		ipLimit:     ratelimit.NewLimiter(5, 40, opts.Now),
 		keyLockout: ratelimit.NewLockout(ratelimit.LockoutPolicy{

@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/mcpserver"
 	"github.com/parsadotsh/session-gate/internal/netx"
 	"github.com/parsadotsh/session-gate/internal/oauth"
+	"github.com/parsadotsh/session-gate/internal/permissions"
 	"github.com/parsadotsh/session-gate/internal/router"
 	"github.com/parsadotsh/session-gate/internal/secrets"
 	"github.com/parsadotsh/session-gate/internal/store"
@@ -86,6 +88,7 @@ type App struct {
 	stop    context.CancelFunc // stops serving
 
 	db      *store.DB
+	folders *permissions.Manager // macOS's protected folders
 	gate    *gate.Gate
 	chats   *chats.Registry
 	audit   *audit.Log
@@ -211,6 +214,15 @@ func Run(ctx context.Context, opts Options) error {
 	}()
 	a.updateTray()
 	go a.tickTray(ctx)
+	// A privacy prompt on the Mac (a command looking into a protected
+	// folder): stop what's waiting on it and tell Claude, instead of
+	// hanging until the command times out. Not while setup is asking for
+	// the folders on purpose.
+	go permissions.Watch(ctx, a.logger, func(p permissions.Prompt) {
+		if !a.folders.Walking() {
+			a.mcp.Prompted(p)
+		}
+	})
 	return a.shell.Run()
 }
 
@@ -320,6 +332,8 @@ func (a *App) uiDeps() localui.Deps {
 		ConnectorLastSeen: a.mcp.LastSeen, Logger: a.logger, Version: a.opts.Version, Mode: a.cfg.Mode,
 		DataDir: a.opts.DataDir, ApprovalPage: a.cfg.ApprovalPage,
 		SetIdlePresets: a.setIdlePresets,
+		Folders:        a.folders,
+		OpenSettings:   openSettings,
 		OnChanged:      a.updateTray,
 		Apps:           a.apps,
 		Chats:          a.chats,
@@ -452,6 +466,7 @@ func build(opts Options) (*App, error) {
 		return nil, err
 	}
 	a.totp = totp.NewAuthenticator(db, harnessNow)
+	a.folders = permissions.New(router.Home(), folderStore{db})
 
 	tcfg := tools.DefaultConfig()
 	if len(cfg.Commands.Shell) > 0 {
@@ -1016,4 +1031,30 @@ func newLogger(opts Options) *slog.Logger {
 		ws = append(ws, os.Stderr)
 	}
 	return slog.New(slog.NewTextHandler(io.MultiWriter(ws...), &slog.HandlerOptions{Level: level}))
+}
+
+// folderStore keeps which protected folders macOS has asked about.
+type folderStore struct{ db *store.DB }
+
+const settingFoldersAsked = "folders_asked"
+
+func (f folderStore) LoadAsked() (map[string]bool, error) {
+	m := map[string]bool{}
+	err := f.db.Get(store.KindSetting, settingFoldersAsked, &m)
+	if errors.Is(err, store.ErrNotFound) {
+		err = nil
+	}
+	return m, err
+}
+
+func (f folderStore) SaveAsked(m map[string]bool) error {
+	return f.db.Put(store.KindSetting, settingFoldersAsked, m)
+}
+
+// openSettings opens a System Settings page (macOS).
+func openSettings(u string) error {
+	if runtime.GOOS != "darwin" || !strings.HasPrefix(u, "x-apple.systempreferences:") {
+		return errors.New("not available here")
+	}
+	return exec.Command("/usr/bin/open", u).Run()
 }

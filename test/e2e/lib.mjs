@@ -101,6 +101,8 @@ export class Harness {
     await fetch(this.control + "/touchid", { method: "POST", body: JSON.stringify({ answer, delay_ms }) });
   }
   async prompts() { return (await fetch(this.control + "/touchid/prompts")).json(); }
+  // screen sets the simulated Screen Recording permission.
+  async screen(allowed) { await fetch(this.control + "/screen", { method: "POST", body: JSON.stringify({ allowed }) }); }
   // clock moves the harness's clock forward (authenticator codes).
   async clock(ms) {
     const r = await fetch(this.control + "/clock", { method: "POST", body: JSON.stringify({ advance_ms: ms }) });

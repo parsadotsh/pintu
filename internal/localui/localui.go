@@ -39,6 +39,7 @@ import (
 	"github.com/parsadotsh/session-gate/internal/localauth"
 	"github.com/parsadotsh/session-gate/internal/netx"
 	"github.com/parsadotsh/session-gate/internal/oauth"
+	"github.com/parsadotsh/session-gate/internal/permissions"
 	"github.com/parsadotsh/session-gate/internal/qrcode"
 	"github.com/parsadotsh/session-gate/internal/router"
 	"github.com/parsadotsh/session-gate/internal/totp"
@@ -104,6 +105,10 @@ type Deps struct {
 	Mode         string
 	DataDir      string
 	ApprovalPage string // "public" or "tailnet"
+	// Folders asks macOS for access to the protected folders (nil: not
+	// macOS); OpenSettings opens a System Settings page.
+	Folders      *permissions.Manager
+	OpenSettings func(url string) error
 	// SetIdlePresets saves the two "lock after idle" choices.
 	SetIdlePresets func([2]time.Duration) error
 	OnChanged      func() // e.g. to refresh the tray
@@ -493,6 +498,59 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case route == "unlock" && post:
 		s.apiUnlock(w, r)
 
+	case route == "folders/ask" && post:
+		var body struct {
+			IDs []string `json:"ids"`
+		}
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
+		if s.d.Folders == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.d.Folders.Ask(body.IDs...)
+		writeJSON(w, s.d.Folders.State())
+
+	case route == "permissions/screen" && post:
+		// Screen Recording: macOS's request (the first time), then its page
+		// in System Settings, where it's turned on.
+		if s.d.Folders == nil || s.d.OpenSettings == nil {
+			http.NotFound(w, r)
+			return
+		}
+		// The first time, macOS's own prompt offers to open Settings;
+		// after that, Pintu opens it.
+		if s.d.Folders.State().Screen == permissions.NotAsked {
+			s.d.Folders.AskScreen()
+		} else if err := s.d.OpenSettings(permissions.ScreenRecordingURL); err != nil {
+			writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+			return
+		}
+		writeJSON(w, s.d.Folders.State())
+
+	case route == "folders/settings" && post:
+		// System Settings, on the page that fixes it: Files and Folders, or
+		// Full Disk Access.
+		var body struct {
+			Page string `json:"page"`
+		}
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
+		u := permissions.FilesAndFoldersURL
+		switch body.Page {
+		case "full_disk":
+			u = permissions.FullDiskAccessURL
+		case "screen":
+			u = permissions.ScreenRecordingURL
+		}
+		if u == "" || s.d.OpenSettings == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.d.OpenSettings(u); err != nil {
+			writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+
 	case route == "settings/idle" && post:
 		var body struct {
 			Minutes []int `json:"minutes"`
@@ -685,6 +743,7 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"tool_servers":     s.toolServers(),
 		"sessions":         s.d.Gate.Sessions(),
 		"apps":             s.apps(),
+		"folders":          s.folderState(),
 		"limits": func() map[string]any {
 			cfg := s.d.Gate.Config()
 			return map[string]any{
@@ -694,6 +753,14 @@ func (s *Server) apiState(w http.ResponseWriter) {
 			}
 		}(),
 	})
+}
+
+// folderState is the protected folders' access (macOS), or nothing.
+func (s *Server) folderState() any {
+	if s.d.Folders == nil {
+		return nil
+	}
+	return s.d.Folders.State()
 }
 
 // ---- unlocking ----

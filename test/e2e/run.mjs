@@ -226,6 +226,28 @@ async function main() {
     assert.equal(creds.length, 1);
     await enrollPage.close();
     await mac.bringToFront();
+
+    // ---------- 4. Permissions (macOS) ----------
+    if (process.platform === "darwin") {
+      console.log("\n4. Permissions");
+      await mac.waitForSelector('.rstep.on:has-text("Permissions")');
+      // (The harness's folders are in a made-up home: no real prompts.)
+      assert.equal(await mac.locator('.row:has-text("Not asked yet")').count(), 3, "three folders, not asked yet");
+      await shot(mac, "setup-permissions");
+      await mac.click('button:text-is("Allow common folders")');
+      await mac.waitForFunction(() => document.querySelectorAll(".perm-act .stxt.ok").length === 3);
+      await mac.click('button:has-text("Want Full Disk Access instead?")');
+      await mac.waitForSelector("text=Open Full Disk Access");
+      await shot(mac, "setup-permissions-folders");
+      ok("permissions step: the common folders asked one by one, each row live");
+      // Screen Recording (simulated): asked, then turned on in Settings; the
+      // row follows by itself, and the step completes.
+      await mac.click('button:text-is("Open Screen Recording")');
+      await mac.waitForSelector("text=Checking automatically…");
+      await shot(mac, "setup-permissions-screen-waiting");
+      await hs.screen(true);
+      ok("screen recording: asked, and noticed once it's on");
+    }
     await mac.waitForSelector("text=Pintu is ready");
     await shot(mac, "setup-done");
     ok("passkey created on this Mac; setup finished");

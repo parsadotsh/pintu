@@ -38,6 +38,7 @@ const ui = {
 try {
   ui.skipped = localStorage.getItem("pintu_skip_passkey") === "1";
   ui.tryDismissed = localStorage.getItem("pintu_try_dismissed") === "1";
+  ui.permsSkipped = localStorage.getItem("pintu_skip_perms") === "1";
 } catch { /* private mode */ }
 const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
 
@@ -139,7 +140,107 @@ function setupSteps(s) {
   // Without local approval, the passkey comes first: the connect page
   // needs a way to approve.
   if (!touch) [list[1], list[2]] = [list[2], list[1]];
+  // macOS: the permissions commands need (folders, screenshots), asked up
+  // front so a command never waits on a prompt nobody can see.
+  const p = s.folders;
+  if (p && p.supported) list.push({ id: "permissions", title: "Permissions", optional: true, done: permsDone(p) || ui.permsSkipped, sub: permsSummary(p) });
   return list;
+}
+
+// ---------- permissions (macOS): folders and screen recording ----------
+
+const foldersAllowed = (p) => p.full_disk || p.folders.every((f) => f.status === "allowed");
+const permsDone = (p) => foldersAllowed(p) && p.screen === "allowed";
+function permsSummary(p) {
+  const screen = p.screen === "allowed";
+  if (p.full_disk) return screen ? "Full Disk Access · Screen" : "Full Disk Access";
+  if (permsDone(p)) return "Permissions set";
+  const n = p.folders.filter((f) => f.status === "allowed").length + (screen ? 1 : 0);
+  return n ? `${n} of ${p.folders.length + 1} allowed` : "Skipped";
+}
+
+async function askFolders(ids) {
+  try { await api("folders/ask", ids ? { ids } : {}); } catch (e) { toast(e.message, "err"); }
+  refresh();
+}
+async function openPrivacy(page) {
+  try { await api("folders/settings", { page }); } catch (e) { toast(e.message, "err"); }
+}
+async function askScreen() {
+  ui.screenAsked = true;
+  try { await api("permissions/screen", {}); } catch (e) { toast(e.message, "err"); }
+  refresh();
+}
+
+function folderRow(f, p) {
+  let right;
+  if (f.status === "asking") right = waitingMsg("Waiting for macOS…");
+  else if (f.status === "allowed") right = h("span", { class: "stxt ok" }, "Allowed");
+  else if (f.status === "denied") right = [h("span", { class: "stxt faint" }, "Denied"),
+    h("button", { class: "btn small", type: "button", onclick: () => openPrivacy("files") }, "Open Settings")];
+  else right = [h("span", { class: "stxt faint" }, "Not asked yet"),
+    h("button", { class: "btn small", type: "button", disabled: p.asking, onclick: () => askFolders([f.id]) }, "Allow")];
+  return row(tile("folder"), label(f.name), h("span", { class: "perm-act" }, right));
+}
+
+function screenRow(p, { settings = false } = {}) {
+  const on = p.screen === "allowed";
+  const right = on ? h("span", { class: "stxt ok" }, settings ? "Active" : "Allowed")
+    : ui.screenAsked ? [waitingMsg("Checking automatically…"), h("button", { class: "btn small", type: "button", onclick: askScreen }, "Open Settings")]
+      : h("button", { class: "btn small", type: "button", onclick: askScreen }, settings ? "Open Settings" : "Open Screen Recording");
+  return row(tile("eye"), label("Screen recording", settings ? "Lets Claude take screenshots on this Mac. No restart needed."
+    : "Lets Claude take screenshots on this Mac. Opens System Settings — no restart needed."), h("span", { class: "perm-act" }, right));
+}
+
+function fullDiskCard() {
+  return h("div", { class: "group icons" }, row(tile("hardDrive", "ok"), label("Full Disk Access is on", "Pintu can reach Desktop, Documents, Downloads, and other protected folders on this Mac."), okSt()));
+}
+
+function fullDiskDisclosure() {
+  const open = ui.fdaOpen;
+  return h("div", { class: "disclose" + (open ? " open" : "") },
+    h("button", { class: "disclose-h", type: "button", "aria-expanded": open ? "true" : "false", onclick: () => { ui.fdaOpen = !open; render(); } },
+      h("span", { class: "label" }, "Want Full Disk Access instead?", h("span", { class: "sub" }, "Covers every folder on this Mac, including external drives, Mail, and Messages.")),
+      icon(open ? "chevronDown" : "chevronRight")),
+    open ? h("div", { class: "disclose-b" },
+      h("p", {}, "Turn on ", h("b", {}, "Pintu"), " in System Settings → Privacy & Security → Full Disk Access. macOS may ask to reopen Pintu — your setup is saved."),
+      h("div", { class: "actions" }, h("button", { class: "btn", type: "button", onclick: () => { ui.fdaOpened = true; openPrivacy("full_disk"); render(); } }, "Open Full Disk Access", icon("external")),
+        ui.fdaOpened ? waitingMsg("Checking automatically…") : null)) : null);
+}
+
+function stepPermissions(s) {
+  const p = s.folders;
+  const unasked = p.folders.filter((f) => f.status === "not_asked");
+  const any = p.full_disk || p.screen === "allowed" || p.folders.some((f) => f.status === "allowed");
+  const allowAll = !p.full_disk && unasked.length ? h("button", { class: "btn primary", type: "button", disabled: p.asking,
+    onclick: () => askFolders() }, p.asking ? [spinner(), "Waiting for macOS…"] : "Allow common folders") : null;
+  return {
+    key: ["perms", p, ui.fdaOpen, ui.fdaOpened, ui.screenAsked],
+    pane: [
+      intro("shield", "Allow macOS permissions now so commands don't pause or fail while you're away from this Mac."),
+      p.full_disk ? sec(null, null, fullDiskCard()) : sec("Common folders", null, h("div", { class: "group icons" }, p.folders.map((f) => folderRow(f, p)))),
+      sec(null, null, h("div", { class: "group icons" }, screenRow(p))),
+      p.full_disk ? null : fullDiskDisclosure(),
+    ],
+    bbar: [msg("You can change permissions anytime in Settings."),
+      h("button", { class: "btn" + (allowAll ? "" : " primary"), type: "button", onclick: () => { ui.permsSkipped = true; remember("pintu_skip_perms", "1"); render(); } }, any ? "Continue" : "Skip for now"),
+      allowAll],
+  };
+}
+
+// Settings → Permissions (macOS).
+function settingsPermissions(s) {
+  const p = s.folders;
+  const unasked = p.folders.filter((f) => f.status === "not_asked");
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Permissions"),
+    !p.full_disk && unasked.length ? h("button", { class: "btn small", type: "button", disabled: p.asking, onclick: () => askFolders() }, "Allow all") : null),
+  h("div", { class: "group icons" },
+    p.full_disk ? null : p.folders.map((f) => folderRow(f, p)),
+    screenRow(p, { settings: true }),
+    row(tile("hardDrive"), label("Full Disk Access", p.full_disk ? "Covers Desktop, Documents, Downloads, and other protected folders on this Mac."
+      : "Optional — covers external drives, Mail, Messages, and other protected folders."),
+    h("span", { class: "perm-act" }, p.full_disk ? h("span", { class: "stxt ok" }, "Active") : null,
+      h("button", { class: "btn small", type: "button", onclick: () => openPrivacy("full_disk") }, "Open Settings")))));
 }
 
 function currentStep(list) {
@@ -202,6 +303,7 @@ function renderSetup() {
   else if (step.id === "online" && s.network.route === "proxy") v = viewProxy(s);
   else if (step.id === "online") v = withOtherWays(s, stepOnline(s));
   else if (step.id === "claude") v = stepClaude(s);
+  else if (step.id === "permissions") v = stepPermissions(s);
   else v = stepPasskey(s, step);
 
   const meta = step ? h("span", { class: "meta" }, `Step ${view + 1} of ${list.length}`)
@@ -1382,7 +1484,7 @@ function noteFor(id) {
 
 function viewSettings(s) {
   const q = ui.settingsQuery.trim().toLowerCase();
-  const sections = [settingsClaude(s), settingsMethods(s), settingsAutolock(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsErase()].filter(Boolean);
+  const sections = [settingsClaude(s), settingsMethods(s), s.folders && s.folders.supported ? settingsPermissions(s) : null, settingsAutolock(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsErase()].filter(Boolean);
   let shown = sections;
   if (q) {
     shown = sections.map((el) => {
@@ -1394,7 +1496,7 @@ function viewSettings(s) {
     }).filter(Boolean);
   }
   return {
-    key: ["settings", q, s.connector, s.connections, s.passkeys, s.totp, s.touch_id, s.network, s.limits, (s.sessions || []).length,
+    key: ["settings", q, s.connector, s.connections, s.passkeys, s.totp, s.touch_id, s.network, s.limits, (s.sessions || []).length, s.folders, ui.screenAsked,
       desktop, ui.keyShown, ui.advanced, ui.totp, ui.enroll && ui.enroll.where === "settings" && ui.enroll.link, notes],
     tbKey: "settings",
     title: "Settings",

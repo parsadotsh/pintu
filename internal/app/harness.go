@@ -13,6 +13,7 @@
 //	POST /touchid  {"answer": "approve"|"cancel"|"unavailable", "delay_ms": 800}
 //	GET  /touchid/prompts the Touch ID prompts shown so far
 //	POST /clock    {"advance_ms": 30000} moves the clock forward (authenticator codes)
+//	POST /screen   {"allowed": true} sets the simulated Screen Recording permission
 package app
 
 import (
@@ -21,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/parsadotsh/session-gate/internal/permissions"
 	"github.com/parsadotsh/session-gate/internal/router"
 	"io"
 	"log/slog"
@@ -51,6 +53,9 @@ var touch = &fakeTouchID{answer: "approve", delay: 600 * time.Millisecond}
 
 // clockOffset moves the test clock forward (POST /clock).
 var clockOffset atomic.Int64
+
+// screenAllowed is the simulated Screen Recording permission (POST /screen).
+var screenAllowed atomic.Bool
 
 // enableDelay is how long the simulated one-click Funnel approval takes
 // (PINTU_HARNESS_ENABLE_MS, default 2.5 s).
@@ -106,6 +111,10 @@ func init() {
 	// Tests don't wait out real delays: address checks retry quickly, and
 	// the clock (authenticator codes) can be moved forward (POST /clock).
 	harnessProbeRetry = 250 * time.Millisecond
+	// Screen Recording: the real check answers for the app that started the
+	// test, and the real request prompts on this Mac.
+	permissions.ScreenCheck = func() bool { return screenAllowed.Load() }
+	permissions.ScreenRequest = func() bool { return screenAllowed.Load() }
 	harnessNow = func() time.Time { return time.Now().Add(time.Duration(clockOffset.Load())) }
 	// A stand-in for cloudflared (Cloudflare Tunnel), if the test gives one.
 	harnessCloudflared = os.Getenv("PINTU_HARNESS_CLOUDFLARED")
@@ -214,6 +223,14 @@ func serveControl(addr string, fn *fakeNetwork) {
 			fn.set(netx.Status{Phase: netx.PhaseReady, Checks: netx.Checks{MagicDNS: true, HTTPS: true, Funnel: true, Certificate: true}})
 		}()
 		page(w, "Funnel enabled (simulated)", "You can close this tab.")
+	})
+	mux.HandleFunc("POST /screen", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Allowed bool `json:"allowed"`
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		screenAllowed.Store(body.Allowed)
+		w.WriteHeader(204)
 	})
 	mux.HandleFunc("POST /clock", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

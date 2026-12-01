@@ -475,12 +475,19 @@ func (s *Server) runCommand(ctx context.Context, req *mcp.CallToolRequest, in ru
 		asked = s.opts.Tools.Config().DefaultTimeout
 	}
 	timeout = s.capTimeout(timeout)
-	res, err := s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, timeout, cl.sess.ID)
+	var res tools.CommandResult
+	var err error
+	p := s.untilPrompt(ctx, func(ctx context.Context) {
+		res, err = s.opts.Tools.RunCommand(ctx, in.Command, in.Cwd, timeout, cl.sess.ID)
+	})
 	entry := audit.Entry{
 		Event: audit.EventToolCall, Tool: "run_command", SessionID: cl.sess.ID, Source: source(req),
 		Summary:    truncate(in.Command, 300),
 		DurationMS: time.Since(start).Milliseconds(),
 		Detail:     map[string]any{"command": truncate(in.Command, 4000), "cwd": in.Cwd, "chat": cl.chat},
+	}
+	if p != nil {
+		return s.stoppedByPrompt(entry, *p), nil, nil
 	}
 	if err != nil {
 		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
@@ -572,10 +579,15 @@ func (s *Server) readFile(ctx context.Context, req *mcp.CallToolRequest, in read
 	if deny != nil {
 		return deny, nil, nil
 	}
-	res, err := s.opts.Tools.ReadFile(in.Path, in.Offset, in.MaxBytes)
+	var res tools.ReadResult
+	var err error
+	p := s.untilPrompt(ctx, func(context.Context) { res, err = s.opts.Tools.ReadFile(in.Path, in.Offset, in.MaxBytes) })
 	entry := audit.Entry{
 		Event: audit.EventToolCall, Tool: "read_file", SessionID: cl.sess.ID, Source: source(req),
 		Summary: "read " + in.Path, Detail: map[string]any{"path": in.Path, "offset": in.Offset, "chat": cl.chat},
+	}
+	if p != nil {
+		return s.stoppedByPrompt(entry, *p), nil, nil
 	}
 	if err != nil {
 		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
@@ -607,10 +619,17 @@ func (s *Server) writeFile(ctx context.Context, req *mcp.CallToolRequest, in wri
 	if deny != nil {
 		return deny, nil, nil
 	}
-	res, err := s.opts.Tools.WriteFile(in.Path, in.Content, in.Encoding, in.Mode, in.CreateDirs)
+	var res tools.WriteResult
+	var err error
+	p := s.untilPrompt(ctx, func(context.Context) {
+		res, err = s.opts.Tools.WriteFile(in.Path, in.Content, in.Encoding, in.Mode, in.CreateDirs)
+	})
 	entry := audit.Entry{
 		Event: audit.EventToolCall, Tool: "write_file", SessionID: cl.sess.ID, Source: source(req),
 		Summary: "write " + in.Path, Detail: map[string]any{"path": in.Path, "mode": orDefault(in.Mode, tools.ModeOverwrite), "chat": cl.chat},
+	}
+	if p != nil {
+		return s.stoppedByPrompt(entry, *p), nil, nil
 	}
 	if err != nil {
 		entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
