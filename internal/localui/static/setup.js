@@ -232,15 +232,15 @@ function stepPermissions(s) {
 function settingsPermissions(s) {
   const p = s.folders;
   const unasked = p.folders.filter((f) => f.status === "not_asked");
-  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Permissions"),
-    !p.full_disk && unasked.length ? h("button", { class: "btn small", type: "button", disabled: p.asking, onclick: () => askFolders() }, "Allow all") : null),
-  h("div", { class: "group icons" },
-    p.full_disk ? null : p.folders.map((f) => folderRow(f, p)),
-    screenRow(p, { settings: true }),
-    row(tile("hardDrive"), label("Full Disk Access", p.full_disk ? "Covers Desktop, Documents, Downloads, and other protected folders on this Mac."
-      : "Optional — covers external drives, Mail, Messages, and other protected folders."),
-    h("span", { class: "perm-act" }, p.full_disk ? h("span", { class: "stxt ok" }, "Active") : null,
-      h("button", { class: "btn small", type: "button", onclick: () => openPrivacy("full_disk") }, "Open Settings")))));
+  const head = h("div", { class: "sec-h" }, h("span", {}, "Permissions"),
+    !p.full_disk && unasked.length ? h("button", { class: "btn small", type: "button", disabled: p.asking, onclick: () => askFolders() }, "Allow all") : null);
+  // With Full Disk Access on, it stands in for the folder rows (first).
+  const fda = row(tile("hardDrive"), label("Full Disk Access", p.full_disk ? "Covers Desktop, Documents, Downloads, and other protected folders on this Mac."
+    : "Optional — covers external drives, Mail, Messages, and other protected folders."),
+  h("span", { class: "perm-act" }, p.full_disk ? h("span", { class: "stxt ok" }, "Active") : null,
+    h("button", { class: "btn small", type: "button", onclick: () => openPrivacy("full_disk") }, "Open Settings")));
+  return h("section", { class: "sec" }, head,
+    h("div", { class: "group icons" }, p.full_disk ? [fda, screenRow(p, { settings: true })] : [p.folders.map((f) => folderRow(f, p)), screenRow(p, { settings: true }), fda]));
 }
 
 function currentStep(list) {

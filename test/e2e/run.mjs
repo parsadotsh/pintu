@@ -557,6 +557,14 @@ async function main() {
     await mac.click(".navi.settings-row");
     await mac.waitForSelector("text=Ways to unlock");
     await shot(mac, "settings");
+    if (process.platform === "darwin") {
+      const perms = mac.locator(".sec", { has: mac.locator(".sec-h > span", { hasText: /^Permissions$/ }) });
+      await perms.scrollIntoViewIfNeeded();
+      assert.equal(await perms.locator(".stxt.ok").count(), 4, "three folders and screen recording allowed");
+      assert.equal(await perms.locator('button:text-is("Allow all")').count(), 0, "nothing left to ask");
+      await shot(mac, "settings-permissions");
+      ok("Settings → Permissions shows what's allowed");
+    }
     await mac.fill("#settings-search", "passkey");
     await mac.waitForFunction(() => !document.body.innerText.includes("Erase Pintu"));
     await shot(mac, "settings-search");
