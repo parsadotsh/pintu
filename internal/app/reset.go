@@ -8,7 +8,11 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -73,10 +77,36 @@ func (a *App) reset() error {
 func restart() {
 	exe, err := os.Executable()
 	if err == nil {
+		// The Mac app: quit, and let macOS open a fresh copy once this one
+		// is gone. Replacing the program in place (exec) keeps the same
+		// process, and macOS its menu-bar item, which the new program can't
+		// draw in: a blank gap, and no Pintu icon.
+		if app := appBundle(exe); app != "" {
+			script := `pid=$1; app=$2; shift 2; while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -n "$app" --args "$@"`
+			cmd := exec.Command("/bin/sh", append([]string{"-c", script, "sh", strconv.Itoa(os.Getpid()), app}, os.Args[1:]...)...)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			if err = cmd.Start(); err == nil {
+				os.Exit(0)
+			}
+		}
 		err = syscall.Exec(exe, os.Args, os.Environ())
 	}
 	fmt.Fprintln(os.Stderr, "pintu: restarting after reset:", err)
 	os.Exit(0)
+}
+
+// appBundle is the macOS app bundle exe runs from ("…/Pintu.app"), or "".
+func appBundle(exe string) string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	macos := filepath.Dir(exe)
+	contents := filepath.Dir(macos)
+	app := filepath.Dir(contents)
+	if filepath.Base(macos) == "MacOS" && filepath.Base(contents) == "Contents" && strings.HasSuffix(app, ".app") {
+		return app
+	}
+	return ""
 }
 
 // Reset is the command-line "pintu reset": the same as the setup page's,

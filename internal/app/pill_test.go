@@ -1,6 +1,7 @@
 package app
 
 import (
+	"runtime"
 	"testing"
 	"time"
 )
@@ -15,5 +16,19 @@ func TestTimeLeft(t *testing.T) {
 		if got := timeLeft(d); got != want {
 			t.Errorf("%v: %q, want %q", d, got, want)
 		}
+	}
+}
+
+// Erase restarts the Mac app through macOS when it runs from a bundle.
+func TestAppBundle(t *testing.T) {
+	want := ""
+	if runtime.GOOS == "darwin" {
+		want = "/Applications/Pintu.app"
+	}
+	if got := appBundle("/Applications/Pintu.app/Contents/MacOS/Pintu"); got != want {
+		t.Fatalf("bundle: %q", got)
+	}
+	if got := appBundle("/usr/local/bin/pintu"); got != "" {
+		t.Fatalf("bare binary: %q", got)
 	}
 }
