@@ -1,8 +1,12 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -539,7 +543,11 @@ func TestToolListAndInstructions(t *testing.T) {
 	for _, tl := range res.Tools {
 		names = append(names, tl.Name)
 	}
-	if strings.Join(names, ",") != "lock,read_file,run_command,unlock,write_file" {
+	want := "lock,read_file,run_command,unlock,write_file"
+	if runtime.GOOS == "darwin" {
+		want = "lock,read_file,run_command,screenshot,unlock,write_file"
+	}
+	if strings.Join(names, ",") != want {
 		t.Fatalf("tools: %v", names)
 	}
 	if ir := cs.InitializeResult(); ir != nil && !strings.Contains(ir.Instructions, "Pintu stays locked until the user unlocks it for you") {
@@ -918,5 +926,52 @@ func TestServerIcon(t *testing.T) {
 	ic := ir.ServerInfo.Icons[0]
 	if !strings.HasPrefix(ic.Source, "data:image/png;base64,iVBOR") || ic.MIMEType != "image/png" || ir.ServerInfo.Title != "Pintu" {
 		t.Fatalf("icon: %+v %q", ic, ir.ServerInfo.Title)
+	}
+}
+
+// read_file returns an image as one: scaled to 1568 px by default, or a
+// region at full resolution, with a line saying what it shows. Other files
+// read as before.
+func TestReadImage(t *testing.T) {
+	e := newEnv(t, nil)
+	cs := e.authed()
+	chat := e.startApproved(cs)
+	img := image.NewNRGBA(image.Rect(0, 0, 3000, 2000))
+	for i := range img.Pix {
+		img.Pix[i] = 200
+		if i%4 == 3 {
+			img.Pix[i] = 255 // opaque, like a screenshot
+		}
+	}
+	var buf bytes.Buffer
+	png.Encode(&buf, img)
+	path := filepath.Join(t.TempDir(), "screen.png")
+	os.WriteFile(path, buf.Bytes(), 0o600)
+
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: map[string]any{"pintu_chat": chat, "path": path}})
+	if err != nil || res.IsError || len(res.Content) != 2 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	line, _ := res.Content[0].(*mcp.TextContent)
+	im, _ := res.Content[1].(*mcp.ImageContent)
+	if line == nil || im == nil || im.MIMEType != "image/jpeg" || !strings.Contains(line.Text, "3000×2000 px") || !strings.Contains(line.Text, "shown at 1568×1045") {
+		t.Fatalf("image result: %+v %v", line, im != nil && im.MIMEType == "image/jpeg")
+	}
+	got, err := jpeg.Decode(bytes.NewReader(im.Data))
+	if err != nil || got.Bounds().Dx() != 1568 {
+		t.Fatalf("decoded: %v %v", got.Bounds(), err)
+	}
+	// A region at full resolution.
+	res, _ = cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "read_file", Arguments: map[string]any{"pintu_chat": chat, "path": path,
+		"crop": map[string]any{"x": 100, "y": 100, "width": 400, "height": 300}}})
+	line, _ = res.Content[0].(*mcp.TextContent)
+	if res.IsError || !strings.Contains(line.Text, "region x=100 y=100 400×300") || !strings.Contains(line.Text, "full resolution") {
+		t.Fatalf("crop: %+v", res.Content[0])
+	}
+	// Text stays text.
+	txt := filepath.Join(t.TempDir(), "a.txt")
+	os.WriteFile(txt, []byte("hello"), 0o600)
+	if out, isErr := call(t, cs, "read_file", map[string]any{"pintu_chat": chat, "path": txt}); isErr || !strings.Contains(out, "hello") {
+		t.Fatalf("text: %q", out)
 	}
 }

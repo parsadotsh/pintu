@@ -38,10 +38,12 @@ type runCommandIn struct {
 }
 
 type readFileIn struct {
-	PintuChat string `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
-	Path      string `json:"path" jsonschema:"File path: absolute, ~/..., or relative to the home directory."`
-	Offset    int64  `json:"offset,omitempty" jsonschema:"Byte offset to start reading from. Default 0."`
-	MaxBytes  int    `json:"max_bytes,omitempty" jsonschema:"Maximum number of bytes to return."`
+	PintuChat string  `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
+	Path      string  `json:"path" jsonschema:"File path: absolute, ~/..., or relative to the home directory."`
+	Offset    int64   `json:"offset,omitempty" jsonschema:"Byte offset to start reading from. Default 0."`
+	MaxBytes  int     `json:"max_bytes,omitempty" jsonschema:"Maximum number of bytes to return."`
+	MaxSize   int     `json:"max_size,omitempty" jsonschema:"Images only: the longest side to return, in pixels (default 1568; up to 8000). Larger costs more; use crop to see detail in one region instead."`
+	Crop      *cropIn `json:"crop,omitempty" jsonschema:"Images only: return just this region of the original, at full resolution (scaled down only if it's larger than max_size). Coordinates are in the original image's pixels."`
 }
 
 type writeFileIn struct {
@@ -90,11 +92,17 @@ func (s *Server) addTools() {
 	}, s.runCommand)
 
 	addTool(s, &mcp.Tool{
-		Name:        "read_file",
-		Title:       "Read a file",
-		Description: fmt.Sprintf(`Read a file on the user's computer. Always tell the user which file you read. Text is returned as UTF-8; binary files are base64-encoded. Returns up to %d KB per call; if truncated, call again with the returned offset.`, tc.MaxReadBytes/1000),
+		Name:  "read_file",
+		Title: "Read a file",
+		Description: fmt.Sprintf(`Read a file on the user's computer. Always tell the user which file you read. Text is returned as UTF-8; binary files are base64-encoded. Returns up to %d KB per call; if truncated, call again with the returned offset.
+
+Images (PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC) come back as images you can see, scaled to 1568 px on the long side. To see small detail, pass crop (a region, in the original's pixels, returned at full resolution) or a larger max_size.`, tc.MaxReadBytes/1000),
 		Annotations: &mcp.ToolAnnotations{Title: "Read a file", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, s.readFile)
+
+	if runtime.GOOS == "darwin" {
+		s.addScreenshot()
+	}
 
 	addTool(s, &mcp.Tool{
 		Name:        "write_file",
@@ -579,6 +587,18 @@ func (s *Server) readFile(ctx context.Context, req *mcp.CallToolRequest, in read
 	if deny != nil {
 		return deny, nil, nil
 	}
+	// An image comes back as one. (Looking at its first bytes can meet a
+	// privacy prompt too: within the safety net.)
+	if path, err := s.opts.Tools.ResolvePath(in.Path); err == nil && in.Offset == 0 {
+		isImage := false
+		if p := s.untilPrompt(ctx, func(context.Context) { isImage = imageFile(path) }); p != nil {
+			return s.stoppedByPrompt(audit.Entry{Event: audit.EventToolCall, Tool: "read_file", SessionID: cl.sess.ID, Source: source(req),
+				Summary: "read " + path, Detail: map[string]any{"path": path, "chat": cl.chat}}, *p), nil, nil
+		}
+		if isImage {
+			return s.readImage(ctx, req, in, cl, path)
+		}
+	}
 	var res tools.ReadResult
 	var err error
 	p := s.untilPrompt(ctx, func(context.Context) { res, err = s.opts.Tools.ReadFile(in.Path, in.Offset, in.MaxBytes) })
@@ -695,4 +715,16 @@ func (s *Server) capTimeout(t time.Duration) time.Duration {
 		return max
 	}
 	return t
+}
+
+// addScreenshot registers screenshot (macOS).
+func (s *Server) addScreenshot() {
+	addTool(s, &mcp.Tool{
+		Name:  "screenshot",
+		Title: "Take a screenshot",
+		Description: `Take a screenshot on the user's computer (macOS) and see it: a display (the main one by default), an app's frontmost window (app, optionally window_title), or a window by id (list_windows shows the windows on screen). Always tell the user what you captured.
+
+It comes back scaled to 1568 px on the long side. To read small text, pass crop (a region, in the screenshot's own pixels, returned at full resolution) or a larger max_size. Useful where an app's accessibility tree is slow or empty (Electron apps, for example).`,
+		Annotations: &mcp.ToolAnnotations{Title: "Take a screenshot", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
+	}, s.screenshot)
 }

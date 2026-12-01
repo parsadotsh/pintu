@@ -65,7 +65,7 @@ const (
 )
 
 // Reserved names: Pintu's own tools always keep theirs.
-var Reserved = []string{"start_session", "end_session", "run_command", "read_file", "write_file"}
+var Reserved = []string{"unlock", "lock", "run_command", "read_file", "write_file", "screenshot"}
 
 const dbKind = "mcp_server"
 

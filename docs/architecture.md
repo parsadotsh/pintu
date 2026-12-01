@@ -606,7 +606,8 @@ data folder and its keychain items, and restarts into first run.
 | `unlock(reason?, totp_code?, request_id?, pintu_chat?)` | see §5 and §6; returns the chat's `pintu_chat` |
 | `lock(pintu_chat?)` | locks Pintu for the calling app |
 | `run_command(pintu_chat, command, cwd?, timeout_seconds?)` | Runs in the login shell (`$SHELL -l -c`) with stdin from /dev/null. Has its own process group, killed on timeout (grandchildren too, tested). Sets `PAGER=cat` and `GIT_TERMINAL_PROMPT=0`. Default timeout 60 s, max 220 s: Claude.ai allows 240 s per call. **No output is lost**; see §9.1. |
-| `read_file(pintu_chat, path, offset?, max_bytes?)` | Returns UTF-8, or base64 for binary. Never splits a UTF-8 sequence. Returns at most 100 KB per call, with an offset to continue from. |
+| `read_file(pintu_chat, path, offset?, max_bytes?, max_size?, crop?)` | Returns UTF-8, or base64 for binary. Never splits a UTF-8 sequence. Returns at most 100 KB per call, with an offset to continue from. An image (PNG, JPEG, GIF, WebP, BMP, TIFF; HEIC via `sips`) comes back as image content: scaled to 1568 px on the long side (`max_size` up to 8000), or a `crop` region at full resolution, as JPEG (PNG if transparent) of at most 1 MB, with a line giving the original size and the scale. |
+| `screenshot(pintu_chat, app?, window_title?, window_id?, display?, cursor?, max_size?, crop?, list_windows?)` | macOS. A display (the main one by default), an app's frontmost window, or a window by id, via `screencapture`; returned like an image from `read_file`. `list_windows` lists the windows on screen instead. Needs Screen Recording (Settings → Permissions); without it, Claude is told how to ask for it. |
 | `write_file(pintu_chat, path, content, encoding?, mode?, create_dirs?)` | `overwrite` is atomic (temporary file, then rename) and keeps permissions and symlinks. Also `append` and `create`. Up to 2 MB. |
 
 While Pintu is locked for the calling app, every tool but `unlock` and
