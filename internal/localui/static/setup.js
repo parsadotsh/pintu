@@ -1176,10 +1176,13 @@ function renderApp() {
 // Activity rows: the shared table for All activity and a session.
 const ACT = {
   run_command: ["terminal", "Ran"], read_file: ["fileText", "Read"], write_file: ["filePen", "Wrote"],
+  mcp_servers: ["plug", "Viewed"], add_mcp_server: ["plug", "Added"], remove_mcp_server: ["plug", "Removed"],
   session_requested: ["message", "Requested"], session_approved: ["shield", "Approved", "accent"], session_denied: ["ban", "Denied", "bad"],
   session_started: ["doorOpen", "Unlocked", "accent"], session_ended: ["doorClosed", "Locked"], auth_failed: ["alert", "Auth failed", "bad"],
   lockout: ["lock", "Paused", "bad"], setup: ["sliders", "Setup"], connection: ["link", "Connected"],
 };
+// Claude managing Pintu's MCP servers.
+const MANAGE = ["mcp_servers", "add_mcp_server", "remove_mcp_server"];
 function actOf(e) {
   const k = e.tool || e.event;
   if (e.tool && !ACT[e.tool] && e.detail && e.detail.server) {
@@ -1195,6 +1198,8 @@ function actOf(e) {
     else if (/request/i.test(t)) { ic = "message"; verb = "Requested"; }
   }
   if ((e.tool) && e.outcome === "error") tone = "bad";
+  if (e.outcome === "error" && e.tool === "add_mcp_server") verb = "Not added";
+  if (e.outcome === "error" && e.tool === "remove_mcp_server") verb = "Not removed";
   // A call while Pintu was locked never ran.
   if (e.tool && e.outcome === "denied") return { ic: "lock", verb: "Refused", tone: "bad" };
   return { ic, verb, tone };
@@ -1213,6 +1218,10 @@ function details(e) {
   }
   if (e.tool && e.outcome === "denied" && d.refused) return [h("code", {}, d.refused), h("span", { class: "x" }, "Pintu was locked")];
   if (e.tool === "run_command") return [h("code", {}, d.command || e.summary), x];
+  if (MANAGE.includes(e.tool)) {
+    const name = d.mcp_server || (e.tool === "mcp_servers" ? "MCP servers" : "MCP server");
+    return [h("span", { class: "tool-title" }, name), d.runs ? h("span", { class: "x mono" }, d.runs) : null, d.error ? h("span", { class: "x" }, d.error) : null];
+  }
   if (e.tool === "read_file" || e.tool === "write_file") return [h("code", {}, d.path || e.summary), x];
   if (e.event === "session_approved" || e.event === "session_started") {
     const how = d.approved_via ? h("span", { class: "x" }, "with " + (viaShort[d.approved_via] || d.approved_via)) : null;
@@ -1267,7 +1276,7 @@ const KINDS = {
   all: () => true,
   commands: (e) => e.tool === "run_command",
   files: (e) => e.tool === "read_file" || e.tool === "write_file",
-  tools: (e) => e.event === "tool_call" && !!(e.detail && e.detail.server),
+  tools: (e) => e.event === "tool_call" && (!!(e.detail && e.detail.server) || MANAGE.includes(e.tool)),
   approvals: (e) => ["session_requested", "session_approved", "session_denied", "session_started", "session_ended", "connection"].includes(e.event) && !e.tool,
 };
 const act = { items: [], more: false, top: -1, loading: false };

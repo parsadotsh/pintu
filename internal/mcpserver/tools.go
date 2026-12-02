@@ -110,6 +110,10 @@ Images (PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC) come back as images you can see, 
 		Description: fmt.Sprintf(`Write a file on the user's computer (up to %d MB). Always tell the user which file you changed. Default mode "overwrite" replaces the file atomically and keeps its permissions. Symlinks write to their target.`, tc.MaxWriteBytes>>20),
 		Annotations: &mcp.ToolAnnotations{Title: "Write a file", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
 	}, s.writeFile)
+
+	if s.opts.Servers != nil {
+		s.addManageTools()
+	}
 }
 
 // addTool registers a built-in tool. As with mcp.AddTool, its input schema

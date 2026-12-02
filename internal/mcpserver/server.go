@@ -63,6 +63,10 @@ type Options struct {
 
 	// Router offers the owner's own MCP servers' tools; nil for none.
 	Router Router
+	// Servers lets Claude list, add and remove those servers (the
+	// mcp_servers, add_mcp_server and remove_mcp_server tools); nil: no
+	// such tools.
+	Servers Servers
 	// OnResumed is told when an unlocked app uses the computer again after
 	// a while without (ResumeAfter): idle is how long it was quiet, action
 	// what it does now ("Ran git status"), chat the chat doing it.
@@ -298,6 +302,9 @@ func (s *Server) authorize(req *mcp.CallToolRequest, tool, verb, what, chatID st
 	}
 	sess, err := s.opts.Gate.Authorize(app)
 	if err == nil {
+		if !allows(sess, tool) {
+			return authorized{}, toolError("This needs full access to Pintu, which this unlock doesn't give. Tell the user.")
+		}
 		if gap := s.opts.Now().Sub(prev.LastUsedAt); was && gap >= ResumeAfter && s.opts.OnResumed != nil {
 			go s.opts.OnResumed(app, sess, gap, action, chat)
 		}

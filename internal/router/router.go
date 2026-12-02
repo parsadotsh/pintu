@@ -65,7 +65,8 @@ const (
 )
 
 // Reserved names: Pintu's own tools always keep theirs.
-var Reserved = []string{"unlock", "lock", "run_command", "read_file", "write_file", "screenshot"}
+var Reserved = []string{"unlock", "lock", "run_command", "read_file", "write_file", "screenshot",
+	"mcp_servers", "add_mcp_server", "remove_mcp_server"}
 
 const dbKind = "mcp_server"
 
@@ -824,6 +825,16 @@ type ToolView struct {
 	Destructive bool   `json:"destructive,omitempty"`
 	Enabled     bool   `json:"enabled"`
 	ClashWith   string `json:"clash_with,omitempty"` // the server (or "Pintu") that has the name
+}
+
+// View returns one server as the Tools page shows it.
+func (r *Router) View(id string) (View, bool) {
+	for _, v := range r.Views() {
+		if v.ID == id {
+			return v, true
+		}
+	}
+	return View{}, false
 }
 
 // Views returns every server, oldest first.

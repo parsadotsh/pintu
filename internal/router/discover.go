@@ -76,7 +76,7 @@ func Discover(sources []Source, have []Server) []Found {
 			s.Source = src.Name
 			f := Found{Source: src.Name, Key: k, Server: s, Unsupported: why}
 			for _, h := range have {
-				if same(h, s) {
+				if Same(h, s) {
 					f.Already = true
 				}
 			}
@@ -86,8 +86,8 @@ func Discover(sources []Source, have []Server) []Found {
 	return out
 }
 
-// same reports whether two configs start the same server.
-func same(a, b Server) bool {
+// Same reports whether two configs start the same server.
+func Same(a, b Server) bool {
 	if a.Transport != b.Transport {
 		return false
 	}

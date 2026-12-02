@@ -537,6 +537,19 @@ async function main() {
     await claude.rpc("tools/list", {});
     await mac.waitForSelector("text=Claude hasn't picked up", { state: "detached", timeout: 8000 });
     ok("the refresh note goes away once Claude lists the tools");
+    // Claude manages the servers too: adds one by its command (its secret
+    // never comes back), looks at it, removes it.
+    res = await claude.call("add_mcp_server", { pintu_chat: chat, command: `${fakemcp} -name weather`, env: { WEATHER_KEY: "w-secret-123" } });
+    assert.ok(!res.isError && res.text.startsWith("Added “Weather” to Pintu, and it works: 4 tools") && res.text.includes("WEATHER_KEY set (values hidden)") && !res.text.includes("w-secret-123"), res.text);
+    await mac.waitForSelector('.srv-main:has-text("Weather")');
+    res = await claude.call("mcp_servers", { pintu_chat: chat });
+    assert.match(res.text, /Pintu runs 4 MCP servers:[\s\S]*• Weather: running, 4 tools/);
+    res = await claude.call("mcp_servers", { pintu_chat: chat, server: "weather" });
+    assert.ok(res.text.includes("Environment: WEATHER_KEY (values hidden)") && !res.text.includes("w-secret-123"), res.text);
+    res = await claude.call("remove_mcp_server", { pintu_chat: chat, server: "Weather" });
+    assert.ok(!res.isError && res.text.startsWith("Removed “Weather” from Pintu"), res.text);
+    await mac.waitForSelector('.srv-main:has-text("Weather")', { state: "detached" });
+    ok("Claude added, looked at and removed a server; its secret never came back");
     // Claude uses a routed tool while unlocked; locked, it can't.
     res = await claude.call("post_message", { pintu_chat: chat, channel: "pintu", text: "Deploy is done" });
     assert.ok(!res.isError && res.text === "Posted to #pintu: Deploy is done", res.text);
@@ -547,6 +560,7 @@ async function main() {
     await mac.click(".seg >> text=Tools");
     await mac.waitForSelector('.log-tbl .tr:has-text("Post message")');
     assert.match(await mac.locator(".log-tbl .tr").first().textContent(), /Chat.*Post message.*channel="pintu"/);
+    assert.equal(await mac.locator('.log-tbl .tr:has-text("Added"):has-text("Weather")').count(), 1, "Claude's add is in the activity log");
     await shot(mac, "activity-tools");
     ok("a routed call runs while unlocked and shows in the activity log");
     await mac.click('.navi:has-text("Tools")');

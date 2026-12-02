@@ -697,6 +697,20 @@ lock. Pintu is each server's MCP client:
   showing a value needs Touch ID.
 * **Unlocking** covers everything: "If you unlock" names the servers the app
   would also reach.
+* **Managed from Claude** (`internal/mcpserver/manage.go`), by voice, say:
+  `mcp_servers` lists them (status, tools, and the servers found in Claude
+  Desktop, Claude Code and Cursor that could be added) or shows one in
+  detail; `add_mcp_server` adds one `from` another app's config (its secrets
+  are copied without passing through the chat), by `command`, or by local
+  `url`; `remove_mcp_server` removes one. Names match loosely ("git hub"
+  finds GitHub). Adding checks the input (the command must be on the PATH,
+  no shell syntax since it isn't run in a shell, the folder must exist, no
+  duplicates), starts the server and waits up to 10 s: one that fails isn't
+  kept, and Claude gets the reason and its output. Env and header values are
+  never shown back, logged, or left in a server's output Claude sees (they
+  are masked). These tools need the app unlocked like the others, and are
+  marked as needing full access (`needsFullAccess`): every unlock gives full
+  access for now; narrower levels would be checked there.
 
 ## 10. Threats and mitigations
 

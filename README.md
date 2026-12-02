@@ -34,7 +34,8 @@ from Pintu when it starts, which labels its calls (it grants nothing).
 **Your own MCP servers too.** On the Tools page, add the MCP servers you
 already use (paste a command or import them from Claude Desktop, Claude
 Code or Cursor). Claude gets their tools by name, through the same
-connector, behind the same lock.
+connector, behind the same lock. Claude can manage them too ("add my Slack
+server from Claude Desktop"), by voice or text.
 
 There is no Pintu server. Tailscale Funnel gives your computer a stable
 public HTTPS address; Claude connects to it directly. If you'd rather not

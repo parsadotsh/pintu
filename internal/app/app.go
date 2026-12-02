@@ -515,7 +515,7 @@ func build(opts Options) (*App, error) {
 	a.mcp = mcpserver.New(mcpserver.Options{
 		Gate: a.gate, Tools: a.tools, Audit: a.audit, TOTP: a.totp, Logger: logger,
 		Credentials: a.conn.Credentials, OAuth: oauthVerifier{a.oauth}, Allowlist: allow, Approvers: a.approvers,
-		RequestURL: a.web.RequestURL, Version: opts.Version, Router: a.servers, RequestLimit: a.requestLimit,
+		RequestURL: a.web.RequestURL, Version: opts.Version, Router: a.servers, Servers: a.servers, RequestLimit: a.requestLimit,
 		Origin: func() string { return a.network.Status().Origin },
 		Chats:  a.chats,
 		OnResumed: func(app gate.App, sess gate.Session, idle time.Duration, action string, chat chats.Chat) {
