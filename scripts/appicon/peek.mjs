@@ -59,7 +59,7 @@ function leaf(R, theta, D, cx, cy) {
 
 function drawing() {
   const L = 296, R = 724, TOP = 262, BOT = 792, W = R - L;
-  const rb = 30, rbLeaf = 24, wall = 28, t = 22, ins = 44;
+  const rb = 30, rbLeaf = 24, wall = 20, t = 22, ins = 44;
   const p = leaf(R, 64, 2800, 512, 528);
   const out = doorOutline(W, TOP, BOT, rbLeaf);
   const front = out.map(([u, v]) => p(u, v)), back = out.map(([u, v]) => p(u, v, t));
