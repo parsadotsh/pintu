@@ -111,8 +111,8 @@ function status(s) {
   const n = s.network;
   if (n.phase === "ready") return { tone: "ok", text: n.local ? "Local mode" : "Online" };
   if (n.phase === "error") return { tone: "err", text: "Offline" };
-  if (mode === "app") return { tone: "gold", text: "Connecting" };
-  return { tone: "gold", text: "Setting up" };
+  if (mode === "app") return { tone: "accent", text: "Connecting" };
+  return { tone: "accent", text: "Setting up" };
 }
 
 function sideFoot(s) {
@@ -912,7 +912,7 @@ function requestCard(r, kind, s) {
     ? ["Make sure Claude's sign-in page shows ", h("b", { class: "code-inline" }, r.code), ". Pintu stays locked until you unlock it."]
     : [`Check that ${client} shows the same code.`];
   return h("div", { class: "req" },
-    h("div", { class: "eyebrow" }, h("span", { class: "dot gold" }), kind === "connect" ? "Connection request" : "Waiting for approval",
+    h("div", { class: "eyebrow" }, h("span", { class: "dot accent" }), kind === "connect" ? "Connection request" : "Waiting for approval",
       h("span", { class: "when" }, kind === "connect" ? ["Expires ", live("until", r.expires_at)] : [`from ${client} · `, live("ago", r.created_at)])),
     h("div", { class: "cols" },
       h("div", { class: "left" }, h("h2", { class: "selectable" }, title), h("p", {}, ...body),
@@ -1118,7 +1118,7 @@ function appSide(s) {
     wait.length ? [h("div", { class: "side-h" }, h("span", {}, "Waiting"), h("span", { class: "badge" }, String(wait.length))),
       wait.map((r) => navi("req:" + r.id, h("span", { class: "pend" }),
         r.kind === "connect" ? `${r.client_name || "Claude"} wants to connect` : r.reason || `${appName(r)} wants to unlock ${W.computer}`,
-        ["Expires in ", live("short", r.expires_at)], { subCls: "gold" }))] : null,
+        ["Expires in ", live("short", r.expires_at)], { subCls: "accent" }))] : null,
     // The lock: per app.
     act.length
       ? [h("div", { class: "side-h" }, h("span", {}, "Unlocked"), h("span", { class: "n" }, String(act.length))),
@@ -1176,8 +1176,8 @@ function renderApp() {
 // Activity rows: the shared table for All activity and a session.
 const ACT = {
   run_command: ["terminal", "Ran"], read_file: ["fileText", "Read"], write_file: ["filePen", "Wrote"],
-  session_requested: ["message", "Requested"], session_approved: ["shield", "Approved", "gold"], session_denied: ["ban", "Denied", "bad"],
-  session_started: ["doorOpen", "Unlocked", "gold"], session_ended: ["doorClosed", "Locked"], auth_failed: ["alert", "Auth failed", "bad"],
+  session_requested: ["message", "Requested"], session_approved: ["shield", "Approved", "accent"], session_denied: ["ban", "Denied", "bad"],
+  session_started: ["doorOpen", "Unlocked", "accent"], session_ended: ["doorClosed", "Locked"], auth_failed: ["alert", "Auth failed", "bad"],
   lockout: ["lock", "Paused", "bad"], setup: ["sliders", "Setup"], connection: ["link", "Connected"],
 };
 function actOf(e) {
@@ -1191,7 +1191,7 @@ function actOf(e) {
     if (e.outcome === "denied" || /denied|refused/i.test(t)) { verb = "Denied"; tone = "bad"; }
     else if (/disconnect|revok/i.test(t)) { ic = "logOut"; verb = "Disconnected"; }
     else if (/registered/i.test(t)) verb = "Registered";
-    else if (/approved/i.test(t)) { ic = "shield"; verb = "Approved"; tone = "gold"; }
+    else if (/approved/i.test(t)) { ic = "shield"; verb = "Approved"; tone = "accent"; }
     else if (/request/i.test(t)) { ic = "message"; verb = "Requested"; }
   }
   if ((e.tool) && e.outcome === "error") tone = "bad";
@@ -1746,7 +1746,7 @@ function settingsErase() {
 function renderErased() {
   const s = state;
   $("side").replaceChildren(h("div", { class: "side-top" }), h("div", { class: "brand" }, mark(), h("b", {}, "Pintu")),
-    h("div", { class: "side-foot" }, h("span", { class: "dot gold pulse" }), h("div", { class: "who" }, h("b", {}, "Restarting"))));
+    h("div", { class: "side-foot" }, h("span", { class: "dot accent pulse" }), h("div", { class: "who" }, h("b", {}, "Restarting"))));
   show({
     key: "erased", title: "", paneClass: "center-pane",
     pane: [h("div", { class: "erased" },
@@ -1812,7 +1812,7 @@ function statusText(v) {
     default: return "Off";
   }
 }
-const statusTone = { ready: "ok", starting: "gold", offline: "gold", error: "err", empty: "gold", off: "" };
+const statusTone = { ready: "ok", starting: "accent", offline: "accent", error: "err", empty: "accent", off: "" };
 
 function viewTools(s) {
   const d = tl.data;

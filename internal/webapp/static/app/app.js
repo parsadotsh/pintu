@@ -175,7 +175,7 @@ function renderPending(list) {
       catch (e) { say(note, e.message, "err"); }
     });
     $("pending-list").append(h("div", { class: "panel req-card", "data-id": r.id },
-      h("p", { class: "eyebrow" }, h("span", { class: "dot gold" }), "Unlock request", h("span", { class: "when" }, ago(r.created_at))),
+      h("p", { class: "eyebrow" }, h("span", { class: "dot accent" }), "Unlock request", h("span", { class: "when" }, ago(r.created_at))),
       h("p", { class: "title" }, r.reason || `${c} wants to unlock your computer`),
       h("div", { class: "well mt-12" }, keys(r.code, "md")),
       h("p", { class: "code-hint" }, `Check that ${c} shows the same code. Expires ${until(r.expires_at)}.`),

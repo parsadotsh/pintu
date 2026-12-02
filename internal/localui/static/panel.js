@@ -80,7 +80,7 @@ function requestCard(r) {
   };
   const title = r.kind === "connect" ? `${client} wants to connect` : r.reason || `${client} wants to unlock ${W.computer}`;
   return h("div", { class: "mod req" },
-    h("div", { class: "eyebrow" }, h("span", { class: "dot gold" }), r.kind === "connect" ? "Connection request" : "Unlock request",
+    h("div", { class: "eyebrow" }, h("span", { class: "dot accent" }), r.kind === "connect" ? "Connection request" : "Unlock request",
       h("span", { class: "when", "data-ago": r.created_at }, ago(r.created_at))),
     h("div", { class: "reason" }, title),
     h("div", { class: "meta" }, "Expires ", h("span", { "data-until": r.expires_at }, until(r.expires_at))),
@@ -147,7 +147,7 @@ function render() {
   const reqs = [...(s.connect_requests || []).map((r) => ({ ...r, kind: "connect" })),
     ...(s.pending || []).map((r) => ({ ...r, kind: "unlock", link: s.request_base ? s.request_base + r.id : "" }))];
   const sess = s.sessions || [];
-  let tone = "gold", text = "Setting up";
+  let tone = "accent", text = "Setting up";
   if (n.phase === "ready") { tone = "ok"; text = n.local ? "Local mode" : "Online"; }
   else if (n.phase === "error") { tone = "err"; text = "Offline"; }
 

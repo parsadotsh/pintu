@@ -1,6 +1,7 @@
 /* Pintu ("Keyring"): shared styles for every page: the desktop window,
    the tray panel, and the request, connect and phone pages. Graphite
-   neutrals, ink buttons, gold only for what needs you, codes as keycaps. */
+   neutrals, ink buttons, orange (the icon's door) only for what needs
+   you, codes as keycaps. */
 
 @font-face {
   font-family: "Geist";
@@ -20,7 +21,7 @@
   --win: #F5F5F4; --side-a: #EFEFED; --side-b: #E8E8E6; --row: #FFFFFF; --well: #F0F0EE;
   --hair: rgba(0,0,0,.08); --hair-2: rgba(0,0,0,.13);
   --ink: #18181B; --ink-2: #52525B; --ink-3: #8E8E93; --on-ink: #FFFFFF;
-  --accent: #B7862C; --accent-soft: rgba(183,134,44,.09); --accent-ring: rgba(183,134,44,.42);
+  --accent: #D2690E; --accent-soft: rgba(210,105,14,.09); --accent-ring: rgba(210,105,14,.42);
   --ok: #2F8F5B; --ok-soft: rgba(47,143,91,.11); --danger: #C8402F; --danger-soft: rgba(200,64,47,.08);
   --sel: rgba(0,0,0,.065);
   --key-top: #FFFFFF; --key: #F9F9F8; --key-border: rgba(0,0,0,.14); --key-hi: #FFFFFF; --key-edge: #D3D3D0; --key-drop: rgba(0,0,0,.08);
@@ -39,7 +40,7 @@
     --win: #1C1C1E; --side-a: #262628; --side-b: #222224; --row: #2A2A2D; --well: #202022;
     --hair: rgba(255,255,255,.08); --hair-2: rgba(255,255,255,.14);
     --ink: #F4F4F5; --ink-2: #A1A1AA; --ink-3: #7C7C85; --on-ink: #18181B;
-    --accent: #E4B65A; --accent-soft: rgba(228,182,90,.08); --accent-ring: rgba(228,182,90,.40);
+    --accent: #F59331; --accent-soft: rgba(245,147,49,.09); --accent-ring: rgba(245,147,49,.42);
     --ok: #5CC28A; --ok-soft: rgba(92,194,138,.12); --danger: #F07A6A; --danger-soft: rgba(240,122,106,.10);
     --sel: rgba(255,255,255,.075);
     --key-top: #46464C; --key: #3C3C41; --key-border: rgba(255,255,255,.07); --key-hi: rgba(255,255,255,.13); --key-edge: #111113; --key-drop: rgba(0,0,0,.35);
@@ -158,7 +159,7 @@ b, strong { font-weight: 600; }
 .stxt.need { color: var(--accent); }
 .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; background: var(--ink-3); }
 .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
-.dot.gold { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.dot.accent { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .dot.err { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .dot.pulse { animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
