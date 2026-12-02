@@ -27,6 +27,7 @@ func init() {
 func main() {
 	attachConsole()
 	var opts app.Options
+	opts.DroppedEnv = app.DropAgentEnv()
 	flag.StringVar(&opts.DataDir, "data-dir", app.DefaultDataDir(), "where Pintu keeps its database, config and logs")
 	flag.StringVar(&opts.Mode, "mode", "", `"funnel" (public HTTPS via Tailscale) or "local" (http://localhost, development); overrides config.json`)
 	flag.BoolVar(&opts.Headless, "headless", false, "run without a menu-bar icon and print the setup link instead")

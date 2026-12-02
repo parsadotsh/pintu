@@ -50,6 +50,9 @@ type Options struct {
 	Secrets  string // "keychain" (default) or "file"
 	Verbose  bool
 	Version  string
+	// DroppedEnv names the coding-agent variables removed at startup
+	// (DropAgentEnv), for the log.
+	DroppedEnv []string
 }
 
 // DefaultDataDir is where Session Gate keeps its files.
@@ -524,6 +527,9 @@ func build(opts Options) (*App, error) {
 
 	logger.Info("Pintu started", "version", opts.Version, "mode", cfg.Mode, "data", opts.DataDir,
 		"secrets", sec.Describe(), "restored_sessions", len(recs))
+	if len(opts.DroppedEnv) > 0 {
+		logger.Info("dropped coding-agent environment variables (Pintu runs as if opened from the Dock)", "names", opts.DroppedEnv)
+	}
 	return a, nil
 }
 
