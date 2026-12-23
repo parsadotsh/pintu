@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/pintu/internal/gate"
 )
 
 type mem struct {

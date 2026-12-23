@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/gate"
 )
 
 // Unlock history for the dashboard: current unlocks (from the gate) and

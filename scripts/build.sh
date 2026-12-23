@@ -2,10 +2,14 @@
 # Reproducible build of Pintu. See docs/reproducible-builds.md.
 #
 #   ./scripts/build.sh                        # this machine's OS/arch
+#   ./scripts/build.sh release                # the download: dist/Pintu.zip (macOS, universal)
 #   GOOS=linux GOARCH=arm64 ./scripts/build.sh
-#   VERSION=v0.1.0 ./scripts/build.sh
+#   VERSION=v0.1.0 ./scripts/build.sh release
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+release=""
+[[ "${1:-}" == release ]] && release=1
 
 GO_VERSION="$(awk '/^go /{print $2}' go.mod)"
 export GOTOOLCHAIN="go${GO_VERSION}"          # exact toolchain, downloaded and checksummed by Go if needed
@@ -14,39 +18,16 @@ export GOARCH="${GOARCH:-$(go env GOARCH)}"
 export GOFLAGS="-mod=readonly -trimpath -buildvcs=false"
 export GOPROXY="${GOPROXY:-https://proxy.golang.org}"
 export GOSUMDB="${GOSUMDB:-sum.golang.org}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+# The one timestamp in the download: the commit's.
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 
 VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 
-if [[ "$GOOS" == darwin ]]; then
-  # The menu bar and Touch ID need cgo on macOS. Pin the deployment target;
-  # the result also depends on the Xcode/SDK version (recorded below).
-  export CGO_ENABLED=1
-  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
-  case "$GOARCH" in
-    arm64) export CC="clang -arch arm64" ;;
-    amd64) export CC="clang -arch x86_64" ;;
-  esac
-  # Silence a harmless duplicate -lobjc warning from Apple's linker.
-  export CGO_LDFLAGS="${CGO_LDFLAGS:-} -Wl,-no_warn_duplicate_libraries"
-else
-  # Windows and Linux build without cgo. On Linux the desktop app loads
-  # GTK and WebKitGTK at run time (Wails' purego backend), so no C
-  # toolchain or sysroot is involved and builds cross-compile.
-  export CGO_ENABLED=0
+if [[ -n "$release" && "$(uname -s)" != Darwin ]]; then
+  echo "The release is a macOS app, and building it needs a Mac." >&2
+  exit 1
 fi
-tags=""
-[[ "$GOOS" == linux ]] && tags="purego"
-
-ext=""
-ldflags_extra=""
-if [[ "$GOOS" == windows ]]; then
-  ext=".exe"
-  # GUI subsystem: no console window when started normally. The binary
-  # re-attaches to the terminal it was started from, if any (see
-  # cmd/session-gate/console_windows.go).
-  ldflags_extra="-H=windowsgui"
-fi
-out="dist/pintu-${GOOS}-${GOARCH}${ext}"
 mkdir -p dist
 
 # Tailscale reads its version from the binary's VCS build info, which this
@@ -54,24 +35,54 @@ mkdir -p dist
 # machine shows up in the admin console as "x.y.z-ERR-BuildInfo".
 TS_VERSION="$(go list -m -f '{{.Version}}' tailscale.com)"
 TS_VERSION="${TS_VERSION#v}"
-ldflags_extra="${ldflags_extra} -X tailscale.com/version.longStamp=${TS_VERSION} -X tailscale.com/version.shortStamp=${TS_VERSION}"
 
-go build -tags "$tags" -ldflags "-s -w -buildid= -X main.version=${VERSION} ${ldflags_extra}" -o "$out" ./cmd/session-gate
+# compile <os> <arch> <output>
+compile() (
+  export GOOS="$1" GOARCH="$2"
+  tags="" extra=""
+  case "$GOOS" in
+    darwin)
+      # The menu bar and Touch ID need cgo on macOS, so the result also
+      # depends on the Xcode/SDK version (recorded below).
+      export CGO_ENABLED=1
+      case "$GOARCH" in
+        arm64) export CC="clang -arch arm64" ;;
+        amd64) export CC="clang -arch x86_64" ;;
+      esac
+      # Silence a harmless duplicate -lobjc warning from Apple's linker.
+      export CGO_LDFLAGS="${CGO_LDFLAGS:-} -Wl,-no_warn_duplicate_libraries"
+      ;;
+    linux)
+      # The desktop app loads GTK and WebKitGTK at run time (Wails' purego
+      # backend): no C toolchain, and it cross-compiles.
+      export CGO_ENABLED=0
+      tags="purego"
+      ;;
+    windows)
+      export CGO_ENABLED=0
+      # GUI subsystem: no console window when started normally. The binary
+      # re-attaches to the terminal it was started from, if any (see
+      # cmd/pintu/console_windows.go).
+      extra="-H=windowsgui"
+      ;;
+  esac
+  go build -tags "$tags" \
+    -ldflags "-s -w -buildid= -X main.version=${VERSION} -X tailscale.com/version.longStamp=${TS_VERSION} -X tailscale.com/version.shortStamp=${TS_VERSION} ${extra}" \
+    -o "$3" ./cmd/pintu
+)
 
-if [[ "$GOOS" == darwin ]]; then
-  # The macOS app bundle: the name and icon people see (Touch ID prompts say
-  # "Pintu is trying to …"), no Dock icon (LSUIElement), ad-hoc signed.
-  # Named Pintu.app: macOS shows the bundle's file name in some of its
-  # dialogs ("Pintu may not be able to record … until it is quit").
-  app="dist/mac-${GOARCH}/Pintu.app"
-  rm -rf "$app" "dist/Pintu-${GOARCH}.app"
+# make_app <binary> <Pintu.app>: the bundle people see (Touch ID prompts say
+# "Pintu is trying to …"), living in the menu bar (LSUIElement).
+# Named Pintu.app: macOS shows the bundle's file name in some of its
+# dialogs ("Pintu may not be able to record … until it is quit").
+make_app() {
+  local bin="$1" app="$2" short="${VERSION#v}"
+  [[ "$short" =~ ^[0-9]+(\.[0-9]+)*$ ]] || short="0.0.0"
+  rm -rf "$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  cp "$out" "$app/Contents/MacOS/Pintu"
-  icons="$(mktemp -d)"
-  GOOS= GOARCH= CGO_ENABLED=0 go run ./scripts/appicon "$icons"
-  iconutil -c icns "$icons/Pintu.iconset" -o "$app/Contents/Resources/Pintu.icns"
-  rm -rf "$icons"
-  short="${VERSION#v}"; [[ "$short" =~ ^[0-9]+(\.[0-9]+)*$ ]] || short="0.0.0"
+  cp "$bin" "$app/Contents/MacOS/Pintu"
+  bundle icns "$app/Contents/Resources/Pintu.icns"
+  bundle notices "$app/Contents/Resources/ThirdPartyNotices.txt"
   cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -84,13 +95,55 @@ if [[ "$GOOS" == darwin ]]; then
   <key>CFBundleIconFile</key><string>Pintu</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${short}</string>
-  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${short}</string>
   <key>LSMinimumSystemVersion</key><string>${MACOSX_DEPLOYMENT_TARGET}</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 PLIST
+}
+
+bundle() { env -u GOOS -u GOARCH CGO_ENABLED=0 go run ./scripts/bundle "$@"; }
+
+# buildinfo <target> <file>: what the result depends on, and its hash.
+buildinfo() {
+  echo "version:   ${VERSION}"
+  echo "go:        $(go version | cut -d' ' -f3)"
+  echo "target:    $1"
+  if [[ "$1" == darwin* ]]; then
+    echo "clang:     $(clang --version | head -1)"
+    echo "sdk:       $(xcrun --show-sdk-version 2>/dev/null || echo unknown)"
+  fi
+  echo "sha256:    $(shasum -a 256 "$2" | cut -d' ' -f1)"
+}
+
+if [[ -n "$release" ]]; then
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  compile darwin arm64 "$tmp/arm64" & arm64=$!
+  compile darwin amd64 "$tmp/amd64" & amd64=$!
+  wait "$arm64"
+  wait "$amd64"
+  lipo -create -output "$tmp/universal" "$tmp/arm64" "$tmp/amd64"
+  app="$tmp/Pintu.app"
+  make_app "$tmp/universal" "$app"
+  # Ad hoc: no identity, so the same bytes for everyone.
+  codesign --force --timestamp=none --sign - "$app" 2>/dev/null
+  codesign --verify --deep --strict "$app"
+  bundle zip "$app" dist/Pintu.zip
+  buildinfo "darwin/universal" dist/Pintu.zip | tee dist/buildinfo.txt
+  exit
+fi
+
+ext=""
+[[ "$GOOS" == windows ]] && ext=".exe"
+out="dist/pintu-${GOOS}-${GOARCH}${ext}"
+compile "$GOOS" "$GOARCH" "$out"
+
+if [[ "$GOOS" == darwin ]]; then
+  app="dist/mac-${GOARCH}/Pintu.app"
+  make_app "$out" "$app"
   # The local development identity (scripts/dev-signing.sh) when there is
   # one: every build then has the same signature, and macOS keeps Pintu's
   # privacy permissions across rebuilds. Ad-hoc otherwise.
@@ -106,15 +159,4 @@ PLIST
   fi
   echo "app:       $app"
 fi
-
-{
-  echo "version:   ${VERSION}"
-  echo "go:        $(go version)"
-  echo "target:    ${GOOS}/${GOARCH} cgo=${CGO_ENABLED}"
-  if [[ "$GOOS" == darwin ]]; then
-    echo "clang:     $(clang --version | head -1)"
-    echo "sdk:       $(xcrun --show-sdk-version 2>/dev/null || echo unknown)"
-  fi
-  [[ -n "${ImageOS:-}" ]] && echo "runner:    ${ImageOS} ${ImageVersion:-}"   # set on GitHub-hosted runners
-  echo "sha256:    $(shasum -a 256 "$out" | cut -d' ' -f1)"
-} | tee "${out}.buildinfo.txt"
+buildinfo "${GOOS}/${GOARCH}" "$out" | tee "${out}.buildinfo.txt"

@@ -308,7 +308,7 @@ async function main() {
     ok("approving on the phone unlocked Claude: its next call worked, with the chosen 15 minutes (the second choice)");
     // Every step is in Pintu's log with its timing, the phone's included
     // (which the phone sends just after approving).
-    for (let i = 0; i < 50 && !readFileSync(join(hs.dir, "session-gate.log"), "utf8").includes("phone timings"); i++) await sleep(100);
+    for (let i = 0; i < 50 && !readFileSync(join(hs.dir, "pintu.log"), "utf8").includes("phone timings"); i++) await sleep(100);
     const timeline = execFileSync("go", ["run", "./scripts/unlocktimeline", hs.dir], { cwd: root }).toString();
     for (const step of ["Claude asked to unlock", "unlock page opened", "passkey started", "approved with a passkey", "on the phone: page load", "Claude continued"]) {
       assert.ok(timeline.includes(step), "timeline has " + step + ":\n" + timeline);

@@ -14,18 +14,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/netx"
-	"github.com/parsadotsh/session-gate/internal/secrets"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/netx"
+	"github.com/parsadotsh/pintu/internal/secrets"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // dataFiles are the entries Pintu creates in its data folder. Reset
 // removes only these (never the whole folder, which the user may have
 // pointed somewhere shared with --data-dir), then the folder if it is empty.
 var dataFiles = []string{
-	"session-gate.db", "session-gate.db-wal", "session-gate.db-shm", "session-gate.db-journal",
-	"config.json", "session-gate.log", "session-gate.log.1", "secrets.json",
+	dbName, dbName + "-wal", dbName + "-shm", dbName + "-journal", logName, logName + ".1",
+	legacyDBName, legacyDBName + "-wal", legacyDBName + "-shm", legacyDBName + "-journal", legacyLogName, legacyLogName + ".1",
+	"config.json", "secrets.json",
 	"tailscale", "command-output", lockName,
 }
 
@@ -116,7 +117,7 @@ func Reset(opts Options) error {
 	if err != nil {
 		return err
 	}
-	dbPath := filepath.Join(opts.DataDir, "session-gate.db")
+	dbPath := dbPath(opts.DataDir)
 	if store.Exists(dbPath) {
 		if keys, err := loadKeys(sec, true); err == nil {
 			if db, err := store.Open(dbPath, keys); err == nil {

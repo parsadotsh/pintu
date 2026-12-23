@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/pintu/internal/gate"
 )
 
 // Chat is one chat that has used Pintu.

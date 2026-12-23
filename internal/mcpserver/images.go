@@ -10,9 +10,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/imagex"
-	"github.com/parsadotsh/session-gate/internal/screen"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/imagex"
+	"github.com/parsadotsh/pintu/internal/screen"
 )
 
 // maxImageFile is the largest image file read_file decodes.

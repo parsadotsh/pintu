@@ -1,4 +1,4 @@
-// Package oauth makes Session Gate its own OAuth 2.1 authorization server
+// Package oauth makes Pintu its own OAuth 2.1 authorization server
 // for MCP clients (Claude, Google/Gemini, and others), following the MCP
 // authorization spec:
 //
@@ -33,16 +33,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/ratelimit"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/ratelimit"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 //go:embed static
 var staticFS embed.FS
 
-// Scope is the only scope: access to the Session Gate MCP endpoint.
+// Scope is the only scope: access to the Pintu MCP endpoint.
 const Scope = "mcp"
 
 // ClaudeRedirectURI is where Claude.ai receives authorization codes.

@@ -16,9 +16,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // Client is an OAuth client: either identified by a Client ID Metadata

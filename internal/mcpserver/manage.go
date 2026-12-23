@@ -12,9 +12,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/gate"
-	"github.com/parsadotsh/session-gate/internal/router"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/gate"
+	"github.com/parsadotsh/pintu/internal/router"
 )
 
 // Managing the owner's MCP servers from Claude (by voice, say): list them

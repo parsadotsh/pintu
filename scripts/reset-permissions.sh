@@ -15,5 +15,5 @@ bin="dist/mac-${arch}/Pintu.app/Contents/MacOS/Pintu"
 if [[ -x "$bin" ]]; then
   "$bin" reset-permissions "$@"
 else
-  go run ./cmd/session-gate reset-permissions "$@"
+  go run ./cmd/pintu reset-permissions "$@"
 fi

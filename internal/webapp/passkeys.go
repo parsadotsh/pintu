@@ -14,7 +14,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // Passkey is a stored WebAuthn credential.

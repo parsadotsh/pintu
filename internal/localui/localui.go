@@ -32,18 +32,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/chats"
-	"github.com/parsadotsh/session-gate/internal/gate"
-	"github.com/parsadotsh/session-gate/internal/icon"
-	"github.com/parsadotsh/session-gate/internal/localauth"
-	"github.com/parsadotsh/session-gate/internal/netx"
-	"github.com/parsadotsh/session-gate/internal/oauth"
-	"github.com/parsadotsh/session-gate/internal/permissions"
-	"github.com/parsadotsh/session-gate/internal/qrcode"
-	"github.com/parsadotsh/session-gate/internal/router"
-	"github.com/parsadotsh/session-gate/internal/totp"
-	"github.com/parsadotsh/session-gate/internal/webapp"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/chats"
+	"github.com/parsadotsh/pintu/internal/gate"
+	"github.com/parsadotsh/pintu/internal/icon"
+	"github.com/parsadotsh/pintu/internal/localauth"
+	"github.com/parsadotsh/pintu/internal/netx"
+	"github.com/parsadotsh/pintu/internal/oauth"
+	"github.com/parsadotsh/pintu/internal/permissions"
+	"github.com/parsadotsh/pintu/internal/qrcode"
+	"github.com/parsadotsh/pintu/internal/router"
+	"github.com/parsadotsh/pintu/internal/totp"
+	"github.com/parsadotsh/pintu/internal/webapp"
 )
 
 //go:embed static
@@ -68,7 +68,7 @@ type Result struct {
 // (another method may have won).
 var ErrDecided = errors.New("the request was already decided")
 
-// Deps are the parts of Session Gate the setup page operates on.
+// Deps are the parts of Pintu the setup page operates on.
 type Deps struct {
 	Gate      *gate.Gate
 	Audit     *audit.Log

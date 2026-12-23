@@ -14,8 +14,8 @@ import (
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 
-	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 func TestStateStore(t *testing.T) {

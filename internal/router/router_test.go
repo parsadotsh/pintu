@@ -10,7 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // The test binary doubles as an MCP server (stdio) when PINTU_FAKE_MCP is

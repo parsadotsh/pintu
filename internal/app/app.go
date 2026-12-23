@@ -1,4 +1,4 @@
-// Package app wires Session Gate together.
+// Package app wires Pintu together.
 package app
 
 import (
@@ -21,25 +21,25 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/chats"
-	"github.com/parsadotsh/session-gate/internal/config"
-	"github.com/parsadotsh/session-gate/internal/desktop"
-	"github.com/parsadotsh/session-gate/internal/gate"
-	"github.com/parsadotsh/session-gate/internal/human"
-	"github.com/parsadotsh/session-gate/internal/icon"
-	"github.com/parsadotsh/session-gate/internal/localauth"
-	"github.com/parsadotsh/session-gate/internal/localui"
-	"github.com/parsadotsh/session-gate/internal/mcpserver"
-	"github.com/parsadotsh/session-gate/internal/netx"
-	"github.com/parsadotsh/session-gate/internal/oauth"
-	"github.com/parsadotsh/session-gate/internal/permissions"
-	"github.com/parsadotsh/session-gate/internal/router"
-	"github.com/parsadotsh/session-gate/internal/secrets"
-	"github.com/parsadotsh/session-gate/internal/store"
-	"github.com/parsadotsh/session-gate/internal/tools"
-	"github.com/parsadotsh/session-gate/internal/totp"
-	"github.com/parsadotsh/session-gate/internal/webapp"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/chats"
+	"github.com/parsadotsh/pintu/internal/config"
+	"github.com/parsadotsh/pintu/internal/desktop"
+	"github.com/parsadotsh/pintu/internal/gate"
+	"github.com/parsadotsh/pintu/internal/human"
+	"github.com/parsadotsh/pintu/internal/icon"
+	"github.com/parsadotsh/pintu/internal/localauth"
+	"github.com/parsadotsh/pintu/internal/localui"
+	"github.com/parsadotsh/pintu/internal/mcpserver"
+	"github.com/parsadotsh/pintu/internal/netx"
+	"github.com/parsadotsh/pintu/internal/oauth"
+	"github.com/parsadotsh/pintu/internal/permissions"
+	"github.com/parsadotsh/pintu/internal/router"
+	"github.com/parsadotsh/pintu/internal/secrets"
+	"github.com/parsadotsh/pintu/internal/store"
+	"github.com/parsadotsh/pintu/internal/tools"
+	"github.com/parsadotsh/pintu/internal/totp"
+	"github.com/parsadotsh/pintu/internal/webapp"
 )
 
 // Options come from the command line.
@@ -55,15 +55,6 @@ type Options struct {
 	DroppedEnv []string
 }
 
-// DefaultDataDir is where Session Gate keeps its files.
-func DefaultDataDir() string {
-	d, err := os.UserConfigDir()
-	if err != nil {
-		d = "."
-	}
-	return filepath.Join(d, "session-gate")
-}
-
 // SecretStore returns the secret backend for opts, namespaced so that a
 // development instance (custom data dir) never touches the real one's items.
 func SecretStore(opts Options) (secrets.Store, error) {
@@ -73,7 +64,7 @@ func SecretStore(opts Options) (secrets.Store, error) {
 	if opts.Secrets != "" && opts.Secrets != "keychain" {
 		return nil, fmt.Errorf("--secrets must be keychain or file, not %q", opts.Secrets)
 	}
-	service := "session-gate"
+	service := keychainService(opts.DataDir)
 	if abs, _ := filepath.Abs(opts.DataDir); abs != DefaultDataDir() {
 		h := sha256.Sum256([]byte(abs))
 		service += " (" + hex.EncodeToString(h[:4]) + ")"
@@ -81,7 +72,7 @@ func SecretStore(opts Options) (secrets.Store, error) {
 	return secrets.Keychain(service), nil
 }
 
-// App is a running Session Gate.
+// App is a running Pintu.
 type App struct {
 	opts    Options
 	cfgMu   sync.Mutex
@@ -410,7 +401,7 @@ func build(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	dbPath := filepath.Join(opts.DataDir, "session-gate.db")
+	dbPath := dbPath(opts.DataDir)
 	keys, err := loadKeys(sec, store.Exists(dbPath))
 	if err != nil {
 		return nil, err
@@ -1041,7 +1032,7 @@ func newLogger(opts Options) *slog.Logger {
 		level = slog.LevelDebug
 	}
 	var ws []io.Writer
-	logPath := filepath.Join(opts.DataDir, "session-gate.log")
+	logPath := logPath(opts.DataDir)
 	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 10<<20 {
 		os.Rename(logPath, logPath+".1")
 	}

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/parsadotsh/session-gate/internal/mcpserver"
-	"github.com/parsadotsh/session-gate/internal/secrets"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/mcpserver"
+	"github.com/parsadotsh/pintu/internal/secrets"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // connector holds the Claude.ai connector settings: the secret MCP path (in

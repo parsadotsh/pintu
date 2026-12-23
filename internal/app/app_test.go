@@ -6,7 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
-	"github.com/parsadotsh/session-gate/internal/localui"
+	"github.com/parsadotsh/pintu/internal/localui"
 	"io"
 	"net"
 	"net/http"
@@ -21,9 +21,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/parsadotsh/session-gate/internal/netx"
-	"github.com/parsadotsh/session-gate/internal/oauth"
-	"github.com/parsadotsh/session-gate/internal/totp"
+	"github.com/parsadotsh/pintu/internal/netx"
+	"github.com/parsadotsh/pintu/internal/oauth"
+	"github.com/parsadotsh/pintu/internal/totp"
 )
 
 // TestEndToEnd runs the real wiring in local mode (no Tailscale, no

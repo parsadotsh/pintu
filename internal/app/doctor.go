@@ -8,10 +8,10 @@ import (
 	"runtime"
 	tsversion "tailscale.com/version"
 
-	"github.com/parsadotsh/session-gate/internal/config"
-	"github.com/parsadotsh/session-gate/internal/localauth"
-	"github.com/parsadotsh/session-gate/internal/secrets"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/config"
+	"github.com/parsadotsh/pintu/internal/localauth"
+	"github.com/parsadotsh/pintu/internal/secrets"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // Doctor prints a diagnostic report without changing anything. It returns
@@ -40,7 +40,7 @@ func Doctor(opts Options) int {
 	}
 	info("secrets", sec.Describe())
 	info("tailscale", "version "+tsversion.Long())
-	dbPath := filepath.Join(opts.DataDir, "session-gate.db")
+	dbPath := dbPath(opts.DataDir)
 	var keys store.Keys
 	for _, name := range []string{secrets.MasterKey, secrets.TailscaleStateKey, secrets.ConnectorKey} {
 		v, err := sec.Get(name)

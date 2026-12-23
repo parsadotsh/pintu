@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/gate"
+	"github.com/parsadotsh/pintu/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/gate"
 )
 
 // raw calls any path on the test server (do() is for the phone page's own).

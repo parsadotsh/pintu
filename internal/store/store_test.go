@@ -21,7 +21,7 @@ func testKeys() Keys { return Keys{Master: NewKey(), TailscaleState: NewKey()} }
 
 func openTest(t *testing.T) (*DB, string, Keys) {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "data", "session-gate.db")
+	p := filepath.Join(t.TempDir(), "data", "pintu.db")
 	k := testKeys()
 	db, err := Open(p, k)
 	if err != nil {

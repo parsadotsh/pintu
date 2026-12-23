@@ -1,4 +1,4 @@
-// Package store is Session Gate's database: SQLite in which every row's
+// Package store is Pintu's database: SQLite in which every row's
 // payload is sealed with AES-256-GCM.
 //
 // Only random identifiers, record kinds and audit sequence numbers are stored
@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS audit   (seq INTEGER PRIMARY KEY, data BLOB NOT NULL)
 CREATE TABLE IF NOT EXISTS tsstate (id TEXT PRIMARY KEY, data BLOB NOT NULL);
 `
 
+// The "session-gate" strings here and in aad are part of the
+// format of existing databases (Pintu's first name): never change them.
 const checkPlaintext = "session-gate database key check"
 
 // Keys are the two data keys, 32 bytes each.

@@ -29,13 +29,13 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/chats"
-	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/gate"
-	"github.com/parsadotsh/session-gate/internal/icon"
-	"github.com/parsadotsh/session-gate/internal/ratelimit"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/chats"
+	"github.com/parsadotsh/pintu/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/gate"
+	"github.com/parsadotsh/pintu/internal/icon"
+	"github.com/parsadotsh/pintu/internal/ratelimit"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 //go:embed static
@@ -755,7 +755,7 @@ func (e *LockedError) Error() string {
 }
 
 // BeginAssertion starts a passkey ceremony bound to action and target, for
-// other parts of Session Gate (OAuth consent). It returns the options for
+// other parts of Pintu (OAuth consent). It returns the options for
 // navigator.credentials.get and a ceremony id for FinishAssertion.
 func (a *App) BeginAssertion(action, target string) (any, string, error) {
 	if ok, retry := a.authLockout.Check("assert"); !ok {

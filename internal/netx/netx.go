@@ -1,4 +1,4 @@
-// Package netx brings Session Gate onto the network: Tailscale Funnel for a
+// Package netx brings Pintu onto the network: Tailscale Funnel for a
 // stable public HTTPS address (production), or plain http://localhost for
 // development.
 package netx
@@ -23,8 +23,8 @@ import (
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 
-	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // Phase is the network's state.
@@ -394,7 +394,7 @@ func funnelConnContext(ctx context.Context, c net.Conn) context.Context {
 }
 
 // stateStore keeps Tailscale's node state (including its private keys) in
-// Session Gate's database, sealed with the Tailscale state key.
+// Pintu's database, sealed with the Tailscale state key.
 type stateStore struct{ db *store.DB }
 
 func (s stateStore) ReadState(id ipn.StateKey) ([]byte, error) {

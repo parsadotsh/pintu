@@ -1,4 +1,4 @@
-// Package mcpserver exposes Session Gate's tools over MCP (streamable HTTP)
+// Package mcpserver exposes Pintu's tools over MCP (streamable HTTP)
 // and enforces connector authentication and session tokens.
 package mcpserver
 
@@ -18,14 +18,14 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/chats"
-	"github.com/parsadotsh/session-gate/internal/gate"
-	"github.com/parsadotsh/session-gate/internal/human"
-	"github.com/parsadotsh/session-gate/internal/icon"
-	"github.com/parsadotsh/session-gate/internal/permissions"
-	"github.com/parsadotsh/session-gate/internal/ratelimit"
-	"github.com/parsadotsh/session-gate/internal/tools"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/chats"
+	"github.com/parsadotsh/pintu/internal/gate"
+	"github.com/parsadotsh/pintu/internal/human"
+	"github.com/parsadotsh/pintu/internal/icon"
+	"github.com/parsadotsh/pintu/internal/permissions"
+	"github.com/parsadotsh/pintu/internal/ratelimit"
+	"github.com/parsadotsh/pintu/internal/tools"
 )
 
 // CodeVerifier checks TOTP codes (with replay protection).
@@ -104,7 +104,7 @@ type PhonePage struct {
 	TailnetOnly bool // Pintu's pages answer only on the user's tailnet
 }
 
-// Credentials authenticate Claude.ai (the connector) to Session Gate.
+// Credentials authenticate Claude.ai (the connector) to Pintu.
 type Credentials struct {
 	PathSecret string // random path segment after /mcp/ (always required)
 	Mode       string // ModeOAuth, ModeKey or ModeURL

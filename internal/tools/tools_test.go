@@ -440,7 +440,7 @@ func TestWriteFileKeepsPermissionsAndFollowsSymlinks(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(home)
 	for _, e := range entries {
-		if strings.Contains(e.Name(), ".session-gate-") {
+		if strings.Contains(e.Name(), ".pintu-") {
 			t.Fatalf("temp file left behind: %s", e.Name())
 		}
 	}

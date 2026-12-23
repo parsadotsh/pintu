@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/gate"
-	"github.com/parsadotsh/session-gate/internal/qrcode"
-	"github.com/parsadotsh/session-gate/internal/webapp"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/gate"
+	"github.com/parsadotsh/pintu/internal/qrcode"
+	"github.com/parsadotsh/pintu/internal/webapp"
 )
 
 // Status of a connection request.

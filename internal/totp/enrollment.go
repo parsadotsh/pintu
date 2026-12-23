@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 const settingKey = "totp"

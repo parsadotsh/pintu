@@ -9,12 +9,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/config"
-	"github.com/parsadotsh/session-gate/internal/netx"
-	"github.com/parsadotsh/session-gate/internal/router"
-	"github.com/parsadotsh/session-gate/internal/secrets"
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/config"
+	"github.com/parsadotsh/pintu/internal/netx"
+	"github.com/parsadotsh/pintu/internal/router"
+	"github.com/parsadotsh/pintu/internal/secrets"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // How Pintu goes online: Tailscale Funnel (the default), the owner's own

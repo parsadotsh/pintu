@@ -4,10 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 
-	"github.com/parsadotsh/session-gate/internal/store"
+	"github.com/parsadotsh/pintu/internal/store"
 )
 
 // BundleID is Pintu's macOS bundle identifier (scripts/build.sh): the name
@@ -32,7 +31,7 @@ func ResetPermissions(opts Options) error {
 		return fmt.Errorf("tccutil: %v: %s", err, out)
 	}
 	fmt.Println("macOS permissions for", BundleID, "reset: Pintu will be asked again.")
-	dbPath := filepath.Join(opts.DataDir, "session-gate.db")
+	dbPath := dbPath(opts.DataDir)
 	if !store.Exists(dbPath) {
 		return nil
 	}

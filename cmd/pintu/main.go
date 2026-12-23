@@ -1,5 +1,5 @@
-// Command pintu (Pintu, formerly Session Gate) lets Claude.ai run
-// commands on this computer, but only inside sessions the owner approved.
+// Command pintu lets Claude (or another MCP client) use this computer, but
+// only while the owner has unlocked it.
 package main
 
 import (
@@ -12,8 +12,8 @@ import (
 	"runtime/debug"
 	"syscall"
 
-	"github.com/parsadotsh/session-gate/internal/app"
-	"github.com/parsadotsh/session-gate/internal/permissions"
+	"github.com/parsadotsh/pintu/internal/app"
+	"github.com/parsadotsh/pintu/internal/permissions"
 )
 
 // version is set at build time with -ldflags "-X main.version=…".

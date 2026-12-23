@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/clientip"
 )
 
 // Routes: how Pintu is reachable from the internet.

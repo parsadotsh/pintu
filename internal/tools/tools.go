@@ -392,7 +392,7 @@ func atomicWrite(p string, data []byte) (created bool, err error) {
 	default:
 		return false, userErr("%s: %v", p, unwrapPathErr(err))
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".session-gate-*")
+	tmp, err := os.CreateTemp(filepath.Dir(p), "."+filepath.Base(p)+".pintu-*")
 	if err != nil {
 		return false, userErr("%s: %v", filepath.Dir(p), unwrapPathErr(err))
 	}

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/clientip"
-	"github.com/parsadotsh/session-gate/internal/qrcode"
+	"github.com/parsadotsh/pintu/internal/clientip"
+	"github.com/parsadotsh/pintu/internal/qrcode"
 )
 
 // Pintu on your phone. The phone page (/app/<secret>/) is made for the Home

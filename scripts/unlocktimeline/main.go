@@ -42,11 +42,15 @@ func main() {
 	flag.Parse()
 	path := flag.Arg(0)
 	if path == "" {
-		home, _ := os.UserHomeDir()
-		path = filepath.Join(home, "Library", "Application Support", "session-gate")
+		// The folder of an installation from before Pintu's rename, if any.
+		dir, _ := os.UserConfigDir()
+		path = filepath.Join(dir, "session-gate", "session-gate.log")
+		if _, err := os.Stat(path); err != nil {
+			path = filepath.Join(dir, "Pintu", "pintu.log")
+		}
 	}
 	if st, err := os.Stat(path); err == nil && st.IsDir() {
-		path = filepath.Join(path, "session-gate.log")
+		path = filepath.Join(path, "pintu.log")
 	}
 	f, err := os.Open(path)
 	if err != nil {

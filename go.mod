@@ -1,4 +1,4 @@
-module github.com/parsadotsh/session-gate
+module github.com/parsadotsh/pintu
 
 go 1.27.4
 

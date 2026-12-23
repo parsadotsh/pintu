@@ -16,7 +16,7 @@ const run = promisify(execFile);
 // build builds the harness (resolves once built; the builds can run side by
 // side).
 export async function build(out) {
-  await run("go", ["build", "-tags", "harness", "-ldflags", "-X main.version=v0.2.0", "-o", out, "./cmd/session-gate"], { cwd: root });
+  await run("go", ["build", "-tags", "harness", "-ldflags", "-X main.version=v0.2.0", "-o", out, "./cmd/pintu"], { cwd: root });
 }
 
 // buildFakeMCP builds the pretend chat app's MCP server (test/fakemcp).

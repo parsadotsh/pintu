@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/audit"
-	"github.com/parsadotsh/session-gate/internal/store"
-	"github.com/parsadotsh/session-gate/internal/webapp"
+	"github.com/parsadotsh/pintu/internal/audit"
+	"github.com/parsadotsh/pintu/internal/store"
+	"github.com/parsadotsh/pintu/internal/webapp"
 )
 
 const (

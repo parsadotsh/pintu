@@ -8,9 +8,9 @@ import (
 )
 
 // attachConsole reconnects stdout and stderr to the terminal that started
-// Session Gate, if any. Release builds use the GUI subsystem (-H windowsgui)
+// Pintu, if any. Release builds use the GUI subsystem (-H windowsgui)
 // so that no console window opens when it is started normally; without
-// this, "session-gate doctor" typed in a terminal would print nothing.
+// this, "pintu doctor" typed in a terminal would print nothing.
 func attachConsole() {
 	if _, err := os.Stdout.Stat(); err == nil {
 		return // already has a usable stdout (console build, or redirected)

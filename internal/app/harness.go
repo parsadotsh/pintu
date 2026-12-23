@@ -22,8 +22,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/parsadotsh/session-gate/internal/permissions"
-	"github.com/parsadotsh/session-gate/internal/router"
+	"github.com/parsadotsh/pintu/internal/permissions"
+	"github.com/parsadotsh/pintu/internal/router"
 	"io"
 	"log/slog"
 	"net"
@@ -36,10 +36,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parsadotsh/session-gate/internal/config"
-	"github.com/parsadotsh/session-gate/internal/gate"
-	"github.com/parsadotsh/session-gate/internal/localauth"
-	"github.com/parsadotsh/session-gate/internal/netx"
+	"github.com/parsadotsh/pintu/internal/config"
+	"github.com/parsadotsh/pintu/internal/gate"
+	"github.com/parsadotsh/pintu/internal/localauth"
+	"github.com/parsadotsh/pintu/internal/netx"
 )
 
 type fakeTouchID struct {

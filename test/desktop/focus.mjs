@@ -14,7 +14,7 @@ if (/CGSSessionScreenIsLocked"?\s*=\s*(Yes|true)/.test(execFileSync("/bin/sh", [
   console.log("The screen is locked: window focus can't be tested now. Unlock it and run again.");
   process.exit(2);
 }
-execFileSync("go", ["build", "-tags", "harness", "-o", bin, "./cmd/session-gate"], { cwd: root, stdio: "inherit" });
+execFileSync("go", ["build", "-tags", "harness", "-o", bin, "./cmd/pintu"], { cwd: root, stdio: "inherit" });
 const dir = mkdtempSync(join(tmpdir(), "pintu-focus-"));
 writeFileSync(join(dir, "config.json"), JSON.stringify({ mode: "local", hostname: "maple-4821", local_addr: "localhost:8831" }));
 const app = spawn(bin, ["--data-dir", dir, "--secrets", "file"], { env: { ...process.env, PINTU_HARNESS_CONTROL: "127.0.0.1:8893" }, stdio: "ignore" });

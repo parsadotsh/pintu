@@ -3,7 +3,7 @@ package permissions
 import "testing"
 
 // A TCC log line names the service and the responsible process (see
-// session-gate.log on 2026-11-30: ls in Downloads, run by Pintu).
+// Pintu's log on 2026-11-30: ls in Downloads, run by Pintu).
 func TestParsePrompt(t *testing.T) {
 	msg := `AUTHREQ_PROMPTING: msgID=32272.2144, service=kTCCServiceSystemPolicyDownloadsFolder, subject=Sub:{computer.pintu.app}Resp:{TCCDProcess: identifier=computer.pintu.app, pid=63617, auid=501, euid=501, responsible_path=/Applications/Pintu.app/Contents/MacOS/Pintu, binary_path=/Applications/Pintu.app/Contents/MacOS/Pintu},`
 	p, ok := parsePrompt(msg, "63617")

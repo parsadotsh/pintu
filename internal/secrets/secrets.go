@@ -1,4 +1,4 @@
-// Package secrets stores the few long-lived secrets Session Gate needs.
+// Package secrets stores the few long-lived secrets Pintu needs.
 //
 // The production backend is the OS keychain (macOS Keychain, Windows
 // Credential Manager, Secret Service on Linux) via zalando/go-keyring.
@@ -19,7 +19,7 @@ import (
 	"github.com/zalando/go-keyring"
 )
 
-// Names of the secrets Session Gate keeps.
+// Names of the secrets Pintu keeps.
 const (
 	MasterKey         = "master-key"              // encrypts the database
 	ConnectorKey      = "connector-key"           // Claude.ai connector credential

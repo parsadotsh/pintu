@@ -1,4 +1,4 @@
-// Package config loads Session Gate's settings file (config.json in the data
+// Package config loads Pintu's settings file (config.json in the data
 // directory). The file is created with defaults on first run so that it is
 // easy to find and edit; unknown keys are rejected to catch typos.
 package config

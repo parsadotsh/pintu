@@ -83,11 +83,11 @@ func TestNormalize(t *testing.T) {
 }
 
 func TestURI(t *testing.T) {
-	u, err := url.Parse(URI(rfcSecret, "Session Gate", "owner"))
+	u, err := url.Parse(URI(rfcSecret, "Pintu", "owner"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.Scheme != "otpauth" || u.Host != "totp" || !strings.HasPrefix(u.Path, "/Session Gate:owner") {
+	if u.Scheme != "otpauth" || u.Host != "totp" || !strings.HasPrefix(u.Path, "/Pintu:owner") {
 		t.Fatalf("bad URI %v", u)
 	}
 	if u.Query().Get("secret") != "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" {

@@ -17,7 +17,7 @@ type ctxKey struct{}
 
 type routeKey struct{}
 
-// Route is how a connection reached Session Gate.
+// Route is how a connection reached Pintu.
 type Route string
 
 const (
