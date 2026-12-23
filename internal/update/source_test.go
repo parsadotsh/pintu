@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -133,5 +134,33 @@ func TestDownloadStalls(t *testing.T) {
 	err := s.Download(context.Background(), &updater.Release{Version: "1.0.0"}, &bytes.Buffer{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "stalled") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestReleaseFiles checks a release about to be published the way an
+// installed Pintu will (.github/workflows/release.yml).
+func TestReleaseFiles(t *testing.T) {
+	dir, tag := os.Getenv("PINTU_RELEASE_DIR"), os.Getenv("PINTU_RELEASE_TAG")
+	if dir == "" {
+		t.Skip("only for a release")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, attestationFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := sigstoreRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := verifyAttestation(raw, tag, trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "Pintu.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(b); !bytes.Equal(sum[:], files["Pintu.zip"]) {
+		t.Errorf("Pintu.zip is %x, the build record says %x", sum, files["Pintu.zip"])
 	}
 }

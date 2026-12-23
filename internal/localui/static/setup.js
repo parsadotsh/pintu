@@ -240,7 +240,7 @@ function settingsPermissions(s) {
     : "Optional — covers external drives, Mail, Messages, and other protected folders."),
   h("span", { class: "perm-act" }, p.full_disk ? h("span", { class: "stxt ok" }, "Active") : null,
     h("button", { class: "btn small", type: "button", onclick: () => openPrivacy("full_disk") }, "Open Settings")));
-  return h("section", { class: "sec" }, head,
+  return h("section", { class: "sec", id: "sec-permissions" }, head,
     h("div", { class: "group icons" }, p.full_disk ? [fda, screenRow(p, { settings: true })] : [p.folders.map((f) => folderRow(f, p)), screenRow(p, { settings: true }), fda]));
 }
 
@@ -1133,6 +1133,7 @@ function appSide(s) {
       chatList.slice(0, 12).map((c) => navi("chat:" + c.id, h("span", { class: "chat-ic" }, icon("message")), c.title || "Untitled chat",
         [(s.apps || []).length > 1 ? `${c.app} · ` : "", live("ago", c.last_used), ` · ${plural(chatActions(c), "action", "actions")}`]))] : null,
     h("div", { class: "side-spacer" }),
+    updateNavi(s),
     toolsNavi(),
     h("button", { class: "navi settings-row" + (ui.sel === "settings" ? " on" : ""), type: "button", onclick: () => select("settings") },
       icon("sliders"), h("span", { class: "t" }, "Settings"), h("span", { class: "kbd" }, W.settingsKey)),
@@ -1160,7 +1161,7 @@ function renderApp() {
   }
   patch($("side"), JSON.stringify(["app", ui.sel, wait.map((r) => [r.id, r.reason]), (s.sessions || []).map((x) => [x.id, x.idle_expires_at, x.reason]),
     hist.map((x) => [x.id, x.ended, actions(x)]), chatList.map((c) => [c.id, c.title, c.last_used, actions(c)]), (s.apps || []).length,
-    status(s), s.network.machine, W.settingsKey, toolsBadge()]), () => appSide(s));
+    status(s), s.network.machine, W.settingsKey, toolsBadge(), updateNews(s)]), () => appSide(s));
 
   let v;
   if (ui.sel === "settings") v = viewSettings(s);
@@ -1496,7 +1497,7 @@ function noteFor(id) {
 
 function viewSettings(s) {
   const q = ui.settingsQuery.trim().toLowerCase();
-  const sections = [settingsMCP(s), settingsMethods(s), s.folders && s.folders.supported ? settingsPermissions(s) : null, settingsAutolock(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsErase()].filter(Boolean);
+  const sections = [settingsMCP(s), settingsMethods(s), s.folders && s.folders.supported ? settingsPermissions(s) : null, settingsAutolock(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsUpdates(s), settingsErase()].filter(Boolean);
   let shown = sections;
   if (q) {
     shown = sections.map((el) => {
@@ -1508,7 +1509,7 @@ function viewSettings(s) {
     }).filter(Boolean);
   }
   return {
-    key: ["settings", q, s.connector, s.connections, s.passkeys, s.totp, s.touch_id, s.network, s.limits, (s.sessions || []).length, s.folders, ui.screenAsked,
+    key: ["settings", q, s.connector, s.connections, s.passkeys, s.totp, s.touch_id, s.network, s.limits, (s.sessions || []).length, s.folders, ui.screenAsked, s.update,
       desktop, ui.keyShown, ui.advanced, ui.totp, ui.enroll && ui.enroll.where === "settings" && ui.enroll.link, ui.homeLink && ui.homeLink.link, notes],
     tbKey: "settings",
     title: "Settings",
@@ -1755,6 +1756,87 @@ function pulseRow() {
   return h("label", { class: "row", for: "pulse" }, tile("doorOpen"),
     label("Pulse menu bar icon while unlocked", "Gently pulse the amber indicator while unlocked so it's hard to miss."),
     h("span", { class: "switch" }, input, h("span", { class: "knob", "aria-hidden": "true" })));
+}
+
+// ---------- updates ----------
+
+// What's worth a line in the sidebar about updates, or "".
+function updateNews(s) {
+  const u = s.update;
+  if (!u) return "";
+  if (u.phase === "downloading") return `Downloading ${u.version}… ${u.percent}%`;
+  if (u.phase === "installing") return "Restarting Pintu…";
+  if (u.last && !u.last.ok) return `Pintu ${u.last.version} wasn't installed`;
+  if (u.last && u.last.permissions) return "Allow macOS permissions again";
+  return u.version ? `Pintu ${u.version} is available` : "";
+}
+
+function updateNavi(s) {
+  const news = updateNews(s);
+  if (!news) return null;
+  const perms = s.update.last && s.update.last.ok && s.update.last.permissions;
+  return h("button", { class: "navi update-row", type: "button", onclick: () => {
+    select("settings");
+    const el = $(perms ? "sec-permissions" : "sec-updates");
+    if (el) el.scrollIntoView({ block: "center" });
+    if (perms) api("update/seen", {}).then(refresh, () => {});
+  } }, icon(perms ? "shield" : "download"), h("span", { class: "t" }, news));
+}
+
+async function installUpdate(s) {
+  const u = s.update, n = (s.sessions || []).length;
+  const mac = s.os === "darwin" ? " macOS will then ask again for the permissions Pintu had, such as Desktop and Screen Recording." : "";
+  if (!await ask({ title: `Update to Pintu ${u.version}?`, body: `Pintu downloads it, checks where it came from, and restarts.${n ? " Anything Claude is running right now will stop." : ""}${mac}`, ok: "Update" })) return;
+  try { await api("update/install", {}); } catch (e) { toast(e.message, "err"); }
+  refresh();
+}
+
+function settingsUpdates(s) {
+  const u = s.update;
+  if (!u) return null;
+  const busyNow = u.phase === "downloading" || u.phase === "installing";
+  const link = (label, href) => ext(href, label, "btn small");
+  let sub, act = [];
+  if (!u.supported) {
+    sub = "This copy doesn't look for updates.";
+    act = [link("Get the latest", u.download_url)];
+  } else if (busyNow) {
+    sub = u.phase === "installing" ? "Checked. Restarting Pintu…" : `Downloading ${u.version}… ${u.percent}%`;
+    act = [spinner()];
+  } else if (u.version) {
+    sub = u.manual ? `Pintu ${u.version} is available. ${u.manual}` : `Pintu ${u.version} is available.`;
+    const go = h("button", { class: "btn small primary", type: "button", onclick: () => installUpdate(s) }, "Update…");
+    act = [link("What's new", u.notes_url), u.manual ? link("Download", u.download_url) : go];
+  } else {
+    sub = u.phase === "checking" ? "Checking for updates…" : u.checked_at ? ["Up to date · checked ", live("ago", u.checked_at)] : "Not checked yet.";
+    const check = h("button", { class: "btn small", type: "button", disabled: u.phase === "checking" }, "Check now");
+    check.onclick = () => busy(check, async () => { try { await api("update/check", {}); } catch (e) { toast(e.message, "err"); } await refresh(); }, "Checking…");
+    act = [check];
+  }
+  const input = h("input", { type: "checkbox", role: "switch", checked: u.auto, id: "auto-update", "aria-label": "Check for updates automatically" });
+  input.onchange = async () => {
+    try { await api("update/auto", { on: input.checked }); } catch (e) { toast(e.message, "err"); input.checked = !input.checked; }
+    refresh();
+  };
+  const failed = u.last && !u.last.ok;
+  return h("section", { class: "sec", id: "sec-updates" }, h("div", { class: "sec-h" }, h("span", {}, "Updates")),
+    h("div", { class: "group icons" },
+      row(tile("download"), label("Pintu " + s.version.replace(/^v/, ""), sub), h("span", { class: "perm-act" }, act)),
+      failed ? row(tile("alert", "danger"), label(`Pintu ${u.last.version} wasn't installed`, `Pintu went back to the version you had. Try again, or download the new one.`),
+        h("span", { class: "perm-act" }, h("button", { class: "btn small", type: "button", onclick: () => api("update/seen", {}).then(refresh, () => {}) }, "Dismiss"))) : null,
+      u.supported ? h("label", { class: "row", for: "auto-update" }, tile("rotate"),
+        label("Check for updates automatically", "Asks GitHub once a day. Nothing is installed until you say so."),
+        h("span", { class: "switch" }, input, h("span", { class: "knob", "aria-hidden": "true" }))) : null),
+    u.error ? h("p", { class: "note err" }, u.error) : null);
+}
+
+// Back from an update that went well: say so once.
+function welcomeBack(s) {
+  const l = s.update && s.update.last;
+  if (!l || !l.ok || l.permissions || ui.welcomed) return;
+  ui.welcomed = true;
+  toast(`Updated to Pintu ${l.version}.`);
+  api("update/seen", {}).catch(() => {});
 }
 
 function settingsErase() {
@@ -2213,7 +2295,7 @@ async function refresh() {
     const v = viewingStep(list);
     if (list[v] && list[v].id === "passkey") startEnroll("phone", "setup");
   }
-  if (mode === "app") await loadTools();
+  if (mode === "app") { welcomeBack(state); await loadTools(); }
   // The tunnel log, while it's open.
   if (ui.cfLog && state.network.route === "cloudflare") {
     try { ui.cfLog = (await api("network/log", {})).lines; } catch { /* keep the last */ }

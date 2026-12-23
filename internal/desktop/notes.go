@@ -1,9 +1,8 @@
-//go:build darwin
-
 package desktop
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -11,9 +10,9 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/services/notifications"
 )
 
-// notes are native notifications ("Claude resumed", with Lock now). They
-// need an app bundle (a bundle identifier); a bare binary (development,
-// tests) goes without.
+// notes are native notifications ("Claude resumed", with Lock now). On macOS
+// they need an app bundle (a bundle identifier); a bare binary (development,
+// tests) goes without. On Linux they go over the session bus.
 type notes struct {
 	d    *App
 	ns   *notifications.NotificationService
@@ -22,9 +21,19 @@ type notes struct {
 }
 
 func newNotes(d *App) (*notes, []application.Service) {
-	exe, err := os.Executable()
-	if err != nil || !strings.Contains(exe, ".app/Contents/MacOS/") {
-		return nil, nil
+	if d.opts.Quiet {
+		return nil, nil // a test
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		exe, err := os.Executable()
+		if err != nil || !strings.Contains(exe, ".app/Contents/MacOS/") {
+			return nil, nil
+		}
+	case "linux":
+		if !haveSessionBus() {
+			return nil, nil
+		}
 	}
 	n := &notes{d: d, ns: notifications.New()}
 	return n, []application.Service{application.NewService(n.ns)}
@@ -41,6 +50,10 @@ func (n *notes) listen() {
 			return
 		}
 		id, _ := r.Response.UserInfo["session"].(string)
+		if id == "" {
+			n.d.ShowMain("")
+			return
+		}
 		if r.Response.ActionIdentifier == "lock" {
 			if n.d.opts.OnLock != nil && id != "" {
 				n.d.opts.OnLock(id)
@@ -89,6 +102,22 @@ func (d *App) NotifyResumed(sessionID, title, subtitle, body string) {
 			ID: "resumed-" + sessionID, Title: title, Subtitle: subtitle, Body: body, CategoryID: "resumed",
 			Data: map[string]any{"session": sessionID},
 		}); err != nil {
+			d.opts.Logger.Warn("notification", "err", err)
+		}
+	}()
+}
+
+// notify shows a plain notification; clicking it opens Pintu.
+func (d *App) notify(id, title, body string) {
+	n := d.notes
+	if n == nil {
+		return
+	}
+	go func() {
+		if !n.ready() {
+			return
+		}
+		if err := n.ns.SendNotification(notifications.NotificationOptions{ID: id, Title: title, Body: body}); err != nil {
 			d.opts.Logger.Warn("notification", "err", err)
 		}
 	}()

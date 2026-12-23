@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,8 @@ import (
 	"github.com/parsadotsh/pintu/internal/gate"
 	"github.com/parsadotsh/pintu/internal/localauth"
 	"github.com/parsadotsh/pintu/internal/netx"
+	"github.com/parsadotsh/pintu/internal/store"
+	"github.com/parsadotsh/pintu/internal/update"
 )
 
 type fakeTouchID struct {
@@ -66,7 +69,41 @@ func enableDelay() time.Duration {
 	return 2500 * time.Millisecond
 }
 
+// readEnvFile takes the harness's settings from a file next to the app
+// ("harness.json"), for an app opened by macOS or by the updater, which has
+// neither the test's environment nor its arguments.
+func readEnvFile() {
+	exe, _ := os.Executable()
+	app := appBundle(exe)
+	if app == "" {
+		return
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(app), "harness.json"))
+	if err != nil {
+		return
+	}
+	var f struct {
+		Env  map[string]string
+		Args []string
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		panic(err)
+	}
+	for k, v := range f.Env {
+		os.Setenv(k, v)
+	}
+	if len(os.Args) == 1 {
+		os.Args = append(os.Args, f.Args...)
+	}
+}
+
 func init() {
+	readEnvFile()
+	// Releases from a test server, whose build record is a list of hashes.
+	if u := os.Getenv("PINTU_HARNESS_UPDATES"); u != "" {
+		harnessUpdates = true
+		update.UseTestServer(u)
+	}
 	control := os.Getenv("PINTU_HARNESS_CONTROL")
 	if control == "" {
 		return
@@ -265,6 +302,38 @@ func serveControl(addr string, fn *fakeNetwork) {
 		js, _ := io.ReadAll(r.Body)
 		if shellForHarness != nil {
 			shellForHarness.Exec(r.URL.Query().Get("window"), string(js))
+		}
+		w.WriteHeader(204)
+	})
+	// Updates: the state, and what the page can do. "asked" records a
+	// folder prompt, as if this Pintu had permissions to lose; "confirm"
+	// has quitting ask first, as while an app is unlocked.
+	mux.HandleFunc("GET /update", func(w http.ResponseWriter, r *http.Request) {
+		a := appForHarness
+		if a == nil || a.updates == nil {
+			http.Error(w, "not running", 503)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"version": a.opts.Version, "pid": os.Getpid(), "state": a.updates.State()})
+	})
+	mux.HandleFunc("POST /update/{action}", func(w http.ResponseWriter, r *http.Request) {
+		a := appForHarness
+		var err error
+		switch r.PathValue("action") {
+		case "check":
+			err = a.updates.Check(r.Context())
+		case "install":
+			err = a.updates.Install()
+		case "seen":
+			a.updates.Seen()
+		case "asked":
+			err = a.db.Put(store.KindSetting, settingFoldersAsked, map[string]bool{"Desktop": true})
+		case "confirm":
+			harnessConfirmQuit = true
+		}
+		if err != nil {
+			http.Error(w, err.Error(), 409)
+			return
 		}
 		w.WriteHeader(204)
 	})

@@ -190,9 +190,11 @@ function render() {
     items.push(h("button", { type: "button", onclick: async () => { try { await api("sessions/revoke-all", {}); } finally { refresh(); } } }, "Lock all"));
   }
   if (items.length) items.push(h("div", { class: "sep" }));
+  const up = s.update && s.update.version && s.setup_done ? s.update.version : "";
+  if (up) items.push(h("button", { type: "button", onclick: () => show("settings") }, `Pintu ${up} is available…`));
   items.push(h("button", { type: "button", onclick: () => show() }, "Open Pintu"));
   items.push(h("button", { type: "button", onclick: () => api("desktop/quit", {}) }, "Quit"));
-  patch($("menu"), JSON.stringify([reqs.length > 0, sess.length]), () => items);
+  patch($("menu"), JSON.stringify([reqs.length > 0, sess.length, up]), () => items);
 
   for (const el of document.querySelectorAll("[data-ago]")) el.textContent = ago(el.dataset.ago);
   for (const el of document.querySelectorAll("[data-until]")) el.textContent = until(el.dataset.until);

@@ -41,6 +41,8 @@ type source struct {
 	client  *http.Client
 	trusted func() (root.TrustedMaterial, error)
 	verify  func(raw []byte, tag string, trusted root.TrustedMaterial) (map[string][]byte, error)
+	// progress follows the download of the release's file.
+	progress func(written, total int64)
 }
 
 func newSource(cache string) *source {
@@ -138,7 +140,14 @@ func (s *source) Check(ctx context.Context, req updater.CheckRequest) (*updater.
 // Download streams the release's file. The updater hashes it on the way and
 // refuses it unless it is the one in the build record.
 func (s *source) Download(ctx context.Context, r *updater.Release, dst io.Writer, onProgress func(written, total int64)) error {
-	return s.get(ctx, "v"+r.Version, r.Artifact.Filename, dst, maxDownload, onProgress)
+	return s.get(ctx, "v"+r.Version, r.Artifact.Filename, dst, maxDownload, func(written, total int64) {
+		if onProgress != nil {
+			onProgress(written, total)
+		}
+		if s.progress != nil {
+			s.progress(written, total)
+		}
+	})
 }
 
 // stall is how long a download may go without a byte before it's given up.

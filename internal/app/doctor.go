@@ -9,6 +9,7 @@ import (
 	tsversion "tailscale.com/version"
 
 	"github.com/parsadotsh/pintu/internal/config"
+	"github.com/parsadotsh/pintu/internal/desktop"
 	"github.com/parsadotsh/pintu/internal/localauth"
 	"github.com/parsadotsh/pintu/internal/secrets"
 	"github.com/parsadotsh/pintu/internal/store"
@@ -93,7 +94,11 @@ func Doctor(opts Options) int {
 	if desktopAvailable() {
 		ok("desktop", "available (window and "+map[bool]string{true: "menu bar", false: "system tray"}[runtime.GOOS == "darwin"]+")")
 	} else {
-		info("desktop", "no display: Pintu runs headless and prints a link to its page")
+		why := "no display"
+		if m := desktop.Missing(); m != "" {
+			why = m + " isn't installed"
+		}
+		info("desktop", why+": Pintu runs headless and prints a link to its page")
 	}
 	fmt.Println()
 	if problems > 0 {

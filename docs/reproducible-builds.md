@@ -20,6 +20,10 @@ gh attestation verify --repo parsadotsh/pintu /Applications/Pintu.app/Contents/M
 gh attestation verify --repo parsadotsh/pintu Pintu.zip
 ```
 
+Pintu makes the same check itself before it installs an update: the release
+includes the record (`pintu.sigstore.json`), and only a file it covers, built
+by this repository's release workflow from that version's tag, is installed.
+
 The program's signature covers the rest of the app (icon, Info.plist,
 licences), so `codesign --verify --strict /Applications/Pintu.app` ties those
 to it.

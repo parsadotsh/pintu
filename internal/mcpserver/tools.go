@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/parsadotsh/pintu/internal/audit"
 	"github.com/parsadotsh/pintu/internal/chats"
 	"github.com/parsadotsh/pintu/internal/gate"
+	"github.com/parsadotsh/pintu/internal/screen"
 	"github.com/parsadotsh/pintu/internal/tools"
 )
 
@@ -36,7 +38,7 @@ type phoneLinkIn struct {
 
 type runCommandIn struct {
 	PintuChat      string `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
-	Command        string `json:"command" jsonschema:"Shell command line. Runs in the user's login shell with no stdin (interactive prompts will not work)."`
+	Command        string `json:"command" jsonschema:"Shell command line. Runs with no stdin (interactive prompts will not work)."`
 	Cwd            string `json:"cwd,omitempty" jsonschema:"Working directory: absolute, ~/..., or relative to the home directory. Default: the home directory."`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"Kill the command after this many seconds. Default 60."`
 }
@@ -98,11 +100,11 @@ Use it when the user asks for Pintu on their phone or Home Screen, or for a quic
 		Title: "Run a command",
 		Description: fmt.Sprintf(`Run a shell command on the user's computer and return its exit code, stdout, and stderr. Always tell the user which command you ran.
 
-- Runs in the user's login shell with their permissions and no stdin (interactive prompts won't work).
+- Runs in %s with their permissions and no stdin (interactive prompts won't work).
 - Default timeout is %d s (max %d s). On timeout, the command and its child processes are killed.
 - No output is lost: the first and last %s of each stream are returned inline, and longer output is saved to a temporary file you can read with read_file or search with run_command. Saved files are deleted when Pintu locks.
 - Keep commands short and self-contained. For anything long-running, run it in the background and redirect output to a file.`,
-			int(tc.DefaultTimeout/time.Second), int(tc.MaxTimeout/time.Second), humanBytes(tc.InlineHead)),
+			shellName(tc), int(tc.DefaultTimeout/time.Second), int(tc.MaxTimeout/time.Second), humanBytes(tc.InlineHead)),
 		Annotations: &mcp.ToolAnnotations{Title: "Run a command", DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
 	}, s.runCommand)
 
@@ -115,7 +117,7 @@ Images (PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC) come back as images you can see, 
 		Annotations: &mcp.ToolAnnotations{Title: "Read a file", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
 	}, s.readFile)
 
-	if runtime.GOOS == "darwin" {
+	if screen.Supported {
 		s.addScreenshot()
 	}
 
@@ -261,7 +263,7 @@ func (s *Server) newRequest(app gate.App, reason, chatID, src string) *mcp.CallT
 	ap := s.approvers()
 	ways := s.approvalWays(ap)
 	if len(ways) == 0 {
-		return toolError("Pintu has no unlock method set up yet. Ask the user to open Pintu from their menu bar and finish setup. Do not retry automatically.")
+		return toolError("Pintu has no unlock method set up yet. Ask the user to open Pintu on that computer and finish setup. Do not retry automatically.")
 	}
 	if !s.startLimit.Allow("") {
 		return toolError("Too many unlock requests in a short time. Ask the user to approve or deny the waiting requests, or try again in a few minutes. Do not retry automatically.")
@@ -767,12 +769,26 @@ func (s *Server) capTimeout(t time.Duration) time.Duration {
 	return t
 }
 
-// addScreenshot registers screenshot (macOS).
+// shellName is what runs commands, for the tool's description: Claude has to
+// know when it isn't a Unix shell.
+func shellName(c tools.Config) string {
+	switch {
+	case c.IsPowerShell():
+		return "PowerShell on Windows"
+	case runtime.GOOS == "windows" && len(c.Shell) > 0:
+		return filepath.Base(c.Shell[0]) + " on Windows"
+	case runtime.GOOS == "darwin":
+		return "the user's login shell on macOS"
+	}
+	return "the user's login shell on Linux"
+}
+
+// addScreenshot registers screenshot (macOS and Windows).
 func (s *Server) addScreenshot() {
 	addTool(s, &mcp.Tool{
 		Name:  "screenshot",
 		Title: "Take a screenshot",
-		Description: `Take a screenshot on the user's computer (macOS) and see it: a display (the main one by default), an app's frontmost window (app, optionally window_title), or a window by id (list_windows shows the windows on screen). Always tell the user what you captured.
+		Description: `Take a screenshot on the user's computer and see it: a display (the main one by default), an app's frontmost window (app, optionally window_title), or a window by id (list_windows shows the windows on screen). Always tell the user what you captured.
 
 It comes back scaled to 1568 px on the long side. To read small text, pass crop (a region, in the screenshot's own pixels, returned at full resolution) or a larger max_size. Useful where an app's accessibility tree is slow or empty (Electron apps, for example).`,
 		Annotations: &mcp.ToolAnnotations{Title: "Take a screenshot", ReadOnlyHint: true, OpenWorldHint: ptr(false)},

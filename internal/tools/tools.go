@@ -65,7 +65,12 @@ func DefaultConfig() Config {
 // DefaultShell returns the user's login shell where available.
 func DefaultShell() []string {
 	if runtime.GOOS == "windows" {
-		return []string{"cmd.exe", "/C"}
+		// PowerShell 7 if it's installed, else the one Windows comes with.
+		sh := "powershell.exe"
+		if p, err := exec.LookPath("pwsh.exe"); err == nil {
+			sh = p
+		}
+		return []string{sh, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"}
 	}
 	if sh := os.Getenv("SHELL"); filepath.IsAbs(sh) {
 		if _, err := os.Stat(sh); err == nil {
@@ -73,6 +78,25 @@ func DefaultShell() []string {
 		}
 	}
 	return []string{"/bin/sh", "-c"}
+}
+
+// IsPowerShell reports whether commands go to PowerShell (the default on
+// Windows).
+func (c Config) IsPowerShell() bool {
+	if len(c.Shell) == 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSuffix(filepath.Base(c.Shell[0]), ".exe"))
+	return name == "powershell" || name == "pwsh"
+}
+
+// forPowerShell wraps a command so its output is UTF-8 (not the console's
+// old code page), progress bars stay out of it, and the exit code is the
+// command's own: PowerShell alone turns every failure into 1.
+func forPowerShell(command string) string {
+	return "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $ProgressPreference = 'SilentlyContinue'\n" +
+		command + "\n" +
+		"$pintuOK = $?; if ($LASTEXITCODE) { exit $LASTEXITCODE } elseif (-not $pintuOK) { exit 1 } else { exit 0 }"
 }
 
 // Tools runs tool calls.
@@ -164,6 +188,9 @@ func (t *Tools) RunCommand(ctx context.Context, command, cwd string, timeout tim
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if t.cfg.IsPowerShell() {
+		command = forPowerShell(command)
+	}
 	args := append(append([]string{}, t.cfg.Shell[1:]...), command)
 	cmd := exec.CommandContext(ctx, t.cfg.Shell[0], args...)
 	cmd.Dir = cwd

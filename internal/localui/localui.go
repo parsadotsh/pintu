@@ -43,6 +43,7 @@ import (
 	"github.com/parsadotsh/pintu/internal/qrcode"
 	"github.com/parsadotsh/pintu/internal/router"
 	"github.com/parsadotsh/pintu/internal/totp"
+	"github.com/parsadotsh/pintu/internal/update"
 	"github.com/parsadotsh/pintu/internal/webapp"
 )
 
@@ -116,6 +117,8 @@ type Deps struct {
 	// last fetched the tool list.
 	Router        *router.Router
 	ToolsListedAt func() time.Time
+	// Updates finds and installs new versions of Pintu.
+	Updates *update.Manager
 	// NetworkControl changes how Pintu goes online; nil where it can't.
 	NetworkControl *NetworkControl
 }
@@ -504,6 +507,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]bool{"ok": true})
 
+	case strings.HasPrefix(route, "update/") && post && s.d.Updates != nil:
+		s.apiUpdate(w, r, strings.TrimPrefix(route, "update/"))
+
 	case strings.HasPrefix(route, "network/"):
 		s.apiNetwork(w, r, strings.TrimPrefix(route, "network/"))
 
@@ -762,6 +768,7 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"sessions":         s.d.Gate.Sessions(),
 		"apps":             s.apps(),
 		"folders":          s.folderState(),
+		"update":           s.updateState(),
 		"limits": func() map[string]any {
 			cfg := s.d.Gate.Config()
 			return map[string]any{
@@ -779,6 +786,48 @@ func (s *Server) folderState() any {
 		return nil
 	}
 	return s.d.Folders.State()
+}
+
+// ---- updates ----
+
+func (s *Server) updateState() any {
+	if s.d.Updates == nil {
+		return nil
+	}
+	return s.d.Updates.State()
+}
+
+func (s *Server) apiUpdate(w http.ResponseWriter, r *http.Request, action string) {
+	u := s.d.Updates
+	var err error
+	switch action {
+	case "check":
+		// How it went is in the state.
+		if cerr := u.Check(r.Context()); cerr != nil && u.State().Error == "" {
+			err = cerr
+		}
+	case "install":
+		err = u.Install()
+	case "seen":
+		u.Seen()
+	case "auto":
+		var body struct {
+			On bool `json:"on"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body) != nil {
+			writeError(w, http.StatusBadRequest, "Bad request.")
+			return
+		}
+		err = u.SetAuto(body.On)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusConflict, capitalize(strings.TrimSuffix(err.Error(), "."))+".")
+		return
+	}
+	writeJSON(w, u.State())
 }
 
 // ---- unlocking ----

@@ -585,9 +585,9 @@ control.
   minutes or more without one (`mcpserver.ResumeAfter`), Pintu shows a native
   notification ("Claude resumed", "After 8 minutes idle: Ran git status")
   with *Lock now*; clicking it opens that unlock in Pintu. macOS
-  asks for permission at the first unlock. Notifications need an app bundle
-  (a bare binary has no bundle identifier), so this is macOS only, from the
-  `.app` that `scripts/build.sh` makes.
+  asks for permission at the first unlock. On macOS, notifications need an app
+  bundle (a bare binary has no bundle identifier): the `.app` that
+  `scripts/build.sh` makes.
 * **Headless or no display:** the same page on `127.0.0.1` on a random port.
   - A **one-time launch link** (printed) sets an `HttpOnly; SameSite=Strict`
     cookie. The link expires after 2 min and stops working once used.
@@ -607,6 +607,31 @@ dashboard (requests, connected apps and their unlocks, activity) and Settings
 **Erase Pintu** (Settings, or `pintu reset`) signs the machine out of
 Tailscale (which removes it from the tailnet), deletes Pintu's files in the
 data folder and its keychain items, and restarts into first run.
+
+### 7.1 Updates (`internal/update`)
+
+* **Finding one.** Once a day (a switch in Settings), and on *Check now*, Pintu
+  asks GitHub which release is the latest. It sends nothing about itself
+  beyond the request. Only a higher version counts, never an older one.
+* **Trusting it.** Each release carries the build record that GitHub Actions
+  signed through Sigstore. Pintu accepts it only if it was signed by this
+  repository's `release.yml`, running for that version's tag, and is in
+  Sigstore's public log; the file must have the hash in the record. There is
+  no update key that could leak. Sigstore's own keys come through TUF and are
+  kept in the data folder (`sigstore`).
+* **Installing it.** Only when the owner says so. Wails's updater downloads
+  the file and starts a helper (the same program) that waits for Pintu to
+  quit, puts the new app in the old one's place, checks its signature, and
+  opens it. If a step fails, the old app is put back. A release is started
+  on an Apple silicon and an Intel Mac before it is published, since a
+  version that installs but doesn't start couldn't update itself again.
+* **Afterwards.** Pintu says that it was updated, or that it wasn't. macOS
+  ties privacy permissions to the exact build of an app without a Developer
+  ID, so on the first start of a new version Pintu clears its old entries,
+  which look switched on but no longer count, and asks again.
+* **Not** in development builds, with `--data-dir`, or headless. When Pintu
+  can't replace itself (it was opened from Downloads, or its folder is
+  read-only) it says why and offers the download.
 
 ## 8. Storage
 
@@ -773,6 +798,7 @@ lock. Pintu is each server's MCP client:
 | Secrets in saved command output | owner-only files, deleted when the unlock ends (24 h at most); not encrypted, so the normal tools can read them |
 | Database tampering | AEAD detects modified, moved or renumbered rows; whoever can read the keychain can forge rows (below) |
 | Same-user local malware | **out of scope** (see below) |
+| A tampered update, or a hijacked download | only a file in a build record signed for this repository's release workflow and that version's tag is installed (§7.1). Whoever can push a tag to the repository, or controls GitHub Actions, can still release a bad version |
 | Database rollback (resurrecting a removed passkey) | not mitigated in v1 |
 | A routed MCP server is called without approval | its tools are refused while Pintu is locked for the calling app, like Pintu's own; the app's OAuth token is never forwarded to them |
 | A routed server misbehaves (prompt injection in results, crashes) | results go to Claude as the server returned them, as in any MCP client; crashes are contained to that server; the owner chose to add it |
@@ -809,7 +835,16 @@ Verified:
   from it (simulated), auto-close after a decision, POSTs from the web view
   pass cross-origin protection.
 
+* **Updating on macOS 27** (`test/update/run.mjs`, harness builds signed ad
+  hoc, in /Applications): the app replaces itself and restarts into the new
+  version; a download with the wrong hash, an empty app and an app with a
+  broken signature leave the old one running. The check of a release's build
+  record passes for the real 0.1.0 with Sigstore's live keys.
+
 Unverified:
+* **Updating a downloaded copy** (one that went through *Open Anyway*) from
+  one published release to the next, and that macOS then asks again for each
+  permission.
 * **Tailscale's one-click Funnel link** (`QueryFeature("funnel")`) and the
   live checklist against the real control plane, on a fresh machine.
 * **Link first** with the real Claude.ai: that Claude answers with the
@@ -820,6 +855,9 @@ Unverified:
 * The Touch ID **prompt** wording for an unbundled binary.
 * Open at login from an unbundled binary (LaunchAgent) across reboots.
 * The desktop app on Windows (WebView2) and Linux (GTK 4 / WebKitGTK 6 via
-  purego): it builds; nothing has run there yet.
+  purego): it compiles; nothing has run there yet. That includes what was
+  written for them since: PowerShell and hidden consoles, the data-folder
+  lock, screenshots (Windows), `pintu install` (Linux), the installer
+  (`scripts/windows`, `scripts/linux`), and updating there.
 * Real-world Funnel behaviour: first-certificate latency and public DNS
   propagation for a new machine name.

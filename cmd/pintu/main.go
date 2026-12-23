@@ -10,10 +10,12 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"syscall"
 
 	"github.com/parsadotsh/pintu/internal/app"
 	"github.com/parsadotsh/pintu/internal/permissions"
+	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
 // version is set at build time with -ldflags "-X main.version=…".
@@ -26,6 +28,9 @@ func init() {
 
 func main() {
 	attachConsole()
+	// Started by the updater to swap in a new version: does that, and never
+	// returns.
+	updater.HandleHelperMode()
 	var opts app.Options
 	opts.DroppedEnv = app.DropAgentEnv()
 	flag.StringVar(&opts.DataDir, "data-dir", app.DefaultDataDir(), "where Pintu keeps its database, config and logs")
@@ -35,7 +40,7 @@ func main() {
 	flag.BoolVar(&opts.Verbose, "verbose", false, "log debug details (including Tailscale's)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: pintu [flags]\n       pintu doctor [flags]   check the setup; changes nothing\n       pintu reset [flags]    erase Pintu (Tailscale sign-in, data, keychain items) to start over\n       pintu reset-permissions [flags]   macOS: forget Pintu's privacy permissions, to go through the prompts again\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage: pintu [flags]\n       pintu doctor [flags]   check the setup; changes nothing\n       pintu reset [flags]    erase Pintu (Tailscale sign-in, data, keychain items) to start over\n       pintu reset-permissions [flags]   macOS: forget Pintu's privacy permissions, to go through the prompts again\n       pintu install, pintu uninstall   Linux: in ~/.local, for you only\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 
@@ -49,7 +54,7 @@ func main() {
 		os.Exit(1)
 	}
 	var command string
-	if len(args) > 0 && (args[0] == "doctor" || args[0] == "reset" || args[0] == "reset-permissions") {
+	if len(args) > 0 && slices.Contains([]string{"doctor", "reset", "reset-permissions", "install", "uninstall"}, args[0]) {
 		command, args = args[0], args[1:]
 	}
 	flag.CommandLine.Parse(args)
@@ -60,6 +65,16 @@ func main() {
 		return
 	}
 	switch command {
+	case "install", "uninstall":
+		do := app.Install
+		if command == "uninstall" {
+			do = app.Uninstall
+		}
+		if err := do(); err != nil {
+			fmt.Fprintln(os.Stderr, "pintu:", err)
+			os.Exit(1)
+		}
+		return
 	case "doctor":
 		os.Exit(app.Doctor(opts))
 	case "reset":

@@ -677,6 +677,46 @@ async function main() {
       await shot(mac, "settings-permissions");
       ok("Settings → Permissions shows what's allowed");
     }
+    // Updates: each state of the updater, put into the page's own state.
+    // (test/update/run.mjs updates a real app.)
+    {
+      const base = { supported: true, phase: "idle", download_url: "https://pintu.computer", percent: 0, auto: true, checked_at: new Date().toISOString() };
+      let update = base;
+      const posted = [];
+      await mac.route("**/api/state", async (route) => {
+        const resp = await route.fetch();
+        await route.fulfill({ response: resp, json: { ...await resp.json(), update } });
+      });
+      await mac.route("**/api/update/*", (route) => { posted.push(route.request().url().split("/").pop()); return route.fulfill({ json: update }); });
+      const sees = async (name, u, text) => {
+        update = { ...base, ...u };
+        await mac.locator("#sec-updates", { hasText: text }).waitFor();
+        await mac.locator("#sec-updates").scrollIntoViewIfNeeded();
+        await shot(mac, "settings-update-" + name, { full: false });
+      };
+      await sees("none", {}, "Up to date");
+      const found = { phase: "available", version: "9.0.0", notes_url: "https://github.com/parsadotsh/pintu/releases/tag/v9.0.0" };
+      await sees("available", found, "Pintu 9.0.0 is available.");
+      await mac.waitForSelector(".update-row:has-text('Pintu 9.0.0 is available')");
+      await mac.click("#sec-updates >> text=Update…");
+      await mac.waitForSelector("text=Update to Pintu 9.0.0?");
+      await shot(mac, "settings-update-confirm", { full: false });
+      await mac.click("dialog button:has-text('Update')");
+      await sees("downloading", { ...found, phase: "downloading", percent: 42 }, "42%");
+      assert.ok(posted.includes("install"), "Update didn't install");
+      await sees("failed", { ...found, error: "Couldn't update. Nothing was changed. Try again, or download it from pintu.computer." }, "Nothing was changed");
+      await sees("manual", { ...found, manual: "To update, quit Pintu, move it to Applications, and open it from there." }, "move it to Applications");
+      await sees("rolled-back", { ...found, last: { version: "9.0.0", ok: false } }, "wasn't installed");
+      update = { ...base, last: { version: "9.0.0", ok: true, permissions: true } };
+      await mac.click(".update-row:has-text('Allow macOS permissions again')");
+      assert.ok(posted.includes("seen"), "the notice about permissions stays");
+      update = { ...base, last: { version: "9.0.0", ok: true } };
+      await mac.waitForSelector("text=Updated to Pintu 9.0.0.");
+      await mac.unroute("**/api/state");
+      await mac.unroute("**/api/update/*");
+      await mac.waitForSelector("#sec-updates >> text=This copy doesn't look for updates.");
+      ok("Settings → Updates: every state");
+    }
     await mac.fill("#settings-search", "passkey");
     await mac.waitForFunction(() => !document.body.innerText.includes("Erase Pintu"));
     await shot(mac, "settings-search");

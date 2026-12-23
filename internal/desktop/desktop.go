@@ -18,6 +18,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
+	"github.com/wailsapp/wails/v3/pkg/updater"
 )
 
 // Options configure the shell.
@@ -79,6 +80,16 @@ func New(opts Options) *App {
 	// binary (development, tests) goes without.
 	var services []application.Service
 	d.notes, services = newNotes(d)
+	// (Without a session bus the lock on the data folder still keeps a second
+	// Pintu from starting; opening Pintu again just doesn't show its window.)
+	var single *application.SingleInstanceOptions
+	if haveSessionBus() {
+		single = &application.SingleInstanceOptions{
+			UniqueID: opts.InstanceID,
+			// Opening Pintu again brings its window forward.
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) { d.ShowMain("") },
+		}
+	}
 	d.app = application.New(application.Options{
 		Name:        "Pintu",
 		Description: "Let Claude use this computer, only when you unlock it.",
@@ -105,13 +116,9 @@ func New(opts Options) *App {
 			ActivationPolicy: application.ActivationPolicyAccessory,
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
-		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
-		Linux:   application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ProgramName: "pintu"},
-		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: opts.InstanceID,
-			// Opening Pintu again brings its window forward.
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) { d.ShowMain("") },
-		},
+		Windows:        application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		Linux:          application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ProgramName: "pintu"},
+		SingleInstance: single,
 		OnShutdown: func() {
 			if opts.OnQuit != nil {
 				opts.OnQuit()
@@ -249,6 +256,27 @@ func (d *App) Run() error {
 	return d.app.Run()
 }
 
+// Updater is Wails's updater, which swaps in a new version and restarts.
+func (d *App) Updater() *updater.Updater { return d.app.Updater }
+
+// AboutToRestart lets the updater quit Pintu without the question that
+// quitting asks while an app is unlocked. With false, it isn't restarting
+// after all.
+func (d *App) AboutToRestart(yes bool) {
+	d.mu.Lock()
+	d.quitting = yes
+	d.mu.Unlock()
+}
+
+// HandOff has the Pintu that is already running show its window, and ends
+// this one. It returns if that one can't be reached.
+func HandOff(instanceID string) {
+	if !haveSessionBus() {
+		return
+	}
+	application.New(application.Options{Name: "Pintu", SingleInstance: &application.SingleInstanceOptions{UniqueID: instanceID}})
+}
+
 // ShowMain brings the main window forward, optionally on a view
 // ("settings", "dashboard").
 func (d *App) ShowMain(view string) {
@@ -294,6 +322,8 @@ func (d *App) hideMain() {
 // window is in front (the request is on screen already).
 func (d *App) RequestArrived() {
 	if runtime.GOOS == "linux" {
+		// No panel under the icon there (see New), so say it.
+		d.notify("request", "Claude is waiting for you", "Open Pintu to unlock or deny.")
 		return
 	}
 	application.InvokeAsync(func() {

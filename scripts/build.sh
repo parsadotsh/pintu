@@ -2,14 +2,15 @@
 # Reproducible build of Pintu. See docs/reproducible-builds.md.
 #
 #   ./scripts/build.sh                        # this machine's OS/arch
-#   ./scripts/build.sh release                # the download: dist/Pintu.zip (macOS, universal)
+#   ./scripts/build.sh release                # the Mac download: dist/Pintu.zip (universal)
+#   ./scripts/build.sh release-others         # the Linux programs, and the Windows one and its installer
 #   GOOS=linux GOARCH=arm64 ./scripts/build.sh
 #   VERSION=v0.1.0 ./scripts/build.sh release
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 release=""
-[[ "${1:-}" == release ]] && release=1
+[[ "${1:-}" == release || "${1:-}" == release-others ]] && release="$1"
 
 GO_VERSION="$(awk '/^go /{print $2}' go.mod)"
 export GOTOOLCHAIN="go${GO_VERSION}"          # exact toolchain, downloaded and checksummed by Go if needed
@@ -24,8 +25,8 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 
 VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 
-if [[ -n "$release" && "$(uname -s)" != Darwin ]]; then
-  echo "The release is a macOS app, and building it needs a Mac." >&2
+if [[ "$release" == release && "$(uname -s)" != Darwin ]]; then
+  echo "Pintu.zip is a macOS app, and building it needs a Mac." >&2
   exit 1
 fi
 mkdir -p dist
@@ -69,6 +70,7 @@ compile() (
   go build -tags "$tags" \
     -ldflags "-s -w -buildid= -X main.version=${VERSION} -X tailscale.com/version.longStamp=${TS_VERSION} -X tailscale.com/version.shortStamp=${TS_VERSION} ${extra}" \
     -o "$3" ./cmd/pintu
+  if [[ "$GOOS" == windows ]]; then bundle resources "$3" "$VERSION"; fi
 )
 
 # make_app <binary> <Pintu.app>: the bundle people see (Touch ID prompts say
@@ -118,7 +120,28 @@ buildinfo() {
   echo "sha256:    $(shasum -a 256 "$2" | cut -d' ' -f1)"
 }
 
-if [[ -n "$release" ]]; then
+if [[ "$release" == release-others ]]; then
+  # Plain Go: any machine builds the same bytes.
+  compile linux amd64 dist/pintu-linux-amd64
+  compile linux arm64 dist/pintu-linux-arm64
+  compile windows amd64 dist/pintu-windows-amd64.exe
+  bundle notices dist/ThirdPartyNotices-linux.txt linux
+  if command -v makensis >/dev/null; then
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    bundle ico "$tmp/Pintu.ico"
+    bundle notices "$tmp/notices.txt" windows
+    short="${VERSION#v}"
+    [[ "$short" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || short="0.0.0"
+    makensis -V2 -DVERSION="$short" -DEXE="$PWD/dist/pintu-windows-amd64.exe" -DICON="$tmp/Pintu.ico" \
+      -DNOTICES="$tmp/notices.txt" -DOUT="$PWD/dist/Pintu-Setup.exe" scripts/windows/installer.nsi
+  else
+    echo "No makensis: skipping Pintu-Setup.exe." >&2
+  fi
+  exit
+fi
+
+if [[ "$release" == release ]]; then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
   compile darwin arm64 "$tmp/arm64" & arm64=$!

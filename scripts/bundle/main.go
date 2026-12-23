@@ -1,9 +1,11 @@
-// Command bundle makes the parts of the macOS download that must come out
+// Command bundle makes the parts of the downloads that must come out
 // the same on every machine, so they don't depend on the system's tools:
 //
 //	go run ./scripts/bundle icns <Pintu.icns>          the app icon (from internal/icon)
-//	go run ./scripts/bundle notices <file>             licences of everything in the binary
+//	go run ./scripts/bundle notices <file> [<os>]      licences of everything in the binary (macOS)
 //	go run ./scripts/bundle clean-signature <binary>   zero the unused end of its code signatures
+//	go run ./scripts/bundle ico <Pintu.ico>            the icon for Windows
+//	go run ./scripts/bundle resources <exe> <version>  icon, version and manifest for a Windows program
 //	go run ./scripts/bundle zip <Pintu.app> <out.zip>  sorted entries, one timestamp (SOURCE_DATE_EPOCH)
 package main
 
@@ -36,13 +38,19 @@ func main() {
 	case len(args) == 2 && args[0] == "icns":
 		err = os.WriteFile(args[1], icns(), 0o644)
 	case len(args) == 2 && args[0] == "notices":
-		err = notices(args[1])
+		err = notices(args[1], "darwin")
+	case len(args) == 3 && args[0] == "notices":
+		err = notices(args[1], args[2])
+	case len(args) == 2 && args[0] == "ico":
+		err = ico(args[1])
+	case len(args) == 3 && args[0] == "resources":
+		err = resources(args[1], args[2])
 	case len(args) == 2 && args[0] == "clean-signature":
 		err = cleanSignature(args[1])
 	case len(args) == 3 && args[0] == "zip":
 		err = zipApp(args[1], args[2])
 	default:
-		err = errors.New("usage: bundle icns <out> | notices <out> | clean-signature <binary> | zip <app> <out>")
+		err = errors.New("usage: bundle icns <out> | notices <out> [<os>] | ico <out> | resources <exe> <version> | clean-signature <binary> | zip <app> <out>")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bundle:", err)
@@ -76,14 +84,21 @@ func icns() []byte {
 var licenceFile = regexp.MustCompile(`(?i)^(licen[cs]e|copying|notice|patents)([.-].*)?$`)
 
 // notices collects the licence files of Go, of every module compiled into
-// the macOS app, and of the fonts and icons. A module without one is an
+// the app for one system, and of the fonts and icons. A module without one is an
 // error.
-func notices(out string) error {
+func notices(out, goos string) error {
 	type module struct{ name, dir string }
 	seen := map[module]bool{}
 	for _, arch := range []string{"arm64", "amd64"} {
-		cmd := exec.Command("go", "list", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}\t{{.Dir}}{{end}}{{end}}", "./cmd/pintu")
-		cmd.Env = append(os.Environ(), "GOOS=darwin", "GOARCH="+arch, "CGO_ENABLED=1")
+		cgo, tags := "0", ""
+		switch goos {
+		case "darwin":
+			cgo = "1"
+		case "linux":
+			tags = "purego"
+		}
+		cmd := exec.Command("go", "list", "-deps", "-tags", tags, "-f", "{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}\t{{.Dir}}{{end}}{{end}}", "./cmd/pintu")
+		cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+arch, "CGO_ENABLED="+cgo)
 		cmd.Stderr = os.Stderr
 		b, err := cmd.Output()
 		if err != nil {

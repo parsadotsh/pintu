@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/parsadotsh/pintu/internal/audit"
@@ -27,7 +26,7 @@ var dataFiles = []string{
 	dbName, dbName + "-wal", dbName + "-shm", dbName + "-journal", logName, logName + ".1",
 	legacyDBName, legacyDBName + "-wal", legacyDBName + "-shm", legacyDBName + "-journal", legacyLogName, legacyLogName + ".1",
 	"config.json", "secrets.json",
-	"tailscale", "command-output", lockName,
+	"tailscale", "command-output", "sigstore", lockName,
 }
 
 // wipe deletes the keychain items and Pintu's files in the data folder.
@@ -39,8 +38,13 @@ func wipe(dataDir string, sec secrets.Store) error {
 		}
 	}
 	for _, name := range dataFiles {
-		if err := os.RemoveAll(filepath.Join(dataDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
+		path := filepath.Join(dataDir, name)
+		if err := os.RemoveAll(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			// Windows keeps files Pintu still has open (the log, the lock):
+			// empty them instead.
+			if os.Truncate(path, 0) != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	os.Remove(dataDir) // only succeeds if empty
@@ -85,7 +89,7 @@ func restart() {
 				os.Exit(0)
 			}
 		}
-		err = syscall.Exec(exe, os.Args, os.Environ())
+		err = reexec(exe)
 	}
 	fmt.Fprintln(os.Stderr, "pintu: restarting after reset:", err)
 	os.Exit(0)

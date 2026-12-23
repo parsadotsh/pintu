@@ -7,7 +7,7 @@ import (
 
 // Listing windows reads the window server's list (no capture, no prompt).
 func TestWindows(t *testing.T) {
-	if !supported {
+	if !Supported {
 		t.Skip("macOS only")
 	}
 	wins, err := Windows()

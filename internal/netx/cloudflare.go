@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/parsadotsh/pintu/internal/procs"
 )
 
 // A Cloudflare Tunnel that Pintu runs: Pintu listens on a local address
@@ -157,6 +159,7 @@ func (c *Cloudflare) runOnce(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, c.Bin, "tunnel", "--no-autoupdate", "run")
 	cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+c.Token)
 	cmd.WaitDelay = 5 * time.Second
+	procs.Hide(cmd)
 	stderr, _ := cmd.StderrPipe()
 	cmd.Stdout = io.Discard
 	c.note("Starting cloudflared")

@@ -47,12 +47,16 @@ static int screenAllowed(void) { return CGPreflightScreenCaptureAccess(); }
 import "C"
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"unsafe"
 )
 
-const supported = true
+const Supported = true
 
 // Windows lists the normal on-screen windows, front to back. (Titles are
 // empty without Screen Recording.)
@@ -79,3 +83,36 @@ func ScreenAllowed() bool {
 	}
 	return exec.Command(exe, "check-screen").Run() == nil
 }
+
+// capture has macOS take the picture: the window, or else a display.
+func capture(t Target, w *Window) ([]byte, error) {
+	args := []string{"-x", "-t", "png"}
+	if t.Cursor {
+		args = append(args, "-C")
+	}
+	if w != nil {
+		args = append(args, "-o", fmt.Sprintf("-l%d", w.ID))
+	} else {
+		args = append(args, fmt.Sprintf("-D%d", max(t.Display, 1)))
+	}
+	dir, err := os.MkdirTemp("", "pintu-shot-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	out := filepath.Join(dir, "shot.png")
+	b, err := exec.Command("/usr/sbin/screencapture", append(args, out)...).CombinedOutput()
+	if err != nil || !exists(out) {
+		msg := strings.TrimSpace(string(b))
+		if strings.Contains(msg, "could not create image") || !ScreenAllowed() {
+			return nil, ErrNotAllowed
+		}
+		if msg == "" && err != nil {
+			msg = err.Error()
+		}
+		return nil, errors.New("screencapture: " + msg)
+	}
+	return os.ReadFile(out)
+}
+
+func exists(p string) bool { st, err := os.Stat(p); return err == nil && st.Size() > 0 }

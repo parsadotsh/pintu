@@ -39,6 +39,7 @@ import (
 	"github.com/parsadotsh/pintu/internal/store"
 	"github.com/parsadotsh/pintu/internal/tools"
 	"github.com/parsadotsh/pintu/internal/totp"
+	"github.com/parsadotsh/pintu/internal/update"
 	"github.com/parsadotsh/pintu/internal/webapp"
 )
 
@@ -94,6 +95,10 @@ type App struct {
 	totp    *totp.Authenticator
 	network *netx.Switch
 	servers *router.Router // the owner's MCP servers
+	updates *update.Manager
+	// permissionsForgotten: this is a new version, and macOS has to be asked
+	// for everything again.
+	permissionsForgotten bool
 
 	shell       *desktop.App // nil when headless
 	trayMu      sync.Mutex
@@ -115,8 +120,13 @@ type network interface {
 func Run(ctx context.Context, opts Options) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	headless := opts.Headless || !desktopAvailable()
 	unlock, err := lockDataDir(opts.DataDir)
 	if err != nil {
+		if errors.Is(err, errRunning) && !headless {
+			// Opened again: the one that's running shows its window.
+			desktop.HandOff(instanceID(opts.DataDir))
+		}
 		return err
 	}
 	defer unlock()
@@ -127,6 +137,10 @@ func Run(ctx context.Context, opts Options) error {
 	defer a.db.Close()
 	a.stop = cancel
 	appForHarness = a
+	a.updates = a.newUpdater(!headless)
+	if a.permissionsForgotten {
+		a.updates.PermissionsForgotten()
+	}
 	if err := a.servers.Start(); err != nil {
 		a.logger.Error("starting MCP servers", "err", err)
 	}
@@ -136,7 +150,7 @@ func Run(ctx context.Context, opts Options) error {
 	go func() { errc <- a.network.Run(ctx, a.router()) }()
 	go a.sweep(ctx)
 
-	if opts.Headless || !desktopAvailable() {
+	if headless {
 		// No desktop (a server, or --headless): the page is served on
 		// loopback and opened with a one-time link.
 		setup, err := localui.Start(a.uiDeps())
@@ -144,6 +158,9 @@ func Run(ctx context.Context, opts Options) error {
 			return err
 		}
 		defer setup.Close()
+		if m := desktop.Missing(); m != "" && !opts.Headless && runtime.GOOS == "linux" {
+			fmt.Printf("\nPintu's window needs %s, which isn't installed.\n", m)
+		}
 		fmt.Printf("\nPintu %s is running (%s mode).\nOpen Pintu (this computer only): %s\n\n", opts.Version, a.cfg.Mode, setup.LaunchURL())
 		select {
 		case <-ctx.Done():
@@ -193,12 +210,14 @@ func Run(ctx context.Context, opts Options) error {
 		ConfirmQuit: a.confirmQuit,
 		OnQuit:      cancel,
 		OnLock:      a.lockFromNotification,
-		InstanceID:  "computer.pintu.app" + a.instanceSuffix(),
+		InstanceID:  instanceID(opts.DataDir),
 		AutostartID: a.autostartID(),
 		Quiet:       harnessQuiet,
 		BeforeShow:  harnessBeforeShow,
 	})
 	shellForHarness = a.shell
+	a.updates.Attach(a.shell.Updater())
+	go a.updates.Run(ctx)
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -284,8 +303,13 @@ func timeLeft(d time.Duration) string {
 
 // instanceSuffix tells development instances (another data folder) apart
 // from the real one.
-func (a *App) instanceSuffix() string {
-	if abs, _ := filepath.Abs(a.opts.DataDir); abs != DefaultDataDir() {
+func (a *App) instanceSuffix() string { return instanceSuffix(a.opts.DataDir) }
+
+// instanceID is how a second Pintu finds the running one.
+func instanceID(dataDir string) string { return BundleID + instanceSuffix(dataDir) }
+
+func instanceSuffix(dataDir string) string {
+	if abs, _ := filepath.Abs(dataDir); abs != DefaultDataDir() {
 		h := sha256.Sum256([]byte(abs))
 		return "." + hex.EncodeToString(h[:4])
 	}
@@ -303,6 +327,9 @@ func (a *App) autostartID() string {
 // confirmQuit asks before quitting while Claude is using the computer:
 // with Pintu closed, Claude can't reach it.
 func (a *App) confirmQuit() (title, message, ok string) {
+	if harnessConfirmQuit {
+		return "Quit Pintu?", "A test.", "Quit"
+	}
 	unlocks := a.gate.Sessions()
 	if len(unlocks) == 0 {
 		return "", "", ""
@@ -336,6 +363,7 @@ func (a *App) uiDeps() localui.Deps {
 		OnChanged:      a.updateTray,
 		Apps:           a.apps,
 		Chats:          a.chats,
+		Updates:        a.updates,
 		Router:         a.servers, ToolsListedAt: a.mcp.ToolsListedAt,
 		NetworkControl: &localui.NetworkControl{SetRoute: a.setRoute, SetProxyPort: a.setProxyPort,
 			VerifyURL: a.verifyURL, CheckNow: a.checkNow, SetCloudflare: a.setCloudflare, TunnelLog: a.tunnelLog,
@@ -465,6 +493,7 @@ func build(opts Options) (*App, error) {
 		return nil, err
 	}
 	a.totp = totp.NewAuthenticator(db, harnessNow)
+	a.noteVersion() // before anything looks into a protected folder
 	a.folders = permissions.New(router.Home(), folderStore{db})
 
 	tcfg := tools.DefaultConfig()
@@ -657,8 +686,10 @@ func (a *App) pruneOutputs() {
 // harnessQuiet and harnessBeforeShow keep a test app invisible (harness
 // builds only).
 var (
-	harnessQuiet      bool
-	harnessBeforeShow func()
+	harnessQuiet       bool
+	harnessConfirmQuit bool
+	harnessUpdates     bool // updates come from a test server
+	harnessBeforeShow  func()
 )
 
 // shellForHarness and appForHarness let the test harness drive Pintu.
@@ -882,7 +913,7 @@ func (a *App) markAutostartChosen() {
 // desktopAvailable reports whether a desktop session can show windows.
 func desktopAvailable() bool {
 	if runtime.GOOS == "linux" {
-		return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
+		return (os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "") && desktop.Missing() == ""
 	}
 	return true
 }
