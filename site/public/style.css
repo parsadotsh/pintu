@@ -1,0 +1,101 @@
+/* The colours and typeface (Geist, see /geist-license.txt) are the app's own. */
+@font-face {
+  font-family: Geist;
+  src: url("/geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --page: #f5f5f4;
+  --ink: #18181b;
+  --soft: #52525b;
+  --faint: #6f6f77;
+  --line: #d9d9d6;
+  --well: #ebebe9;
+  --accent: #d2690e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #1c1c1e;
+    --ink: #f4f4f5;
+    --soft: #b4b4bc;
+    --faint: #92929b;
+    --line: #3d3d42;
+    --well: #28282b;
+    --accent: #f59331;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0 auto;
+  max-width: 30rem;
+  padding: 5rem 1.5rem 4rem;
+  background: var(--page);
+  color: var(--soft);
+  font: 1rem/1.6 Geist, system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+
+header { text-align: center; }
+header img { display: block; margin: 0 auto; }
+h1 {
+  margin: .75rem 0 .25rem;
+  color: var(--ink);
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -.025em;
+}
+header p { margin: 0; font-size: 1.125rem; line-height: 1.5; }
+header .small { color: var(--faint); font-size: .875rem; }
+
+.button {
+  display: inline-block;
+  margin: 1.75rem 0 .875rem;
+  padding: .625rem 1.25rem;
+  border-radius: .625rem;
+  background: var(--ink);
+  color: var(--page);
+  font-weight: 500;
+  text-decoration: none;
+}
+.button:hover { opacity: .88; }
+
+figure { margin: 4rem 0; }
+figure img { display: block; width: 100%; max-width: 360px; height: auto; margin: 0 auto; }
+
+p { margin: 0 0 1.125rem; }
+h2 {
+  margin: 3.5rem 0 .625rem;
+  color: var(--ink);
+  font-size: 1rem;
+  font-weight: 600;
+}
+ol { margin: 0; padding-left: 1.25rem; }
+li { margin-bottom: .375rem; padding-left: .25rem; }
+li::marker { color: var(--faint); }
+
+a { color: inherit; text-decoration-color: var(--line); text-underline-offset: .2em; }
+a:hover { text-decoration-color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+.button:focus-visible { border-radius: .625rem; }
+
+pre {
+  margin: 0;
+  padding: .875rem 1rem;
+  border-radius: .625rem;
+  background: var(--well);
+  color: var(--ink);
+  font: .8125rem/1.6 "SF Mono", Menlo, ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+code { font: inherit; }
+
+footer { margin-top: 5rem; color: var(--faint); font-size: .875rem; text-align: center; }
+footer p { margin: 0; }

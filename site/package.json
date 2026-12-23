@@ -1,0 +1,8 @@
+{
+  "name": "pintu.computer",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "cf": "1.3.0"
+  }
+}

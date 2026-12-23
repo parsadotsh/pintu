@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pintu: let Claude use your Mac</title>
+<meta name="description" content="A menu bar app that lets Claude use your Mac, locked until you let it in.">
+<link rel="canonical" href="https://pintu.computer/">
+<link rel="icon" href="/icon-64.png" type="image/png">
+<link rel="apple-touch-icon" href="/icon-touch.png">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://pintu.computer/">
+<meta property="og:title" content="Pintu">
+<meta property="og:description" content="Let Claude use your Mac, locked until you let it in.">
+<meta property="og:image" content="https://pintu.computer/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Pintu icon: a door ajar, with two eyes peeking out.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#f5f5f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)">
+<link rel="preload" href="/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+
+<header>
+  <img src="/icon.png" width="128" height="128" alt="">
+  <h1>Pintu</h1>
+  <p>Let Claude use your Mac,<br>locked until you let it in.</p>
+  <a class="button" href="/download">Download for Mac</a>
+  <p class="small">macOS 13 or later. <a href="https://github.com/parsadotsh/pintu">Source on GitHub</a>.</p>
+</header>
+
+<figure>
+  <picture>
+    <source srcset="/panel-dark.png" media="(prefers-color-scheme: dark)">
+    <img src="/panel.png" width="360" height="321" alt="Pintu’s menu bar panel. Claude asks to unlock, with the reason “Find the lease in Documents” and a six-character code to compare. The buttons are Deny and Unlock with Touch ID.">
+  </picture>
+</figure>
+
+<p>Pintu is a menu bar app that lets Claude use your Mac from claude.ai, your phone, or by voice. You can ask it to find a file you left at home, or whether a long job has finished.</p>
+
+<p>It stays locked. When Claude needs your Mac, a short code appears in the chat and on your screen. You unlock with Touch ID, a passkey on your phone, or a code from your authenticator app. It locks itself again after 5 minutes without use, or whenever you say.</p>
+
+<p>While it’s unlocked, Claude can do anything you can on that Mac, from any chat on your account. Everything it does goes into an activity log on the Mac. Pintu is new, and nobody outside has audited it.</p>
+
+<p>There is no Pintu server and no Pintu account. Claude connects straight to your Mac over Tailscale, which can’t read the traffic.</p>
+
+<p>You’ll need a Mac that’s awake, a Claude account that can add custom connectors, and a Tailscale account.</p>
+
+<h2 id="open">Opening it the first time</h2>
+
+<p>Pintu isn’t notarized by Apple, so macOS will refuse to open it until you say it’s fine.</p>
+
+<ol>
+  <li>Move Pintu to Applications and open it. Close the warning.</li>
+  <li>In System Settings, go to Privacy &amp; Security, scroll down, and click Open Anyway.</li>
+  <li>Confirm, and Pintu takes it from there.</li>
+</ol>
+
+<h2 id="check">Checking the download</h2>
+
+<p>GitHub builds every release in public from the source, and building the same version yourself gives you <a href="https://github.com/parsadotsh/pintu/blob/main/docs/reproducible-builds.md">the exact same file</a>. To see that your copy came from there, run this with <a href="https://cli.github.com">GitHub’s command line tool</a>:</p>
+
+<pre><code>gh attestation verify --repo parsadotsh/pintu /Applications/Pintu.app/Contents/MacOS/Pintu</code></pre>
+
+</main>
+
+<footer>
+  <p><i lang="id">Pintu</i> is Malay and Indonesian for door.</p>
+  <p>Made by <a href="https://github.com/parsadotsh">Parsa</a>. Not affiliated with Anthropic.</p>
+</footer>
+</body>
+</html>
