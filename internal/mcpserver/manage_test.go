@@ -38,19 +38,19 @@ func TestManageServers(t *testing.T) {
 	// one remote.
 	home := t.TempDir()
 	exe, _ := os.Executable()
-	desktop := filepath.Join(home, "Library", "Application Support", "Claude")
-	os.MkdirAll(desktop, 0o755)
 	cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
 		"chat-mcp": map[string]any{"command": exe, "env": map[string]string{"PINTU_FAKE_MCP": "1", "FAKE_TOKEN": fakeSecret}},
 		"notion":   map[string]any{"url": "https://mcp.notion.com/mcp"},
 	}})
-	os.WriteFile(filepath.Join(desktop, "claude_desktop_config.json"), cfg, 0o600)
 	prevHome := router.Home
 	router.Home = func() string { return home }
 	t.Cleanup(func() { router.Home = prevHome })
 	if len(router.Sources()) == 0 || !strings.Contains(router.Sources()[0].Path, home) {
 		t.Skip("Claude Desktop's config isn't looked for in the home folder on this OS")
 	}
+	desktop := router.Sources()[0].Path
+	os.MkdirAll(filepath.Dir(desktop), 0o755)
+	os.WriteFile(desktop, cfg, 0o600)
 
 	db, err := store.Open(filepath.Join(t.TempDir(), "servers.db"), store.Keys{Master: store.NewKey(), TailscaleState: store.NewKey()})
 	if err != nil {
