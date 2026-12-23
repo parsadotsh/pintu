@@ -429,7 +429,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "connector/key" && post:
-		if !s.owner(w, r, "show the Claude connector key", false) {
+		if !s.owner(w, r, "show the connector key", false) {
 			return
 		}
 		writeJSON(w, map[string]string{"key": s.d.Connector.Key()})
@@ -444,7 +444,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Unknown connector mode.")
 			return
 		}
-		if body.Mode != s.d.Connector.Mode() && !s.owner(w, r, "let Claude "+label, false) {
+		if body.Mode != s.d.Connector.Mode() && !s.owner(w, r, "let MCP clients "+label, false) {
 			return
 		}
 		if err := s.d.Connector.SetMode(body.Mode); err != nil {
@@ -457,6 +457,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(route, "connections/") && strings.HasSuffix(route, "/revoke") && post:
 		id := strings.TrimSuffix(strings.TrimPrefix(route, "connections/"), "/revoke")
+		clientName := "App"
+		for _, g := range s.d.OAuth.Grants() {
+			if g.ID == id && g.Client != "" {
+				clientName = g.Client
+				break
+			}
+		}
 		if err := s.d.OAuth.RevokeGrant(id); err != nil {
 			writeError(w, http.StatusNotFound, "That connection has already ended.")
 			return
@@ -465,11 +472,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		// either.
 		s.d.Gate.Lock(id)
 		s.d.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeOK, Source: "Pintu",
-			Summary: "Claude disconnected in Pintu"})
+			Summary: clientName + " disconnected in Pintu"})
 		writeJSON(w, map[string]bool{"ok": true})
 
 	case route == "connector/rotate" && post:
-		if !s.owner(w, r, "replace the Claude connector URL and key", false) {
+		if !s.owner(w, r, "replace the connector URL and key", false) {
 			return
 		}
 		if err := s.d.Connector.Rotate(); err != nil {

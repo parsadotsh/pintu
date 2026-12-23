@@ -242,7 +242,7 @@ func (s *Server) refresh(r *http.Request, c Client) (tokenResponse, error) {
 			s.opts.Audit.Record(audit.Entry{Event: audit.EventConnection, Outcome: audit.OutcomeDenied, Source: clientip.String(clientip.FromRequest(r)),
 				Summary: "An old refresh token was reused; connection " + x.ClientName + " revoked"})
 			s.changed()
-			return tokenResponse{}, invalidGrant("Refresh token already used; the connection was revoked. Reconnect from Claude.")
+			return tokenResponse{}, invalidGrant("Refresh token already used; the connection was revoked. Reconnect from your app.")
 		}
 		if g != nil {
 			break
@@ -256,11 +256,11 @@ func (s *Server) refresh(r *http.Request, c Client) (tokenResponse, error) {
 	case !now.Before(s.expiry(g)):
 		s.revokeLocked(g.ID)
 		s.changed()
-		return tokenResponse{}, invalidGrant("The connection expired. Reconnect from Claude.")
+		return tokenResponse{}, invalidGrant("The connection expired. Reconnect from your app.")
 	case !sameResource(g.Resource, s.opts.Resource()):
 		s.revokeLocked(g.ID)
 		s.changed()
-		return tokenResponse{}, invalidGrant("The connector URL changed. Reconnect from Claude.")
+		return tokenResponse{}, invalidGrant("The connector URL changed. Reconnect from your app.")
 	case r.PostForm.Get("resource") != "" && !sameResource(r.PostForm.Get("resource"), g.Resource):
 		return tokenResponse{}, &tokenError{"invalid_target", "Unknown resource."}
 	}
@@ -472,8 +472,8 @@ func (s *Server) sweepLocked(now time.Time) (changed bool) {
 }
 
 func connectedSummary(client string) string {
-	if client == "" || client == "Claude" {
-		return "Claude connected"
+	if client == "" {
+		return "App connected"
 	}
-	return "Claude connected (" + client + ")"
+	return client + " connected"
 }

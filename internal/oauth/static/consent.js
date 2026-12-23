@@ -11,6 +11,7 @@ const elsewhere = new URLSearchParams(location.search).has("elsewhere");
 const api = client("/oauth/consent/" + encodeURIComponent(id) + "/");
 let poll = null;
 let acting = false;
+let clientLabel = "the app";
 
 function show(view) {
   for (const v of ["loading", "consent", "done"]) $("view-" + v).hidden = v !== view;
@@ -26,15 +27,15 @@ function done(kind, title, text) {
 }
 
 // The browser that started the connection follows the redirect back to
-// Claude; a phone that approved from the QR code doesn't.
+// the app; a phone that approved from the QR code doesn't.
 function finish(redirect, approved) {
   if (elsewhere) {
     return approved
-      ? done("ok", "Approved", "Go back to your computer: Claude is finishing the connection there.")
+      ? done("ok", "Approved", `Go back to your computer: ${clientLabel} is finishing the connection there.`)
       : done("no", "Connection denied", "You can close this page.");
   }
   done(approved ? "ok" : "no", approved ? "Connected" : "Not connected",
-    approved ? "Returning to Claude…" : "You refused the connection. Returning to Claude…");
+    approved ? `Returning to ${clientLabel}…` : `You refused the connection. Returning to ${clientLabel}…`);
   setTimeout(() => location.replace(redirect), 700);
 }
 
@@ -44,20 +45,25 @@ async function refresh() {
   try {
     info = await api("info");
   } catch (e) {
-    if (e.status === 404) return done("no", "Connection request expired", "Go back to Claude and add Pintu again.");
+    if (e.status === 404) return done("no", "Connection request expired", "Go back to the app and add Pintu again.");
     return;
+  }
+  if (info.client_label || info.client_name) {
+    clientLabel = info.client_label || info.client_name;
+    document.title = `Connect ${clientLabel} · Pintu`;
   }
   if (info.status !== "pending") {
     if (info.redirect && !elsewhere) return finish(info.redirect, info.status === "approved");
-    if (info.status === "approved") return done("ok", "Approved", elsewhere ? "Go back to your computer: Claude is finishing the connection there." : "Returning to Claude…");
+    if (info.status === "approved") return done("ok", "Approved", elsewhere ? `Go back to your computer: ${clientLabel} is finishing the connection there.` : `Returning to ${clientLabel}…`);
     if (info.status === "denied") return done("no", "Connection denied", "You can close this page.");
-    return done("no", "Connection request expired", "Go back to Claude and add Pintu again.");
+    return done("no", "Connection request expired", "Go back to the app and add Pintu again.");
   }
   show("consent");
+  if ($("c-title")) $("c-title").textContent = clientLabel;
   if (info.computer) $("computer").textContent = info.computer;
   if ($("code").dataset.code !== info.code) { $("code").dataset.code = info.code; $("code").replaceChildren(keys(info.code)); }
   $("expires").textContent = "Expires " + until(info.expires_at);
-  $("d-app").textContent = info.client_name || "Claude";
+  $("d-app").textContent = info.client_name || clientLabel;
   $("d-return").textContent = info.redirect_host || "";
   $("d-return-row").hidden = !info.redirect_host;
   $("d-computer").textContent = info.computer || "";
@@ -69,7 +75,7 @@ async function refresh() {
     $("replace").replaceChildren(replaceCheck(info, (on) => api("replace", { replace: on })) || "");
   }
   if (!$("allow").childNodes.length) $("allow").replaceChildren(icon("key"), "Allow with passkey");
-  for (const id of ["c-client", "c-client2"]) if ($(id)) $(id).textContent = info.client_name || "Claude";
+  for (const id of ["c-client", "c-client2"]) if ($(id)) $(id).textContent = info.client_name || clientLabel;
   $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, info.code), " with Touch ID in Pintu or from the Pintu icon in the menu bar.");
   $("o-phone-text").replaceChildren("Scan with your phone to approve ", h("b", { class: "code-inline" }, info.code), " with Face ID or Touch ID.");
 

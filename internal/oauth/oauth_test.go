@@ -282,16 +282,45 @@ func TestRegister(t *testing.T) {
 	if _, secret = e.register("client_secret_post"); !strings.HasPrefix(secret, "sgcs_") {
 		t.Fatal("confidential client without a secret")
 	}
+	// Other standard MCP clients: HTTPS (e.g. Google/Gemini with multiple callbacks) and loopback HTTP.
 	for name, body := range map[string]map[string]any{
-		"other redirect": {"redirect_uris": []string{"https://evil.example/cb"}},
-		"mixed redirect": {"redirect_uris": []string{ClaudeRedirectURI, "https://evil.example/cb"}},
-		"no redirect":    {"client_name": "x"},
-		"bad grant":      {"redirect_uris": []string{ClaudeRedirectURI}, "grant_types": []string{"password"}},
-		"bad method":     {"redirect_uris": []string{ClaudeRedirectURI}, "token_endpoint_auth_method": "private_key_jwt"},
+		"google multi": {"client_name": "Gemini", "redirect_uris": []string{
+			"https://oauth-redirect.googleusercontent.com/r/abc",
+			"https://oauth-redirect-sandbox.googleusercontent.com/r/abc",
+			"https://vertexaisearch.cloud.google.com/oauth-redirect",
+		}},
+		"loopback localhost": {"client_name": "CLI", "redirect_uris": []string{"http://localhost:7777/oauth/callback"}},
+		"loopback ipv4":      {"client_name": "CLI", "redirect_uris": []string{"http://127.0.0.1:8080/cb"}},
+		"loopback ipv6":      {"client_name": "CLI", "redirect_uris": []string{"http://[::1]:8080/cb"}},
+	} {
+		if code, out := e.postJSON("/oauth/register", body); code != 201 {
+			t.Errorf("%s: %d %v", name, code, out)
+		}
+	}
+	// Invalid redirect URIs and metadata are rejected.
+	e.now = e.now.Add(2 * time.Hour)
+	for name, body := range map[string]map[string]any{
+		"plain http":       {"redirect_uris": []string{"http://evil.example/cb"}},
+		"mixed plain http": {"redirect_uris": []string{ClaudeRedirectURI, "http://evil.example/cb"}},
+		"javascript uri":   {"redirect_uris": []string{"javascript:alert(1)"}},
+		"fragment":         {"redirect_uris": []string{"https://example.com/cb#frag"}},
+		"userinfo":         {"redirect_uris": []string{"https://user:pass@example.com/cb"}},
+		"no redirect":      {"client_name": "x"},
+		"bad grant":        {"redirect_uris": []string{ClaudeRedirectURI}, "grant_types": []string{"password"}},
+		"bad method":       {"redirect_uris": []string{ClaudeRedirectURI}, "token_endpoint_auth_method": "private_key_jwt"},
 	} {
 		if code, out := e.postJSON("/oauth/register", body); code != 400 {
 			t.Errorf("%s: %d %v", name, code, out)
 		}
+	}
+
+	// An explicit RedirectURIs allowlist restricts strictly to those URIs.
+	restricted := newEnv(t, func(o *Options) { o.RedirectURIs = []string{ClaudeRedirectURI} })
+	if code, out := restricted.postJSON("/oauth/register", map[string]any{"redirect_uris": []string{"https://other.example/cb"}}); code != 400 {
+		t.Errorf("restricted other redirect: %d %v", code, out)
+	}
+	if code, out := restricted.postJSON("/oauth/register", map[string]any{"redirect_uris": []string{ClaudeRedirectURI, "https://other.example/cb"}}); code != 400 {
+		t.Errorf("restricted mixed redirect: %d %v", code, out)
 	}
 }
 
@@ -392,7 +421,7 @@ func TestTouchIDApprovalAndFirstWins(t *testing.T) {
 	p := newPKCE()
 	cid := e.authorize(id, p)
 	pend := e.s.Pending()
-	if len(pend) != 1 || pend[0].ID != cid || pend[0].ClientName != "Claude" {
+	if len(pend) != 1 || pend[0].ID != cid || pend[0].ClientName != "Claude" || pend[0].RedirectHost != "claude.ai" {
 		t.Fatalf("pending %+v", pend)
 	}
 	// The browser is mid-way through the passkey ceremony...

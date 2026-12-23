@@ -45,10 +45,15 @@ func (c Client) DisplayName() string {
 // label is the client's name alone ("Claude"), for buttons and messages;
 // DisplayName adds the verified domain.
 func (c Client) label() string {
-	if c.Name == "" {
-		return "Unnamed client"
+	if c.Name != "" {
+		return c.Name
 	}
-	return c.Name
+	if len(c.RedirectURIs) > 0 {
+		if u, err := url.Parse(c.RedirectURIs[0]); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	return "Unnamed client"
 }
 
 // host is the domain that vouches for a metadata-document client (its
@@ -122,6 +127,9 @@ const (
 )
 
 func (s *Server) cimdHostAllowed(host string) bool {
+	if len(s.opts.CIMDHosts) == 0 {
+		return true
+	}
 	host = strings.ToLower(host)
 	for _, h := range s.opts.CIMDHosts {
 		if host == h || strings.HasSuffix(host, "."+h) {
@@ -137,7 +145,7 @@ func (s *Server) fetchCIMD(ctx context.Context, id string) (Client, error) {
 		return Client{}, errors.New("client_id is not a valid client metadata URL")
 	}
 	if !s.cimdHostAllowed(u.Hostname()) {
-		return Client{}, fmt.Errorf("client metadata from %s is not accepted (only Claude can connect)", u.Hostname())
+		return Client{}, fmt.Errorf("client metadata from %s is not accepted", u.Hostname())
 	}
 	now := s.opts.Now()
 	s.mu.Lock()
@@ -201,17 +209,47 @@ func (s *Server) downloadCIMD(ctx context.Context, id string) (Client, error) {
 	return Client{ID: id, Name: cleanName(doc.ClientName), RedirectURIs: redirects, AuthMethod: "none", Kind: "cimd"}, nil
 }
 
+// redirectAllowed checks whether raw is an acceptable OAuth 2.1 redirect URI.
+// When Options.RedirectURIs is set, only exact matches are allowed; otherwise
+// any https:// URI or loopback http:// URI (RFC 8252 §7.3) without userinfo
+// or fragment is accepted.
+func (s *Server) redirectAllowed(raw string) bool {
+	if len(s.opts.RedirectURIs) > 0 {
+		return slices.Contains(s.opts.RedirectURIs, raw)
+	}
+	return validRedirectURI(raw)
+}
+
+func validRedirectURI(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return true
+	case "http":
+		h := strings.ToLower(u.Hostname())
+		return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	default:
+		return false
+	}
+}
+
 // checkRedirects keeps the allowed redirect URIs and rejects the list if
 // none is allowed.
 func (s *Server) checkRedirects(uris []string) ([]string, error) {
 	var ok []string
 	for _, u := range uris {
-		if slices.Contains(s.opts.RedirectURIs, u) {
+		if s.redirectAllowed(u) {
 			ok = append(ok, u)
 		}
 	}
 	if len(ok) == 0 {
-		return nil, fmt.Errorf("redirect_uris must include %s (only Claude can connect)", strings.Join(s.opts.RedirectURIs, " or "))
+		if len(s.opts.RedirectURIs) > 0 {
+			return nil, fmt.Errorf("redirect_uris must include %s", strings.Join(s.opts.RedirectURIs, " or "))
+		}
+		return nil, errors.New("redirect_uris must be https:// or loopback http:// URLs")
 	}
 	return ok, nil
 }
@@ -262,7 +300,10 @@ func publicOnlyClient() *http.Client {
 
 // ---- Dynamic Client Registration (RFC 7591) ----
 
-const maxClients = 50
+const (
+	maxClients      = 50
+	maxRedirectURIs = 20
+)
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !s.regLimit.Allow("") {
@@ -281,9 +322,17 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "The request body must be client metadata JSON.")
 		return
 	}
+	if len(req.RedirectURIs) == 0 || len(req.RedirectURIs) > maxRedirectURIs {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "Provide between 1 and 20 redirect_uris.")
+		return
+	}
 	redirects, err := s.checkRedirects(req.RedirectURIs)
 	if err != nil || len(redirects) != len(req.RedirectURIs) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", fmt.Sprintf("Only %s is allowed as a redirect URI.", strings.Join(s.opts.RedirectURIs, ", ")))
+		msg := "Redirect URIs must be https:// or loopback http:// URLs."
+		if len(s.opts.RedirectURIs) > 0 {
+			msg = fmt.Sprintf("Only %s is allowed as a redirect URI.", strings.Join(s.opts.RedirectURIs, ", "))
+		}
+		writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", msg)
 		return
 	}
 	for _, g := range req.GrantTypes {

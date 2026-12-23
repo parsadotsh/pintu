@@ -1,10 +1,12 @@
 // Package oauth makes Session Gate its own OAuth 2.1 authorization server
-// for the Claude.ai connector, following the MCP authorization spec:
+// for MCP clients (Claude, Google/Gemini, and others), following the MCP
+// authorization spec:
 //
 //   - discovery: protected resource metadata (RFC 9728) at the secret MCP
 //     path, authorization server metadata (RFC 8414) at the origin root;
 //   - clients: Client ID Metadata Documents first, Dynamic Client
-//     Registration (RFC 7591) as a fallback; redirects only to Claude;
+//     Registration (RFC 7591) as a fallback; accepts HTTPS and loopback
+//     redirect URIs (or a configured allowlist);
 //   - authorization code flow with PKCE (S256 only) and the resource
 //     indicator (RFC 8707);
 //   - consent: the owner approves with a passkey in the browser, or with
@@ -43,12 +45,12 @@ var staticFS embed.FS
 // Scope is the only scope: access to the Session Gate MCP endpoint.
 const Scope = "mcp"
 
-// ClaudeRedirectURI is where Claude.ai receives authorization codes. No
-// other redirect URI is accepted, so a code can only ever go to Claude.
+// ClaudeRedirectURI is where Claude.ai receives authorization codes.
 const ClaudeRedirectURI = "https://claude.ai/api/mcp/auth_callback"
 
-// DefaultCIMDHosts are the hosts allowed to serve Client ID Metadata
-// Documents (subdomains included).
+// DefaultCIMDHosts is kept for callers that want to restrict Client ID
+// Metadata Documents to Anthropic hosts; by default any public HTTPS host
+// is accepted (the fetch client blocks private and loopback addresses).
 var DefaultCIMDHosts = []string{"claude.ai", "claude.com", "anthropic.com"}
 
 // Passkeys runs passkey ceremonies (implemented by webapp.App).
@@ -75,11 +77,11 @@ type Options struct {
 	Passkeys Passkeys
 	// TouchID reports whether the owner can approve on the computer.
 	TouchID func() bool
-	// ComputerName is shown on the consent page ("Connect Claude to …?").
+	// ComputerName is shown on the consent page ("Connect <app> to …?").
 	ComputerName string
 
-	RedirectURIs []string     // allowed redirect URIs (default: Claude's)
-	CIMDHosts    []string     // allowed metadata document hosts (default: Claude/Anthropic)
+	RedirectURIs []string     // optional strict redirect URI allowlist (default: any HTTPS or loopback HTTP)
+	CIMDHosts    []string     // optional metadata document host allowlist (default: any public HTTPS host)
 	HTTPClient   *http.Client // fetches metadata documents (default: public addresses only)
 
 	AccessTTL   time.Duration // access token lifetime (default 1 h)
@@ -116,12 +118,6 @@ var Paths = []string{"/.well-known/oauth-authorization-server", "/.well-known/oa
 func New(opts Options) (*Server, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
-	}
-	if len(opts.RedirectURIs) == 0 {
-		opts.RedirectURIs = []string{ClaudeRedirectURI}
-	}
-	if opts.CIMDHosts == nil {
-		opts.CIMDHosts = DefaultCIMDHosts
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = publicOnlyClient()

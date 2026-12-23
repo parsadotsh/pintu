@@ -729,7 +729,14 @@ func (a *App) approveLocal(ctx context.Context, id string, idle time.Duration) (
 			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, ok && r.Status == oauth.StatusPending
 		}
 		r, _ := a.oauth.Authorization(id)
-		reason = fmt.Sprintf("connect Claude to Pintu (code %s)", r.Code)
+		name := r.ClientLabel
+		if name == "" {
+			name = r.ClientName
+		}
+		if name == "" {
+			name = "an app"
+		}
+		reason = fmt.Sprintf("connect %s to Pintu (code %s)", name, r.Code)
 		approve = func() (localui.Result, error) {
 			r, err := a.oauth.Approve(id, oauth.ViaLocal)
 			if err != nil {

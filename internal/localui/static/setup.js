@@ -866,7 +866,7 @@ function stepClaude(s) {
         h("div", { class: "row top" }, h("span", { class: "n" }, "2"), h("span", { class: "label" }, "Name it ", h("strong", {}, "Pintu"), " and paste this URL:", urlbox(url))),
         h("div", { class: "row top" }, h("span", { class: "n" }, "3"), h("span", { class: "label" },
           m === "oauth" ? ["Click ", h("strong", {}, "Add"), ". Claude opens a Pintu page to confirm the connection."]
-            : m === "key" ? ["Under ", h("strong", {}, "Request headers"), ", add the key from Settings → Claude, then click ", h("strong", {}, "Add"), "."]
+            : m === "key" ? ["Under ", h("strong", {}, "Request headers"), ", add the key from Settings → MCP clients, then click ", h("strong", {}, "Add"), "."]
               : ["Click ", h("strong", {}, "Add"), ". Nothing else to enter."]))),
       sketch(url),
     ],
@@ -904,20 +904,22 @@ function requestCard(r, kind, s) {
   const deny = h("button", { class: "btn", type: "button" }, "Deny");
   if (approve) {
     approve.onclick = () => local
-      ? decide(r, true, approve, deny, note, kind === "connect" ? (mode === "setup" ? "Connected. Returning to Claude…" : `Approved. ${client} is now connected.`) : `Unlocked for ${client}. Tell ${client} you've unlocked to continue.`)
+      ? decide(r, true, approve, deny, note, kind === "connect" ? (mode === "setup" ? `Connected. Returning to ${client}…` : `Approved. ${client} is now connected.`) : `Unlocked for ${client}. Tell ${client} you've unlocked to continue.`)
       : openLink(link);
   }
   deny.onclick = () => decide(r, false, approve, deny, note, kind === "connect" && mode === "setup" ? "Connection denied." : "Request denied.");
   const title = kind === "connect" ? `${client} wants to connect` : r.reason || `${client} wants to unlock ${W.computer}`;
   const body = kind === "connect"
-    ? ["Make sure Claude's sign-in page shows ", h("b", { class: "code-inline" }, r.code), ". Pintu stays locked until you unlock it."]
+    ? ["Make sure the sign-in page shows ", h("b", { class: "code-inline" }, r.code),
+      r.redirect_host ? ` (returns to ${r.redirect_host}). ` : ". ",
+      "Pintu stays locked until you unlock it."]
     : [`Check that ${client} shows the same code.`];
   return h("div", { class: "req" },
     h("div", { class: "eyebrow" }, h("span", { class: "dot accent" }), kind === "connect" ? "Connection request" : "Waiting for approval",
       h("span", { class: "when" }, kind === "connect" ? ["Expires ", live("until", r.expires_at)] : [`from ${client} · `, live("ago", r.created_at)])),
     h("div", { class: "cols" },
       h("div", { class: "left" }, h("h2", { class: "selectable" }, title), h("p", {}, ...body),
-        !approve ? h("p", { class: "faint small mt-8" }, kind === "connect" ? "Approve it with your passkey on the page Claude opened." : "Unlock on your phone, or with an authenticator code.") : null,
+        !approve ? h("p", { class: "faint small mt-8" }, kind === "connect" ? `Approve it with your passkey on the page ${client} opened.` : "Unlock on your phone, or with an authenticator code.") : null,
         kind === "unlock" && approve && local ? idlePick(s.limits.presets, idleChoice(s, r.id), (v) => { ui.idle = v; render(); }) : null,
         kind === "connect" ? replaceCheck(r, (on) => api(`requests/${encodeURIComponent(r.id)}/replace`, { replace: on })) : null,
         h("div", { class: "actions" }, deny, approve), note),
@@ -1494,7 +1496,7 @@ function noteFor(id) {
 
 function viewSettings(s) {
   const q = ui.settingsQuery.trim().toLowerCase();
-  const sections = [settingsClaude(s), settingsMethods(s), s.folders && s.folders.supported ? settingsPermissions(s) : null, settingsAutolock(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsErase()].filter(Boolean);
+  const sections = [settingsMCP(s), settingsMethods(s), s.folders && s.folders.supported ? settingsPermissions(s) : null, settingsAutolock(s), settingsNetwork(s), desktop ? settingsGeneral() : null, settingsErase()].filter(Boolean);
   let shown = sections;
   if (q) {
     shown = sections.map((el) => {
@@ -1517,13 +1519,13 @@ function viewSettings(s) {
   };
 }
 
-function settingsClaude(s) {
+function settingsMCP(s) {
   const c = s.connector;
   const conns = s.connections || [];
-  const note = noteFor("claude");
+  const note = noteFor("mcp");
   const modes = [
-    ["oauth", "Sign in with Pintu", "Claude signs in once and you confirm it. Each connected app gets its own lock.", "Recommended"],
-    ["key", "Static key header", "For testing if your Claude plan supports custom request headers. Can't distinguish apps — shares one lock."],
+    ["oauth", "Sign in with Pintu", "Each app signs in once and you confirm it. Each connected app gets its own lock.", "Recommended"],
+    ["key", "Static key header", "For MCP clients that use custom request headers instead of OAuth. Can't distinguish apps — shares one lock."],
     ["url", "URL only", "No sign-in step — the secret URL is the only credential. Keep it private. Can't distinguish apps — shares one lock."],
   ];
   const modeName = (modes.find((m) => m[0] === c.mode) || [, c.mode])[1];
@@ -1533,7 +1535,7 @@ function settingsClaude(s) {
       input.onchange = async () => {
         try {
           await api("connector/mode", { mode: m });
-          note._set({ oauth: "Switched to OAuth. Remove and re-add the connector in Claude to sign in.", key: "Switched to static key header.", url: "Switched to URL-only mode. Keep the connector URL private." }[m], "ok");
+          note._set({ oauth: "Switched to OAuth. Reconnect your MCP clients to sign in.", key: "Switched to static key header.", url: "Switched to URL-only mode. Keep the connector URL private." }[m], "ok");
         } catch (e) { note._set(e.message, "err"); }
         refresh();
       };
@@ -1547,17 +1549,17 @@ function settingsClaude(s) {
         try { ui.keyShown = (await api("connector/key", {})).key; render(); } catch (e) { note._set(e.message, "err"); }
       } }, ui.keyShown ? "Hide" : "Show"))) : null,
     h("p", { class: "foot" }, "Whichever you choose, Pintu stays locked until you unlock it."),
-    h("div", { class: "rotate mt-12" }, h("span", { class: "label" }, "Replace URL and key", h("span", { class: "sub" }, "Use this if your URL or key may have leaked. Pintu locks immediately, connected apps are signed out, and you'll need to re-add Pintu in Claude.")),
+    h("div", { class: "rotate mt-12" }, h("span", { class: "label" }, "Replace URL and key", h("span", { class: "sub" }, "Use this if your URL or key may have leaked. Pintu locks immediately, connected apps are signed out, and you'll need to re-add Pintu in your MCP clients.")),
       h("button", { class: "btn small danger", type: "button", onclick: async () => {
-        if (!await ask({ title: "Replace URL and key?", body: "Pintu will lock immediately and you'll need to re-add Pintu in Claude.", ok: "Replace", danger: true })) return;
-        try { await api("connector/rotate", {}); ui.keyShown = ""; note._set("URL and key replaced. Remove the old connector in Claude and add the new URL.", "ok"); } catch (e) { note._set(e.message, "err"); }
+        if (!await ask({ title: "Replace URL and key?", body: "Pintu will lock immediately and you'll need to re-add Pintu in your connected MCP clients.", ok: "Replace", danger: true })) return;
+        try { await api("connector/rotate", {}); ui.keyShown = ""; note._set("URL and key replaced. Update the connector URL in your MCP clients.", "ok"); } catch (e) { note._set(e.message, "err"); }
         refresh();
       } }, "Replace URL and key…")))) : null;
-  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Claude")),
+  return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "MCP clients")),
     h("div", { class: "group icons" },
       h("div", { class: "row top" }, tile("link"), h("span", { class: "label" }, "Connector URL",
         c.url ? urlbox(c.url) : h("span", { class: "sub" }, "Shown once Pintu is online."),
-        h("span", { class: "sub mt-4" }, "In Claude: Customize → Connectors → Add custom connector, named Pintu. (Team/Enterprise: Settings → Connectors.)"))),
+        h("span", { class: "sub mt-4" }, "Add this URL as a remote MCP server in Claude, Gemini, or another MCP client. In Claude: Customize → Connectors → Add custom connector, named Pintu."))),
       conns.length ? conns.map((g) => row(tile("message"), label(g.client,
         `Connected with ${viaShort[g.approved_via] || g.approved_via} ${ago(g.created_at)} · last used ${ago(g.last_used_at)} · expires ${until(g.expires_at)} if unused`),
       h("button", { class: "btn small danger", type: "button", onclick: async () => {
@@ -1565,7 +1567,7 @@ function settingsClaude(s) {
         try { await api("connections/" + encodeURIComponent(g.id) + "/revoke", {}); } catch (e) { note._set(e.message, "err"); }
         refresh();
       } }, "Disconnect")))
-        : row(tile("message"), label("Connected apps", c.mode === "oauth" ? "Nothing connected yet." : c.last_seen ? "Claude last connected " + ago(c.last_seen) + "." : "Claude hasn't connected yet.")),
+        : row(tile("message"), label("Connected apps", c.mode === "oauth" ? "Nothing connected yet." : c.last_seen ? "Last connected " + ago(c.last_seen) + "." : "Nothing has connected yet.")),
       h("button", { class: "row rowbtn", type: "button", "aria-expanded": ui.advanced ? "true" : "false", onclick: () => { ui.advanced = !ui.advanced; render(); } },
         tile("sliders"), label("Advanced sign-in options"), h("span", { class: "val faint" }, modeName), icon(ui.advanced ? "chevronDown" : "chevronRight")),
       advanced),
@@ -1582,8 +1584,6 @@ function settingsMethods(s) {
   addMac.onclick = () => busy(addMac, () => startEnroll("mac", "settings", note));
   addPhone.onclick = () => busy(addPhone, () => { ui.homeLink = null; return startEnroll("phone", "settings", note); });
   const e = ui.enroll && ui.enroll.where === "settings" ? ui.enroll : null;
-  const enrollPanel = e && e.how === "phone" ? h("div", { class: "row inset" }, h("div", { class: "qr" },
-    h("div", { class: "qrtile" }, h("img", { src: e.qr, alt: "QR code that adds your phone", width: 120, height: 120 })),
   // Pintu on a phone that has a passkey already (synced, say): the page
   // for its Home Screen. A short-lived link that asks for the passkey.
   const hl = ui.homeLink;
@@ -1598,6 +1598,8 @@ function settingsMethods(s) {
     h("div", { class: "how" }, h("p", {}, "Scan with your phone's camera and confirm with your passkey. The page shows how to add it to your Home Screen."),
       h("p", { class: "faint small mt-4" }, "No passkey on that phone? Use ", h("b", {}, "Connect a phone"), " instead. This code expires ", live("until", hl.expires_at), "."),
       h("div", { class: "actions" }, copyButton(hl.link, "Copy link"), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.homeLink = null; render(); } }, "Done"))))) : null;
+  const enrollPanel = e && e.how === "phone" ? h("div", { class: "row inset" }, h("div", { class: "qr" },
+    h("div", { class: "qrtile" }, h("img", { src: e.qr, alt: "QR code that adds your phone", width: 120, height: 120 })),
     h("div", { class: "how" }, h("p", {}, "Scan with your phone's camera, then tap ", h("b", {}, "Create passkey"), "."),
       h("p", { class: "faint small mt-4" }, "Works once. Expires ", live("until", e.expires_at), "."),
       h("div", { class: "actions" }, copyButton(e.link, "Copy link"), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.enroll = null; render(); } }, "Done"))))) : null;
@@ -1642,9 +1644,9 @@ function settingsMethods(s) {
         } }, "Remove"))),
       ks.length ? null : row(tile("key"), label("Passkeys", "No passkeys added yet. Approve from the link Claude shows in the chat, on your phone or in a browser.")),
       h("div", { class: "row btnrow" }, addMac, addPhone),
+      homeRow, homePanel,
       e && e.how === "mac" ? h("div", { class: "row inset" }, h("div", { class: "waiting" }, spinner(), "Finish creating your passkey in the browser tab that just opened."),
         h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.enroll = null; render(); } }, "Done")) : null,
-      homeRow, homePanel,
       enrollPanel,
       row(tile("clock"), label("Authenticator app", `Give Claude a 6-digit code to unlock immediately (“unlock ${W.my}, 603501”). Handy in voice chats.`),
         ui.totp ? null : on(t.enrolled, "Active", "Not set up"), ui.totp ? null : h("span", { class: "side" }, totpBtn, totpRemove)),
@@ -2205,9 +2207,9 @@ async function refresh() {
     if (nKeys > ui.enroll.count && ui.enroll.where === "settings") { notes.methods = { text: "Passkey added.", tone: "ok" }; }
     ui.enroll = null;
   }
+  if (ui.homeLink && (new Date(ui.homeLink.expires_at) < Date.now() || !nKeys)) ui.homeLink = null;
   if (mode === "setup" && ui.passkeyHow === "phone" && !ui.enroll && !nKeys) {
     const list = setupSteps(state);
-  if (ui.homeLink && (new Date(ui.homeLink.expires_at) < Date.now() || !nKeys)) ui.homeLink = null;
     const v = viewingStep(list);
     if (list[v] && list[v].id === "passkey") startEnroll("phone", "setup");
   }

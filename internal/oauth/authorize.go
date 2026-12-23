@@ -36,15 +36,16 @@ const (
 	ViaLocal   = "local" // Touch ID on the computer
 )
 
-// Authorization is a connection request: Claude asking, through the
+// Authorization is a connection request: an MCP client asking, through the
 // owner's browser, to be allowed to use the connector.
 type Authorization struct {
-	ID          string `json:"id"`
-	Code        string `json:"code"` // verification code shown on the consent page and in the menu bar
-	ClientID    string `json:"client_id"`
-	ClientName  string `json:"client_name"`
-	ClientLabel string `json:"client_label"` // the name alone ("Claude")
-	Origin      string `json:"origin"`       // source IP of the browser
+	ID           string `json:"id"`
+	Code         string `json:"code"` // verification code shown on the consent page and in the menu bar
+	ClientID     string `json:"client_id"`
+	ClientName   string `json:"client_name"`
+	ClientLabel  string `json:"client_label"`            // the name alone ("Claude", "Gemini", …)
+	RedirectHost string `json:"redirect_host,omitempty"` // host the authorization code is sent back to
+	Origin       string `json:"origin"`                  // source IP of the browser
 	// Existing counts the connections this client has already (an earlier
 	// copy of the connector, say). Replace, on by default, revokes them
 	// once the new connection is made.
@@ -104,7 +105,7 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if redirect == "" && len(c.RedirectURIs) == 1 {
 		redirect = c.RedirectURIs[0]
 	}
-	if !slices.Contains(c.RedirectURIs, redirect) || !slices.Contains(s.opts.RedirectURIs, redirect) {
+	if !slices.Contains(c.RedirectURIs, redirect) || !s.redirectAllowed(redirect) {
 		s.errorPage(w, http.StatusBadRequest, "This connection link isn't valid", "The redirect address isn't one Pintu allows.")
 		return
 	}
@@ -140,8 +141,12 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		fail("temporarily_unavailable", "Too many connection requests are waiting. Try again later.")
 		return
 	}
+	redirectHost := ""
+	if u, err := url.Parse(redirect); err == nil {
+		redirectHost = u.Host
+	}
 	a := &Authorization{
-		ID: randomToken("auth_", 16), Code: gate.NewCode(), ClientID: c.ID, ClientName: c.DisplayName(), ClientLabel: c.label(), Replace: true,
+		ID: randomToken("auth_", 16), Code: gate.NewCode(), ClientID: c.ID, ClientName: c.DisplayName(), ClientLabel: c.label(), RedirectHost: redirectHost, Replace: true,
 		Origin: clientip.String(clientip.FromRequest(r)), Status: StatusPending,
 		CreatedAt: now, ExpiresAt: now.Add(authzTTL),
 		redirectURI: redirect, state: state, challenge: q.Get("code_challenge"), resource: resource,
@@ -361,7 +366,7 @@ func (s *Server) handleConsent(w http.ResponseWriter, r *http.Request, rest stri
 func (s *Server) stateMessage(id string) string {
 	a, ok := s.Authorization(id)
 	if !ok {
-		return "This connection request has expired. Start again from Claude."
+		return "This connection request has expired. Start again from the app."
 	}
 	return "This connection request was " + a.Outcome() + "."
 }
@@ -369,7 +374,7 @@ func (s *Server) stateMessage(id string) string {
 func (s *Server) consentInfo(w http.ResponseWriter, id string) {
 	a, ok := s.Authorization(id)
 	if !ok {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "This connection request has expired. Start again from Claude."})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "This connection request has expired. Start again from the app."})
 		return
 	}
 	redirectHost := ""

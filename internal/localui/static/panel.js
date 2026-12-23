@@ -83,14 +83,16 @@ function requestCard(r) {
     h("div", { class: "eyebrow" }, h("span", { class: "dot accent" }), r.kind === "connect" ? "Connection request" : "Unlock request",
       h("span", { class: "when", "data-ago": r.created_at }, ago(r.created_at))),
     h("div", { class: "reason" }, title),
-    h("div", { class: "meta" }, "Expires ", h("span", { "data-until": r.expires_at }, until(r.expires_at))),
+    h("div", { class: "meta" },
+      r.kind === "connect" && r.redirect_host ? `Returns to ${r.redirect_host} · ` : "",
+      "Expires ", h("span", { "data-until": r.expires_at }, until(r.expires_at))),
     h("div", { class: "well" }, keys(r.code, "sm")),
-    h("p", { class: "hint" }, r.kind === "connect" ? "Check that Claude's sign-in page shows the same code." : `Check that ${client} shows the same code.`),
+    h("p", { class: "hint" }, r.kind === "connect" ? "Check that the sign-in page shows the same code." : `Check that ${client} shows the same code.`),
     r.kind === "unlock" && local ? picker(s, r.id) : null,
     r.kind === "connect" ? replaceCheck(r, (on) => api(`requests/${encodeURIComponent(r.id)}/replace`, { replace: on })) : null,
     h("div", { class: "actions" }, deny, approve),
     err && !["Unlocked", "Connected", "Denied"].includes(err) ? h("p", { class: "note err" }, err) : null,
-    !local && r.kind === "connect" ? h("p", { class: "note" }, "Approve it with your passkey on the page Claude opened.") : null,
+    !local && r.kind === "connect" ? h("p", { class: "note" }, `Approve it with your passkey on the page ${client} opened.`) : null,
     r.kind === "unlock" ? h("p", { class: "fine" }, icon("info"),
       h("span", {}, (s.tool_servers || []).length
         ? `If you unlock, any chat in ${client} can use commands, files, and ${serversPhrase(s.tool_servers)} on ${W.computer} until Pintu locks.`
@@ -137,7 +139,7 @@ function lockedCard(s) {
       h("span", {}, h("b", {}, "Locked"), h("span", {}, `Nothing can reach ${W.computer} until you unlock.`))),
     apps.length && local ? [picker(s, "door"), h("div", { class: "actions col" }, apps.map(btn))] : null,
     err ? h("p", { class: "note err" }, err) : null,
-    apps.length ? h("p", { class: "hint" }, `Or wait for ${apps.length === 1 ? apps[0].name : "Claude"} to ask.`) : null);
+    apps.length ? h("p", { class: "hint" }, `Or wait for ${apps.length === 1 ? apps[0].name : "an app"} to ask.`) : null);
 }
 
 function render() {
