@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#F5F5F4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1C1C1E" media="(prefers-color-scheme: dark)">
+<title>Pintu on your phone</title>
+<link rel="icon" type="image/png" href="/assets/icon-192.png">
+<link rel="apple-touch-icon" href="/assets/icon-180.png">
+<link rel="stylesheet" href="/assets/app.css">
+<script type="module" src="/assets/home.js"></script>
+</head>
+<body class="web">
+<header class="top">
+  <span class="wordmark"><img class="mark" src="/assets/icon-192.png" alt="" width="24" height="24">Pintu</span>
+  <span class="host" id="host" hidden></span>
+</header>
+<main>
+  <section class="loading" id="view-loading" aria-busy="true"><span class="spin"></span>Loading…</section>
+
+  <section class="panel" id="view-phone" hidden>
+    <p class="eyebrow"><span class="dot accent"></span>Pintu on your phone</p>
+    <h1 class="mt-8">Open Pintu on this phone</h1>
+    <p class="muted mt-12" id="phone-body">Confirm with your passkey. Then add Pintu to your Home Screen, and unlock your computer from there anytime, without waiting for a link.</p>
+    <div class="actions stack mt-24">
+      <button class="btn primary large" id="open-btn" type="button">Continue with passkey</button>
+    </div>
+    <p class="note center" id="open-msg" role="status"></p>
+    <p class="fine" id="phone-fine" hidden></p>
+  </section>
+
+  <section class="panel" id="view-computer" hidden>
+    <p class="eyebrow"><span class="dot accent"></span>Pintu on your phone</p>
+    <h1 class="mt-8">Open this on your phone</h1>
+    <div class="qr mt-20">
+      <img id="qr" alt="QR code that opens Pintu on your phone" width="150" height="150">
+      <div class="how">
+        <p>Scan with your phone's camera, then confirm with your passkey.</p>
+        <p class="muted small mt-8">The page shows how to add Pintu to your Home Screen, so you can unlock <span id="c-computer">your computer</span> from there anytime.</p>
+        <p class="faint small mt-8" id="c-expires"></p>
+      </div>
+    </div>
+    <p class="center mt-20"><button class="link small" id="open-here" type="button">Or open Pintu in this browser</button></p>
+    <p class="note center" id="here-msg" role="status"></p>
+  </section>
+
+  <section class="done" id="view-done" hidden>
+    <div class="seal no" id="d-seal"></div>
+    <h1 id="d-title" class="mt-16"></h1>
+    <p class="muted mt-8" id="d-text"></p>
+  </section>
+</main>
+</body>
+</html>

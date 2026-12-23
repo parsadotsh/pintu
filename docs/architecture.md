@@ -15,7 +15,7 @@ The owner can unlock with:
 - Touch ID on the computer, from the tray panel that opens by itself when
   Claude asks, or before Claude asks;
 - a passkey, from the per-request link Claude shows in the chat (phone or
-  computer), or from the phone page;
+  computer), or from the phone page (made for the Home Screen);
 - an authenticator code.
 
 Web Push was removed in milestone 1: it was unreliable (silent on iPhone,
@@ -42,6 +42,7 @@ An unlocked app has the same power as the owner's user account.
              │                       connector auth → app → unlocked? (per tool)  │
              │ /r/<request-id>       the page for one approval request (passkey)  │
              │ /app/<app-secret>/…   phone page: passkeys, requests, unlocks, log │
+             │ /h/<token>            15-min link to the phone page (passkey)      │
              │ /assets/…             shared styles, fonts, scripts (public)       │
              │ /.well-known/…, /oauth/…  OAuth for the connector (oauth mode only) │
              │ anything else         404                                          │
@@ -438,7 +439,9 @@ independently, so any combination can be active.
 * **The request link** `/r/<request id>` (what Claude shows) serves a page
   for that one request: the app, code, reason, the idle window (the two
   choices, §5), *Unlock with passkey*, *Deny*.
-  - It never reveals the app's secret path and never unlocks the phone page.
+  - It never reveals the app's secret path, and never signs in to the phone
+    page, except right after a passkey approval when the owner asks to (the
+    Home Screen offer, below).
   - Knowing the id (128 random bits) lets you see and deny the request, as
     before; approving needs a passkey assertion bound to that request.
   - "No passkey on this device?" shows the other ways: a QR code of the same
@@ -447,7 +450,39 @@ independently, so any combination can be active.
   with a passkey (action `sign_in`; this unlocks nothing) and shows waiting
   requests, each connected app with *Unlock for <app>* (another passkey
   assertion, action `unlock_app`, with the idle window) or *Lock now*, *Lock
-  all*, and the activity log.
+  all*, and the activity log. An app with a request waiting unlocks from
+  that request's card (one button, one idle choice), not from the door.
+* **Getting the phone page onto a phone** (`webapp/home.go`). Its address is
+  a secret and never goes in a chat. Three ways lead to it:
+  - **`/h/<token>`**, a link that lasts 15 minutes, from Claude (the
+    `phone_link` tool, which works while locked) or from Settings → Ways to
+    unlock → *Pintu on your phone* (a QR code; no Touch ID, since the link
+    adds nothing). On a phone it asks for the passkey (action `sign_in`,
+    bound to that link), then opens the phone page signed in, with the Home
+    Screen steps (`#home`). On a computer it shows itself as a QR code for
+    the phone. It can be opened again while it lasts (a link tapped in the
+    Claude app opens in that app's browser first, then in Safari, the only
+    place a page can be added to the Home Screen). An old or shared chat
+    holds a dead link.
+  - **The Home Screen offer**: after approving on the request page on a
+    phone, while no phone runs Pintu from its Home Screen, the page offers
+    *Show me how*. The approval's response carries a handoff (single use, 10
+    minutes, bound to that request) that the page trades for the phone
+    page's address and a sign-in, so there's no second passkey. *Not now*
+    hides it on that phone for 30 days.
+  - **Adding a passkey on the phone** (*Connect a phone*) lands on the phone
+    page, with the same steps.
+  - Neither link ever adds a passkey: enrolment links come only from Pintu's
+    window (a connected app that could make one could register its own
+    passkey and unlock whenever it liked).
+  - iPhone can't add a page to the Home Screen from a button, so the page
+    shows the steps (Share → Add to Home Screen); Android Chrome's own
+    install prompt is used when it offers one. Home Screen apps keep their
+    own storage, so the first launch signs in once.
+  - Opened from the Home Screen (`display-mode: standalone`), the page says
+    so (`X-Pintu-Home`), and its sign-in is marked. While one is signed in,
+    Claude's unlock reply mentions it first ("from Pintu on their phone's
+    Home Screen"), and the request page stops offering it.
 * **WebAuthn settings.**
   - RP ID is the Funnel host name; the user name is the computer's name.
   - User verification is **required** (checked server-side via the UV flag).
@@ -460,16 +495,18 @@ independently, so any combination can be active.
   single use and expire after 2 min. A signature made for request B is
   rejected for request A (tested).
 * **UI token** (phone page only). Signing in, and also an approval or an
-  unlock from the phone page, returns a token that lasts 15 min idle and 2 h
-  at most.
-  - It is kept in sessionStorage and sent as `Authorization: Bearer`. There are
+  unlock from the phone page, returns a token: the sign-in on that device.
+  It only shows things and locks (unlocking always asks for the passkey), so
+  it lasts like an app's sign-in: 30 days unused, 90 at most, kept across
+  restarts (hashed); removing a passkey signs out every device.
+  - It is kept in localStorage and sent as `Authorization: Bearer`. There are
     no cookies, so no CSRF.
   - There are no CORS headers. `http.CrossOriginProtection` rejects cross-site
     POSTs.
 * **Deny** needs only the request id. Denying is the safe direction.
 * **Exposure.** `approval_page` in `config.json`:
   - `public` (default): reachable from anywhere, behind the secret path.
-  - `tailnet`: requests that arrive over Funnel get 404 (`/r/` and `/app/`),
+  - `tailnet`: requests that arrive over Funnel get 404 (`/r/`, `/h/` and `/app/`),
     so only devices on the owner's tailnet can reach them. `/assets/` stays
     public because the OAuth consent page uses it.
   - Every connection is tagged `funnel` or `tailnet` (`clientip.Route`).

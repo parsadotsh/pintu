@@ -975,3 +975,69 @@ func TestReadImage(t *testing.T) {
 		t.Fatalf("text: %q", out)
 	}
 }
+
+// phone_link: a short-lived link to Pintu's phone page, for the Home
+// Screen. It works while locked (the page asks for the passkey).
+func TestPhoneLink(t *testing.T) {
+	ap := Approvers{Passkeys: 1}
+	page := PhonePage{URL: "https://example.test/h/AAAAAAAAAAAAAAAAAAAAAA", Expires: time.Now().Add(15 * time.Minute)}
+	e := newEnv(t, func(o *Options) {
+		o.Approvers = func() Approvers { return ap }
+		o.PhoneLink = func() (PhonePage, error) { return page, nil }
+	})
+	cs := e.authed()
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *mcp.Tool
+	for _, tl := range res.Tools {
+		if tl.Name == "phone_link" {
+			found = tl
+		}
+	}
+	if found == nil || !found.Annotations.ReadOnlyHint {
+		t.Fatalf("phone_link: %+v", found)
+	}
+	if ir := cs.InitializeResult(); ir == nil || !strings.Contains(ir.Instructions, "call phone_link") {
+		t.Fatal("the instructions don't mention phone_link")
+	}
+	out, isErr := call(t, cs, "phone_link", nil)
+	if isErr || !strings.Contains(out, "[Open Pintu on your phone](https://example.test/h/AAAAAAAAAAAAAAAAAAAAAA)") ||
+		!strings.Contains(out, "works for 15 minutes") || strings.Contains(out, "Tailscale") {
+		t.Fatalf("locked: %q", out)
+	}
+	if _, ok := e.gate.Unlocked(connectorApp.ID); ok {
+		t.Fatal("phone_link unlocked something")
+	}
+	page.TailnetOnly = true
+	if out, _ = call(t, cs, "phone_link", nil); !strings.Contains(out, "needs Tailscale connected") {
+		t.Fatalf("tailnet only: %q", out)
+	}
+	ap = Approvers{TouchID: true}
+	if out, isErr = call(t, cs, "phone_link", nil); !isErr || !strings.Contains(out, "Connect a phone") || strings.Contains(out, "example.test") {
+		t.Fatalf("no passkey: %q", out)
+	}
+	items, _ := e.audit.Page(0, 10)
+	n := 0
+	for _, it := range items {
+		if strings.Contains(it.Summary, "asked for a link to Pintu's phone page") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("%d phone links in the activity log, want 2", n)
+	}
+}
+
+// Once a phone runs Pintu from its Home Screen, Claude mentions it first.
+func TestApprovalWaysHomeScreen(t *testing.T) {
+	e := newEnv(t, func(o *Options) {
+		o.Approvers = func() Approvers { return Approvers{Passkeys: 1, HomeScreen: true} }
+	})
+	e.totp.enrolled = false
+	out, _ := call(t, e.authed(), "unlock", nil)
+	if !strings.Contains(out, "they can unlock from Pintu on their phone's Home Screen, or by opening the link and confirming with their passkey") {
+		t.Fatalf("%q", out)
+	}
+}

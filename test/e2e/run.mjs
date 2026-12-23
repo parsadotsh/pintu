@@ -295,7 +295,10 @@ async function main() {
     ok("a call before approving points back at the waiting request (no second request)");
     await p1.click("#p-approve");
     await p1.waitForSelector("#view-done:not([hidden])");
+    // No phone runs Pintu from its Home Screen yet: offered, under "Unlocked".
+    await p1.waitForSelector("#home-offer:not([hidden])");
     await shot(p1, "request-phone-approved");
+    ok("after unlocking on the phone, the page offers Pintu on the Home Screen");
     // Approved: Claude's next call simply works, as its chat, with the
     // chosen 15 minutes. No second unlock call.
     res = await claude.call("run_command", { pintu_chat: chat, command: "echo unlocked" });
@@ -398,9 +401,10 @@ async function main() {
     await p2.waitForSelector("text=Request not found");
     await shot(p2, "request-not-found");
 
-    // Desktop browser without a passkey: the other ways show.
-    res = await claude.call("unlock", { reason: "Run the tests" });
-    link2 = res.text.match(/Unlock link: (\S+)/)[1];
+    // Desktop browser without a passkey: the other ways show. (Asked
+    // through the harness: Claude can ask 5 times at once, and the steps
+    // below need it to.)
+    link2 = await hs.request("Run the tests");
     const d2 = await desk.newPage();
     watch(d2, "request-desktop");
     await d2.goto(link2);
@@ -423,7 +427,13 @@ async function main() {
       throw new Error("unlock failed: " + await p3.locator("#unlock-msg").textContent());
     });
     await p3.waitForSelector("#pending-list .panel");
+    // Claude is asking: its request is the one way to unlock it (no second
+    // button, no second idle choice).
+    await p3.waitForSelector("#door >> text=Claude asked to unlock it: see above.");
+    assert.equal(await p3.locator("#door button").count(), 0, "no door button while Claude's request waits");
+    assert.equal(await p3.locator(".idle-pick").count(), 1, "one idle choice");
     await shot(p3, "phone-dashboard");
+    ok("a waiting request is the only unlock button on the phone");
     await p3.click('#pending-list button:text-is("Unlock")');
     await p3.waitForSelector("text=Unlocked. Tell Claude you've unlocked to continue.");
     res = await claude.call("unlock", { request_id: res.text.match(/request_id: (\S+)/)[1] });
@@ -446,6 +456,89 @@ async function main() {
     assert.ok(!res.isError, res.text);
     ok("locked and unlocked from the phone; Claude follows");
 
+    // ---------- Pintu on the Home Screen ----------
+    console.log("\nPintu on the Home Screen");
+    const iphone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, userAgent: await p3.evaluate(() => navigator.userAgent) };
+    // Each "phone" gets the passkey as the last one left it (its signature
+    // counter only goes up). Pages that poll are closed when done, so as
+    // not to trip Pintu's rate limits.
+    let lastCreds = await a3.credentials();
+    await p3.close();
+    const newPhone = async (init) => {
+      const ctx = await browser.newContext(iphone);
+      await ctx.addInitScript(() => { window.__pintuPoll = 400; });
+      if (init) await ctx.addInitScript(init);
+      const pg = await ctx.newPage();
+      const auth = await authenticator(pg, lastCreds);
+      pg.done = async () => { lastCreds = await auth.credentials(); await ctx.close(); };
+      return pg;
+    };
+    // After unlocking from Claude's link on a phone: "Show me how" goes to
+    // the phone page, signed in (no second passkey), with the steps on top.
+    await claude.call("lock", {});
+    const p5 = await newPhone();
+    watch(p5, "home-offer");
+    await p5.goto(await hs.request("Tidy the Desktop"));
+    await p5.click("#p-approve");
+    await p5.waitForSelector("#home-offer:not([hidden])");
+    await p5.click("#home-add");
+    await p5.waitForSelector("#view-dashboard:not([hidden])");
+    assert.ok(p5.url().startsWith(appURL) && p5.url().endsWith("#home"), p5.url());
+    await p5.waitForSelector("#home-guide:not([hidden]) >> text=Add to Home Screen");
+    await shot(p5, "phone-home-guide");
+    await p5.click("#home-guide >> text=Done");
+    await p5.waitForSelector("#home-guide", { state: "hidden" });
+    assert.equal(new URL(p5.url()).hash, "");
+    ok("the offer opens the phone page signed in, with the Home Screen steps");
+    await p5.done();
+    // Claude's link: a QR code on the computer; on the phone, the passkey,
+    // then the phone page with the steps.
+    res = await claude.call("phone_link", { pintu_chat: chat });
+    assert.ok(!res.isError && /\[Open Pintu on your phone\]\(http:\/\/localhost:8811\/h\/[\w-]{22}\)/.test(res.text), res.text);
+    const homeLink = res.text.match(/\((http:\/\/localhost:8811\/h\/[\w-]+)\)/)[1];
+    assert.ok(!res.text.includes(new URL(appURL).pathname), "the phone page's address stays out of the chat");
+    const d3 = await desk.newPage();
+    watch(d3, "home-link-desktop");
+    await d3.goto(homeLink);
+    await d3.waitForSelector("#view-computer:not([hidden]) #qr[src^='data:image/']");
+    await shot(d3, "home-link-desktop");
+    await d3.close();
+    const p6 = await newPhone();
+    watch(p6, "home-link");
+    await p6.goto(homeLink);
+    await p6.waitForSelector("#view-phone:not([hidden])");
+    await shot(p6, "home-link-phone");
+    await p6.click("#open-btn");
+    await p6.waitForSelector("#view-dashboard:not([hidden])");
+    await p6.waitForSelector("#home-guide:not([hidden])");
+    ok("Claude's phone link: a QR code on the computer, the phone page after the passkey on the phone");
+    await p6.done();
+    // Opened from the Home Screen: no steps, one sign-in, and from then on
+    // Claude's unlock message mentions it.
+    const p7 = await newPhone(() => Object.defineProperty(Navigator.prototype, "standalone", { get: () => true }));
+    watch(p7, "home-screen");
+    await p7.goto(appURL + "#home");
+    await p7.waitForSelector("#view-locked:not([hidden])");
+    assert.ok(await p7.locator("#home-guide").isHidden(), "no steps on the Home Screen");
+    await p7.click("#unlock-btn");
+    await p7.waitForSelector("#view-dashboard:not([hidden])");
+    await claude.call("lock", {});
+    res = await claude.call("unlock", { reason: "Back up the photos" });
+    assert.ok(res.text.includes("they can unlock from Pintu on their phone's Home Screen, by opening the link"), res.text);
+    await p7.waitForSelector("#pending-list .panel");
+    await p7.click('#pending-list button:text-is("Unlock")');
+    await p7.waitForSelector("#door >> text=Unlocked for Claude");
+    res = await claude.call("run_command", { pintu_chat: chat, command: "echo from the Home Screen" });
+    assert.ok(!res.isError, res.text);
+    ok("from the Home Screen: signed in once, Claude's message mentions it, unlocked there");
+    await p7.done();
+    const p8 = await phone.newPage();
+    watch(p8, "home-link-gone");
+    await p8.goto(hs.origin + "/h/AAAAAAAAAAAAAAAAAAAAAA");
+    await p8.waitForSelector("#d-title:text('Link expired')");
+    await shot(p8, "home-link-expired");
+    await p8.close();
+
     // ---------- consent page with a passkey, and from the phone ----------
     console.log("\nConnect page with a passkey");
     const az2 = authorizeURL(hs.origin, clientID, mcpURL);
@@ -459,7 +552,7 @@ async function main() {
     const authID = new URL(c2.url()).pathname.split("/").pop();
     const p4 = await phone.newPage();
     watch(p4, "consent-phone");
-    await authenticator(p4, await a3.credentials());
+    await authenticator(p4, lastCreds);
     await p4.goto(hs.origin + "/oauth/consent/" + authID + "?elsewhere=1");
     await p4.waitForSelector("#allow:not([hidden])");
     await shot(p4, "consent-phone");
@@ -617,6 +710,13 @@ async function main() {
     await mac.click("text=Connect a phone");
     await mac.waitForSelector(".row.inset .qr img");
     await shot(mac, "settings-add-phone");
+    // Pintu on a phone that has the passkey already: its own QR code.
+    await mac.click('.row:has-text("Pintu on your phone") >> text=Show QR code');
+    await mac.waitForSelector(".row.inset:has-text('confirm with your passkey') .qr img");
+    assert.equal(await mac.locator(".row.inset .qr img").count(), 1, "one QR code at a time");
+    assert.match(await mac.locator(".row.inset").textContent(), /Home Screen/);
+    await shot(mac, "settings-phone-home");
+    ok("Settings → Pintu on your phone: a QR code for the Home Screen page");
 
     // ---------- other ways to go online ----------
     // (Last before Erase: moving to a new address locks everything, disconnects

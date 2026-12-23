@@ -11,6 +11,7 @@ const via = { passkey: "a passkey", totp: "an authenticator code", local: "Touch
 let info = null;
 let poll = null;
 let acting = false;
+let approvedHere = false; // unlocked from this page: keep saying so
 let idle = 0; // the idle window chosen when unlocking (seconds)
 
 function serversPhrase(names) {
@@ -85,7 +86,7 @@ function render() {
 }
 
 async function refresh() {
-  if (acting) return;
+  if (acting || approvedHere) return;
   try {
     info = await api("info");
   } catch (e) {
@@ -112,7 +113,9 @@ $("p-approve").addEventListener("click", () => {
       const t3 = performance.now();
       const nav = performance.getEntriesByType("navigation")[0];
       api("timing", { Load: Math.round(nav ? nav.loadEventEnd || nav.responseEnd : 0), Begin: Math.round(t1 - t0), Passkey: Math.round(t2 - t1), Finish: Math.round(t3 - t2) }).catch(() => {});
+      approvedHere = true;
       done("ok", "Unlocked", `Go back to ${info.client || "Claude"} and tell it you've unlocked. Pintu will lock automatically after ${duration(idle || info.idle_seconds)} idle.`);
+      offerHome(info.handoff);
     } catch (e) {
       if (e.status === 409 || e.status === 404) { acting = false; return refresh(); }
       say($("p-note"), passkeyError(e), "err");
@@ -121,6 +124,33 @@ $("p-approve").addEventListener("click", () => {
     }
   }, "Waiting for passkey…");
 });
+
+// "Next time, unlock from your Home Screen": on a phone, once, right after
+// unlocking here, while no phone runs Pintu from its Home Screen (the
+// server sends a handoff only then). It goes on to the phone page, signed
+// in, without a second passkey; "Not now" hides it on this phone for 30 days.
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+function offerHome(handoff) {
+  let later = 0;
+  try { later = Number(localStorage.getItem("pintu_home_later")) || 0; } catch { /* private mode */ }
+  if (!handoff || !isMobile || standalone || Date.now() - later < 30 * 86400e3) return;
+  $("home-offer").hidden = false;
+  $("home-offer-text").textContent = `Add Pintu to your Home Screen, and unlock ${info.computer || "your computer"} from there anytime, without waiting for a link.`;
+  $("home-add").onclick = () => busy($("home-add"), async () => {
+    say($("home-note"), "");
+    try {
+      const res = await api("home", { handoff });
+      try { localStorage.setItem("pintu_ui", res.ui_token); } catch { /* private mode: it asks for the passkey */ }
+      location.assign(res.url + "#home");
+    } catch (e) {
+      say($("home-note"), e.message, "err");
+    }
+  });
+  $("home-later").onclick = () => {
+    try { localStorage.setItem("pintu_home_later", String(Date.now())); } catch { /* private mode */ }
+    $("home-offer").hidden = true;
+  };
+}
 
 $("p-deny").addEventListener("click", () => {
   acting = true;

@@ -516,6 +516,10 @@ func build(opts Options) (*App, error) {
 		Gate: a.gate, Tools: a.tools, Audit: a.audit, TOTP: a.totp, Logger: logger,
 		Credentials: a.conn.Credentials, OAuth: oauthVerifier{a.oauth}, Allowlist: allow, Approvers: a.approvers,
 		RequestURL: a.web.RequestURL, Version: opts.Version, Router: a.servers, Servers: a.servers, RequestLimit: a.requestLimit,
+		PhoneLink: func() (mcpserver.PhonePage, error) {
+			link, exp, err := a.web.MintHomeLink()
+			return mcpserver.PhonePage{URL: link, Expires: exp, TailnetOnly: cfg.ApprovalPage == config.ApprovalTailnet}, err
+		},
 		Origin: func() string { return a.network.Status().Origin },
 		Chats:  a.chats,
 		OnResumed: func(app gate.App, sess gate.Session, idle time.Duration, action string, chat chats.Chat) {
@@ -569,6 +573,7 @@ func (a *App) router() http.Handler {
 	mux.Handle(mcpserver.PathPrefix, a.mcp)
 	mux.Handle(webapp.PathPrefix, a.web)
 	mux.Handle(webapp.RequestPrefix, a.web)
+	mux.Handle(webapp.HomePrefix, a.web)
 	mux.Handle(webapp.AssetPrefix, a.web)
 	for _, p := range oauth.Paths {
 		mux.Handle(p, a.oauth)
@@ -707,7 +712,7 @@ func touchIDAvailable() bool {
 
 func (a *App) approvers() mcpserver.Approvers {
 	keys, _ := a.web.Passkeys()
-	return mcpserver.Approvers{Passkeys: len(keys), TouchID: touchIDAvailable()}
+	return mcpserver.Approvers{Passkeys: len(keys), TouchID: touchIDAvailable(), HomeScreen: a.web.HomeScreens() > 0}
 }
 
 // approveLocal asks for Touch ID and approves a session request (req_…) or

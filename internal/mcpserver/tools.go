@@ -30,6 +30,10 @@ type lockIn struct {
 	PintuChat string `json:"pintu_chat,omitempty" jsonschema:"This chat's ID."`
 }
 
+type phoneLinkIn struct {
+	PintuChat string `json:"pintu_chat,omitempty" jsonschema:"This chat's ID, if it has one."`
+}
+
 type runCommandIn struct {
 	PintuChat      string `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
 	Command        string `json:"command" jsonschema:"Shell command line. Runs in the user's login shell with no stdin (interactive prompts will not work)."`
@@ -77,6 +81,17 @@ func (s *Server) addTools() {
 		Description: "Lock Pintu right away (for all of your chats). Only when the user asks you to: otherwise Pintu locks itself once idle, so they don't have to unlock again for a follow-up.",
 		Annotations: &mcp.ToolAnnotations{Title: "Lock Pintu", DestructiveHint: ptr(false), IdempotentHint: true, OpenWorldHint: ptr(false)},
 	}, s.lock)
+
+	if s.opts.PhoneLink != nil {
+		addTool(s, &mcp.Tool{
+			Name:  "phone_link",
+			Title: "Pintu on your phone",
+			Description: `Get a link that puts Pintu on the user's phone: a page they add to their Home Screen, then open to unlock Pintu with their passkey (Face ID or Touch ID) whenever they like, without waiting for an unlock link. It also shows what's waiting, locks, and has the activity log.
+
+Use it when the user asks for Pintu on their phone or Home Screen, or for a quicker way to unlock. Works while Pintu is locked. The link lasts 15 minutes; the page they save keeps working.`,
+			Annotations: &mcp.ToolAnnotations{Title: "Pintu on your phone", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
+		}, s.phoneLink)
+	}
 
 	addTool(s, &mcp.Tool{
 		Name:  "run_command",
@@ -308,6 +323,9 @@ func (s *Server) approvers() Approvers {
 // approvalWays lists, for Claude to relay, how the user can unlock.
 func (s *Server) approvalWays(ap Approvers) []string {
 	var ways []string
+	if ap.Passkeys > 0 && ap.HomeScreen {
+		ways = append(ways, "from Pintu on their phone's Home Screen")
+	}
 	if ap.Passkeys > 0 {
 		ways = append(ways, "by opening the link and confirming with their passkey")
 	}
@@ -471,6 +489,34 @@ func (s *Server) lock(ctx context.Context, req *mcp.CallToolRequest, in lockIn) 
 		Summary: app.Name + " locked Pintu", Detail: d,
 	})
 	return text("Pintu is now locked for %s.", app.Name), nil, nil
+}
+
+// phoneLink hands Claude a short-lived link to Pintu's phone page. It needs
+// no unlock: the page asks for the user's passkey, and the link never adds
+// one (a connected app that could add a passkey could unlock by itself).
+func (s *Server) phoneLink(ctx context.Context, req *mcp.CallToolRequest, in phoneLinkIn) (*mcp.CallToolResult, any, error) {
+	app := appOf(req)
+	if s.approvers().Passkeys == 0 {
+		return toolError("Pintu has no passkey yet, so the phone page can't open. Ask the user to add their phone in Pintu on their computer: Settings → Ways to unlock → Connect a phone. That opens Pintu's page on the phone, ready to add to the Home Screen."), nil, nil
+	}
+	p, err := s.opts.PhoneLink()
+	if err != nil {
+		return toolError("%s. Try again in a minute.", capitalize(err.Error())), nil, nil
+	}
+	d := map[string]any{"app": app.Name}
+	if c, ok := s.opts.Chats.Use(in.PintuChat, app); ok {
+		d["chat"] = c.ID
+	}
+	s.opts.Audit.Record(audit.Entry{Event: audit.EventSetup, Outcome: audit.OutcomeOK, Source: source(req),
+		Summary: app.Name + " asked for a link to Pintu's phone page", Detail: d})
+	var b strings.Builder
+	fmt.Fprintf(&b, "Link to Pintu's page for the user's phone (works for %s): %s\n\n", humanDuration(time.Until(p.Expires).Round(time.Minute)), p.URL)
+	fmt.Fprintf(&b, "Reply with it as a Markdown link, like: [Open Pintu on your phone](%s). ", p.URL)
+	b.WriteString("Tell the user to open it on their phone and confirm with their passkey; the page then shows how to add it to the Home Screen. From there they can unlock Pintu for you whenever they like, with Face ID or Touch ID, without waiting for a link from you. Opened on a computer, the link shows a QR code to scan with the phone. In voice, don't read the link out: it shows in the chat.")
+	if p.TailnetOnly {
+		b.WriteString(" Pintu's pages are limited to the user's Tailscale network, so their phone needs Tailscale connected.")
+	}
+	return text("%s", b.String()), nil, nil
 }
 
 // ---- run_command / read_file / write_file ----

@@ -20,6 +20,7 @@ const ui = {
   sel: "all",             // app: "all" | "req:<id>" | "sess:<id>" | "settings"
   passkeyHow: "phone",    // setup: "mac" | "phone"
   enroll: null,           // { link, qr, expires_at, how, where }
+  homeLink: null,         // { link, qr, expires_at }: "Pintu on your phone"
   loginClicked: false,
   funnelClicked: false,
   manual: false,          // "Set it up yourself" open
@@ -1506,7 +1507,7 @@ function viewSettings(s) {
   }
   return {
     key: ["settings", q, s.connector, s.connections, s.passkeys, s.totp, s.touch_id, s.network, s.limits, (s.sessions || []).length, s.folders, ui.screenAsked,
-      desktop, ui.keyShown, ui.advanced, ui.totp, ui.enroll && ui.enroll.where === "settings" && ui.enroll.link, notes],
+      desktop, ui.keyShown, ui.advanced, ui.totp, ui.enroll && ui.enroll.where === "settings" && ui.enroll.link, ui.homeLink && ui.homeLink.link, notes],
     tbKey: "settings",
     title: "Settings",
     tb: [searchBox("Search settings", ui.settingsQuery, (v) => { ui.settingsQuery = v; render(); }, "settings-search")],
@@ -1579,10 +1580,24 @@ function settingsMethods(s) {
   const addMac = h("button", { class: "btn small", type: "button" }, icon("plus"), "Add on " + W.computer);
   const addPhone = h("button", { class: "btn small", type: "button" }, icon("qr"), "Connect a phone");
   addMac.onclick = () => busy(addMac, () => startEnroll("mac", "settings", note));
-  addPhone.onclick = () => busy(addPhone, () => startEnroll("phone", "settings", note));
+  addPhone.onclick = () => busy(addPhone, () => { ui.homeLink = null; return startEnroll("phone", "settings", note); });
   const e = ui.enroll && ui.enroll.where === "settings" ? ui.enroll : null;
   const enrollPanel = e && e.how === "phone" ? h("div", { class: "row inset" }, h("div", { class: "qr" },
     h("div", { class: "qrtile" }, h("img", { src: e.qr, alt: "QR code that adds your phone", width: 120, height: 120 })),
+  // Pintu on a phone that has a passkey already (synced, say): the page
+  // for its Home Screen. A short-lived link that asks for the passkey.
+  const hl = ui.homeLink;
+  const homeBtn = h("button", { class: "btn small", type: "button" }, icon("qr"), "Show QR code");
+  homeBtn.onclick = () => busy(homeBtn, async () => {
+    try { ui.homeLink = await api("phone/home-link", {}); ui.enroll = null; render(); } catch (err) { note._set(err.message, "err"); }
+  });
+  const homeRow = ks.length ? row(tile("phone"), label("Pintu on your phone", "Add Pintu to your phone's Home Screen, and unlock from there with your passkey anytime, without waiting for a link."),
+    hl ? null : homeBtn) : null;
+  const homePanel = hl ? h("div", { class: "row inset" }, h("div", { class: "qr" },
+    h("div", { class: "qrtile" }, h("img", { src: hl.qr, alt: "QR code that opens Pintu on your phone", width: 120, height: 120 })),
+    h("div", { class: "how" }, h("p", {}, "Scan with your phone's camera and confirm with your passkey. The page shows how to add it to your Home Screen."),
+      h("p", { class: "faint small mt-4" }, "No passkey on that phone? Use ", h("b", {}, "Connect a phone"), " instead. This code expires ", live("until", hl.expires_at), "."),
+      h("div", { class: "actions" }, copyButton(hl.link, "Copy link"), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.homeLink = null; render(); } }, "Done"))))) : null;
     h("div", { class: "how" }, h("p", {}, "Scan with your phone's camera, then tap ", h("b", {}, "Create passkey"), "."),
       h("p", { class: "faint small mt-4" }, "Works once. Expires ", live("until", e.expires_at), "."),
       h("div", { class: "actions" }, copyButton(e.link, "Copy link"), h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.enroll = null; render(); } }, "Done"))))) : null;
@@ -1629,6 +1644,7 @@ function settingsMethods(s) {
       h("div", { class: "row btnrow" }, addMac, addPhone),
       e && e.how === "mac" ? h("div", { class: "row inset" }, h("div", { class: "waiting" }, spinner(), "Finish creating your passkey in the browser tab that just opened."),
         h("button", { class: "btn quiet small", type: "button", onclick: () => { ui.enroll = null; render(); } }, "Done")) : null,
+      homeRow, homePanel,
       enrollPanel,
       row(tile("clock"), label("Authenticator app", `Give Claude a 6-digit code to unlock immediately (“unlock ${W.my}, 603501”). Handy in voice chats.`),
         ui.totp ? null : on(t.enrolled, "Active", "Not set up"), ui.totp ? null : h("span", { class: "side" }, totpBtn, totpRemove)),
@@ -2191,6 +2207,7 @@ async function refresh() {
   }
   if (mode === "setup" && ui.passkeyHow === "phone" && !ui.enroll && !nKeys) {
     const list = setupSteps(state);
+  if (ui.homeLink && (new Date(ui.homeLink.expires_at) < Date.now() || !nKeys)) ui.homeLink = null;
     const v = viewingStep(list);
     if (list[v] && list[v].id === "passkey") startEnroll("phone", "setup");
   }

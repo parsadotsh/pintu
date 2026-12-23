@@ -103,6 +103,14 @@ export class Harness {
   async prompts() { return (await fetch(this.control + "/touchid/prompts")).json(); }
   // screen sets the simulated Screen Recording permission.
   async screen(allowed) { await fetch(this.control + "/screen", { method: "POST", body: JSON.stringify({ allowed }) }); }
+  // request asks to unlock as the connected Claude would, without using up
+  // Claude's own request limit (5 at once, then 10 an hour); returns the
+  // unlock link.
+  async request(reason) {
+    const r = await fetch(this.control + "/request?reason=" + encodeURIComponent(reason), { method: "POST" });
+    if (!r.ok) throw new Error("control /request: " + r.status + " " + await r.text());
+    return this.origin + "/r/" + (await r.json()).id;
+  }
   // clock moves the harness's clock forward (authenticator codes).
   async clock(ms) {
     const r = await fetch(this.control + "/clock", { method: "POST", body: JSON.stringify({ advance_ms: ms }) });

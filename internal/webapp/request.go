@@ -18,8 +18,9 @@ import (
 // The page for one approval request lives at /r/<request id>: the link
 // Claude shows in the chat. Knowing the id (128 random bits) lets you see
 // and deny the request, as before; approving needs a passkey. The page is
-// scoped to that one request: it never reveals the app's secret path and
-// never unlocks the dashboard.
+// scoped to that one request: it never reveals the app's secret path, and
+// never signs in to the phone page, except right after a passkey approval
+// when the owner asks to (a handoff, to add it to the Home Screen; home.go).
 
 var requestIDRe = regexp.MustCompile(`^req_[a-z2-7]{26}$`)
 
@@ -97,7 +98,24 @@ func (a *App) serveRequest(w http.ResponseWriter, r *http.Request, rest string) 
 			a.logTiming("unlock request approved with a passkey", req)
 			a.opts.Audit.Record(audit.Entry{Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: req.ID, Source: src,
 				Summary: fmt.Sprintf("Request %s approved with a passkey", req.Code)})
-			writeJSON(w, a.requestView(req))
+			view := a.requestView(req)
+			// No phone runs Pintu from its Home Screen yet: the page may
+			// offer it, and go on to the phone page without a second
+			// passkey (home.go).
+			if a.HomeScreens() == 0 {
+				view["handoff"] = a.mintHandoff(id)
+			}
+			writeJSON(w, view)
+		case "home":
+			// "Show me how" after approving: the phone page, signed in.
+			var body struct {
+				Handoff string `json:"handoff"`
+			}
+			if readJSON(r, &body) != nil || !a.takeHandoff(body.Handoff, id) {
+				writeError(w, http.StatusForbidden, "That took too long. Ask Claude for a link to Pintu on your phone.")
+				return
+			}
+			writeJSON(w, map[string]any{"url": a.URL(), "ui_token": a.issueUIToken()})
 		case "deny":
 			a.apiDeny(w, r, id, src)
 		case "timing":

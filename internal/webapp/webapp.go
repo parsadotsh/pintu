@@ -89,6 +89,9 @@ type App struct {
 	ui     map[[32]byte]*uiToken
 	enroll map[[32]byte]time.Time // enrolment token hash → expiry
 
+	homeLinks map[[32]byte]time.Time // /h/ link token hash → expiry (home.go)
+	handoffs  map[[32]byte]handoff   // request page → phone page, once (home.go)
+
 	ipLimit     *ratelimit.Limiter
 	authLockout *ratelimit.Lockout
 	crossOrigin *http.CrossOriginProtection
@@ -102,10 +105,12 @@ type App struct {
 // uiToken is the phone page's sign-in on one device. It only lets the page
 // show things and lock; unlocking always asks for the passkey again. So it
 // lasts like any app's sign-in: 30 days without use, 90 at most, kept
-// across restarts (hashed).
+// across restarts (hashed). Home: the page has run from the Home Screen on
+// that device (then Claude's unlock message mentions it).
 type uiToken struct {
 	Idle  time.Time `json:"idle"`
 	Hard  time.Time `json:"hard"`
+	Home  bool      `json:"home,omitempty"`
 	saved time.Time // when Idle was last persisted
 }
 
@@ -128,11 +133,13 @@ func New(opts Options) *App {
 	}
 	sub, _ := fs.Sub(staticFS, "static")
 	a := &App{
-		opts:    opts,
-		cer:     ceremonies{m: map[string]*ceremony{}},
-		ui:      map[[32]byte]*uiToken{},
-		enroll:  map[[32]byte]time.Time{},
-		ipLimit: ratelimit.NewLimiter(10, 60, opts.Now),
+		opts:      opts,
+		cer:       ceremonies{m: map[string]*ceremony{}},
+		ui:        map[[32]byte]*uiToken{},
+		enroll:    map[[32]byte]time.Time{},
+		homeLinks: map[[32]byte]time.Time{},
+		handoffs:  map[[32]byte]handoff{},
+		ipLimit:   ratelimit.NewLimiter(10, 60, opts.Now),
 		authLockout: ratelimit.NewLockout(ratelimit.LockoutPolicy{
 			MaxFailures: 10, Window: 10 * time.Minute, BaseLock: 5 * time.Minute, MaxLock: 2 * time.Hour,
 		}, opts.Now),
@@ -311,7 +318,10 @@ func (a *App) checkUIToken(r *http.Request) bool {
 		return false
 	}
 	t.Idle = now.Add(uiIdle)
-	if now.Sub(t.saved) > time.Hour {
+	// The page says when it runs from the Home Screen.
+	home := !t.Home && r.Header.Get("X-Pintu-Home") == "1"
+	t.Home = t.Home || home
+	if home || now.Sub(t.saved) > time.Hour {
 		t.saved = now
 		a.saveUITokensLocked()
 	}
@@ -340,6 +350,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if rest, ok := strings.CutPrefix(r.URL.Path, RequestPrefix); ok {
 		a.serveRequest(w, r, rest)
+		return
+	}
+	if rest, ok := strings.CutPrefix(r.URL.Path, HomePrefix); ok {
+		a.serveHome(w, r, rest)
 		return
 	}
 	rest, ok := strings.CutPrefix(r.URL.Path, PathPrefix)
@@ -446,7 +460,7 @@ func (a *App) serveAsset(w http.ResponseWriter, r *http.Request, name string) {
 	case strings.HasPrefix(name, "fonts/") && strings.HasSuffix(name, ".woff2"):
 		h.Set("Cache-Control", "public, max-age=604800")
 		h.Set("Content-Type", "font/woff2")
-	case name == "app.css", name == "ui.js", name == "webauthn.js", name == "request.js":
+	case name == "app.css", name == "ui.js", name == "webauthn.js", name == "request.js", name == "home.js":
 		h.Set("Cache-Control", "no-cache")
 	default:
 		http.NotFound(w, r)

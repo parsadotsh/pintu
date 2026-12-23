@@ -374,6 +374,17 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]any{"link": link, "qr": qrcode.DataURL(link), "expires_at": exp})
 
+	case route == "phone/home-link" && post:
+		// Pintu on a phone that already has a passkey (synced from this
+		// computer, say): the link opens the phone page after that passkey,
+		// for the Home Screen. It adds no passkey, so no Touch ID here.
+		link, exp, err := s.d.App.MintHomeLink()
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, capitalize(err.Error())+".")
+			return
+		}
+		writeJSON(w, map[string]any{"link": link, "qr": qrcode.DataURL(link), "expires_at": exp})
+
 	case strings.HasPrefix(route, "passkeys/") && strings.HasSuffix(route, "/delete") && post:
 		id := strings.TrimSuffix(strings.TrimPrefix(route, "passkeys/"), "/delete")
 		if !s.owner(w, r, "remove a passkey from Pintu", false) {

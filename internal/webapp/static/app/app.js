@@ -1,21 +1,29 @@
 // Pintu: the phone page (bookmark or Home Screen). Creates passkeys, and
 // once opened with one, shows requests, whether the computer is locked (and
 // unlocks or locks it), and activity. Every decision is made by the server.
+// Opened with #home (from a /h/ link, the request page's offer, or right
+// after adding a passkey), it shows how to add it to the Home Screen.
 
-import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShort, isMobile, ask, keys, idlePick, duration, pollEvery } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShort, isMobile, isIOS, ask, keys, idlePick, duration, pollEvery } from "/assets/ui.js";
 import { createPasskey, usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const base = location.pathname.replace(/[^/]*$/, "");
 // The sign-in on this device (30 days without use): it only shows things
 // and locks; unlocking always asks for the passkey.
 let uiToken = (() => { try { return localStorage.getItem("pintu_ui") || sessionStorage.getItem("pintu_ui") || ""; } catch { return ""; } })();
-const api = client(base + "api/", { headers: () => (uiToken ? { Authorization: "Bearer " + uiToken } : {}) });
+// Opened from the Home Screen (an installed web app). Pintu is told, so
+// Claude's unlock message can mention it.
+const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const api = client(base + "api/", { headers: () => (uiToken ? { Authorization: "Bearer " + uiToken, ...(standalone ? { "X-Pintu-Home": "1" } : {}) } : {}) });
 let refreshTimer = null;
 let auditBefore = 0;
 let auditDay = { lastDay: "" };
 let idle = 0;       // the idle window chosen when unlocking (seconds)
 let idleFor = null; // what it was chosen for (a request, or "door"); a new one starts at the first preset
 let overview = null;
+let guide = false;  // showing how to add the page to the Home Screen
+let installPrompt = null; // Android Chrome's own "Install app" prompt
+const here = () => base + (guide ? "#home" : "");
 
 function setToken(t) {
   uiToken = t;
@@ -65,7 +73,8 @@ function enroll(token) {
       const cred = await createPasskey(begin.options);
       const res = await api("enroll/finish?ceremony=" + encodeURIComponent(begin.ceremony), cred);
       setToken(res.ui_token);
-      history.replaceState(null, "", base);
+      guide = isMobile && !standalone;
+      history.replaceState(null, "", here());
       created();
     } catch (e) {
       say($("enroll-msg"), passkeyError(e), "err");
@@ -77,6 +86,9 @@ function created() {
   show("created");
   $("created-seal").replaceChildren(icon("check"));
   $("created-tip-icon").replaceChildren(icon("info"));
+  // The Home Screen steps say it better than the tip.
+  $("created-tip").hidden = guide;
+  renderGuide();
   if (!isMobile) {
     $("created-body").textContent = "You're all set. You can close this tab and return to Pintu.";
     $("created-tip").hidden = true;
@@ -112,7 +124,7 @@ function locked(enrolled) {
 // ---------- dashboard ----------
 
 async function dashboard() {
-  history.replaceState(null, "", base);
+  history.replaceState(null, "", here());
   show("dashboard");
   auditBefore = 0;
   auditDay = { lastDay: "" };
@@ -138,6 +150,7 @@ async function refresh() {
   if (what !== idleFor || !p.includes(idle)) { idleFor = what; idle = p[0]; }
   renderPending(ov.pending || []);
   renderDoor(ov);
+  if (guide) renderGuide();
   // New activity: reload the log from the top.
   try {
     const top = await api("audit");
@@ -196,20 +209,25 @@ function renderDoor(o) {
   $("revoke-all").hidden = open.length < 2;
   const note = h("p", { class: "note", role: "status" });
   if (!open.length) {
-    $("door").replaceChildren(h("div", { class: "row" },
+    // An app that's asking unlocks from its request, above (one button
+    // and one idle choice, not two).
+    const asking = new Set((o.pending || []).map((r) => r.app && r.app.id));
+    const free = apps.filter((a) => !asking.has(a.id));
+    const askers = apps.filter((a) => asking.has(a.id)).map((a) => a.name);
+    $("door").replaceChildren(...[h("div", { class: "row" },
       h("div", { class: "main" }, h("div", { class: "title" }, icon("doorClosed"), "Locked"),
-        h("div", { class: "meta" }, `Nothing can reach ${computer} until you unlock.`))),
-    apps.length ? h("div", { class: "door-unlock" },
+        h("div", { class: "meta" }, askers.length ? `${askers.join(" and ")} asked to unlock it: see above.` : `Nothing can reach ${computer} until you unlock.`))),
+    free.length ? h("div", { class: "door-unlock" },
       idlePick(o.limits.presets, idle, (v) => { idle = v; renderDoor(o); }, { hint: `Extends while active · ${duration(Math.max(o.limits.max_seconds, idle))} max` }),
-      h("div", { class: "actions stack" }, apps.map((a) => {
-        const b = h("button", { class: "btn" + (apps.length === 1 ? " primary" : "") + " large", type: "button" }, icon("key"), `Unlock for ${a.name}`);
+      h("div", { class: "actions stack" }, free.map((a) => {
+        const b = h("button", { class: "btn" + (free.length === 1 && !askers.length ? " primary" : "") + " large", type: "button" }, icon("key"), `Unlock for ${a.name}`);
         b.onclick = () => busy(b, async () => {
           say(note, "");
           try { await assertPasskey("unlock_app", a.id); idleFor = null; say(note, `Unlocked for ${a.name}. Locks after ${duration(idle)} idle.`, "ok"); refresh(); }
           catch (e) { say(note, passkeyError(e), "err"); }
         }, "Waiting for passkey…");
         return b;
-      })), note) : null);
+      })), note) : null].filter(Boolean));
     return;
   }
   $("door").replaceChildren(...open.map((a) => {
@@ -256,14 +274,80 @@ $("lock").onclick = async () => {
   locked(true);
 };
 
+// ---------- the Home Screen ----------
+
+// Android Chrome can add the page itself; iPhone needs Safari's Share menu.
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; if (guide) renderGuide(); });
+addEventListener("appinstalled", () => { installPrompt = null; hideGuide(); });
+
+function hideGuide() {
+  guide = false;
+  $("home-guide").hidden = true;
+  history.replaceState(null, "", here());
+}
+
+function renderGuide() {
+  const el = $("home-guide");
+  el.hidden = !guide;
+  if (!guide) return;
+  const computer = (overview && overview.computer) || "your computer";
+  // Built again only when something in it changes (refresh calls this).
+  const key = [computer, !!installPrompt, $("view-created").hidden].join();
+  if (el._key === key) return;
+  el._key = key;
+  // Under "Passkey saved" right after adding one; otherwise on top.
+  if (!$("view-created").hidden) $("view-created").after(el);
+  else document.querySelector("main").prepend(el);
+  const b = (t) => h("b", {}, t);
+  let steps = null, after = null, add = null;
+  if (isIOS) {
+    steps = [
+      ["Tap ", b("Share"), " ", icon("share"), " in Safari (on some iPhones it's under ", b("⋯"), ")."],
+      ["Tap ", b("Add to Home Screen"), ". Scroll down if you don't see it."],
+      ["Tap ", b("Add"), ". Then open Pintu from your Home Screen and sign in once."],
+    ];
+    after = "Opened from another app? Open this page in Safari first.";
+  } else if (isMobile) {
+    if (installPrompt) {
+      add = h("button", { class: "btn primary", type: "button" }, icon("download"), "Add to Home Screen");
+      add.onclick = async () => {
+        installPrompt.prompt();
+        const { outcome } = await installPrompt.userChoice.catch(() => ({}));
+        installPrompt = null;
+        if (outcome === "accepted") hideGuide(); else renderGuide();
+      };
+    } else {
+      steps = [
+        ["Tap ", b("⋮"), " in your browser."],
+        ["Tap ", b("Add to Home screen"), " or ", b("Install app"), "."],
+        ["Tap ", b("Install"), ". Then open Pintu from your Home Screen and sign in once."],
+      ];
+    }
+  }
+  el.replaceChildren(
+    h("p", { class: "eyebrow" }, h("span", { class: "dot accent" }), isMobile ? "Home Screen" : "Bookmark"),
+    h("h2", { class: "mt-8" }, isMobile ? "Add Pintu to your Home Screen" : "Keep Pintu a click away"),
+    h("p", { class: "muted mt-8" }, isMobile
+      ? `Then open it to unlock ${computer} with your passkey, anytime. No link needed.`
+      : `Bookmark this page (${/Mac/.test(navigator.platform) ? "⌘D" : "Ctrl+D"}) to unlock ${computer} from this browser anytime. On your phone, add it to the Home Screen instead.`),
+    steps ? h("ol", { class: "steps" }, steps.map((s) => h("li", {}, s))) : null,
+    after ? h("p", { class: "faint small mt-12" }, after) : null,
+    h("div", { class: "actions" }, add, h("button", { class: "btn quiet small", type: "button", onclick: hideGuide }, add ? "Not now" : "Done")));
+}
+
 // ---------- start ----------
 
 async function main() {
   setToken(uiToken);
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.get("enroll")) return enroll(hash.get("enroll"));
+  // Already on the Home Screen: nothing to show.
+  guide = hash.has("home") && !standalone;
+  history.replaceState(null, "", here());
   let status = { enrolled: true };
   try { status = await api("status"); } catch { /* offline: assume set up */ }
+  if (!status.enrolled) guide = false;
+  renderGuide();
   if (uiToken) {
     try { await api("overview"); return dashboard(); } catch { /* fall through */ }
   }

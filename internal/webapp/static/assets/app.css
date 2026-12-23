@@ -398,6 +398,16 @@ header.top #lock { margin-left: auto; }
 .door-unlock .actions { margin-top: 0; }
 .center-row { display: flex; justify-content: center; }
 
+/* Pintu on the Home Screen: the steps on the phone page, and the offer
+   after unlocking from a request link. */
+.guide { margin-bottom: 18px; }
+.panel + .guide { margin: 12px 0 0; }
+.guide .steps { margin-top: 16px; }
+.guide .steps .ic { display: inline-block; width: 15px; height: 15px; vertical-align: -2px; color: var(--accent); }
+.offer { max-width: 380px; margin: 30px auto 0; text-align: left; background: var(--row); border-radius: 14px; box-shadow: var(--group-shadow); padding: 16px 16px 14px; }
+.offer-title { font-size: 15px; font-weight: 600; letter-spacing: -.01em; margin-top: 8px; }
+.offer .actions { margin-top: 12px; }
+
 /* "Replace existing Claude connection" on a connection request. */
 .replace { display: flex; gap: 10px; align-items: flex-start; text-align: left; cursor: pointer; margin: 14px 0 0; font-size: 13.5px; line-height: 1.4; }
 .replace input { accent-color: var(--ink); margin: 2px 0 0; flex: none; width: 16px; height: 16px; }

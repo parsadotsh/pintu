@@ -60,6 +60,9 @@ type Options struct {
 	// ApprovalWait is how long unlock(request_id) waits for the user's
 	// decision. Default 10 seconds (see New).
 	ApprovalWait time.Duration
+	// PhoneLink makes a short-lived link that opens Pintu's phone page, for
+	// the user's Home Screen (the phone_link tool); nil: no such tool.
+	PhoneLink func() (PhonePage, error)
 
 	// Router offers the owner's own MCP servers' tools; nil for none.
 	Router Router
@@ -88,8 +91,17 @@ type Options struct {
 // Approvers describes the approval methods currently set up. All of them can
 // be active at once; whichever the user uses first wins.
 type Approvers struct {
-	Passkeys int  // registered passkeys
-	TouchID  bool // approval with Touch ID on the computer
+	Passkeys   int  // registered passkeys
+	TouchID    bool // approval with Touch ID on the computer
+	HomeScreen bool // the phone page runs from a phone's Home Screen (signed in)
+}
+
+// PhonePage is a link to Pintu's phone page (see webapp's home.go): it
+// opens the page after a passkey, until Expires.
+type PhonePage struct {
+	URL         string
+	Expires     time.Time
+	TailnetOnly bool // Pintu's pages answer only on the user's tailnet
 }
 
 // Credentials authenticate Claude.ai (the connector) to Session Gate.
@@ -154,9 +166,12 @@ Pintu stays locked until the user unlocks it for you. Start each chat by calling
 - If a tool tells you Pintu is locked, call unlock with a short reason.
 - If the user already gave you a 6-digit authenticator code (e.g. "unlock my Mac, 603501"), pass it as totp_code to unlock immediately.
 - Otherwise, unlock returns an unlock link and a verification code. The user can't see tool results: reply with both, and stop. When they say they've unlocked, carry on with what they asked: the tools work as soon as they unlock.
-- Call lock only when the user asks you to. Otherwise leave Pintu unlocked: it locks itself once idle.
+- Call lock only when the user asks you to. Otherwise leave Pintu unlocked: it locks itself once idle.%s
 
 Because Claude hides tool details in the UI, always mention in your replies which commands you ran and which files you read or changed.`
+
+// phoneInstruction joins the list above when the phone_link tool exists.
+const phoneInstruction = "\n- If the user wants Pintu on their phone or Home Screen, or a way to unlock without waiting for a link, call phone_link."
 
 // New returns a Server.
 func New(opts Options) *Server {
@@ -190,10 +205,14 @@ func New(opts Options) *Server {
 	// The SDK logs every (stateless) connection at Info; keep only its
 	// warnings and errors in Pintu's log.
 	sdkLog := slog.New(minLevel{opts.Logger.Handler(), slog.LevelWarn})
+	phone := ""
+	if opts.PhoneLink != nil {
+		phone = phoneInstruction
+	}
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "pintu", Title: "Pintu", Version: opts.Version,
 		Description: "Let Claude use your computer, only when you unlock it.", WebsiteURL: "https://pintu.computer",
 		Icons: serverIcons()},
-		&mcp.ServerOptions{Instructions: instructions, Logger: sdkLog})
+		&mcp.ServerOptions{Instructions: fmt.Sprintf(instructions, phone), Logger: sdkLog})
 	// Approving a request unlocks the app; the chat that asked becomes a
 	// chat then (and the unlock is logged).
 	opts.Gate.OnClaimed = s.claimed

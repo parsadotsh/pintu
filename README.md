@@ -12,7 +12,10 @@ computer it asks, and you unlock in one of these ways:
   also unlock from the menu bar before Claude asks.
 * **A passkey**, from the link Claude shows in the chat: tap it on your
   phone (or open it on the computer) and confirm with Face ID or Touch ID.
-  Your phone's Pintu page can unlock directly, too.
+* **Pintu on your Home Screen**: your phone's Pintu page shows what's
+  waiting and unlocks with your passkey, no link needed. Ask Claude for
+  it ("put Pintu on my Home Screen"), take the offer after unlocking from
+  a link on your phone, or scan the QR code in Settings → Ways to unlock.
 * **An authenticator code** you give Claude. Say it up front ("unlock my
   laptop, 603501") and Pintu unlocks straight away, which is handy in voice
   chats.
