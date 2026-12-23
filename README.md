@@ -13,6 +13,8 @@ Let Claude use your Mac, locked until you let it in.
 </picture>
 </div>
 
+<br>
+
 Pintu is a menu bar app that gives Claude a connector to your Mac: it can run
 commands, read and write files, take screenshots, and use the MCP servers you
 already have there. It works from claude.ai, your phone, and by voice.

@@ -52,8 +52,13 @@ func setup(t *testing.T) (*Gate, *clock, *memPersister, *[]Event) {
 	cfg := DefaultConfig()
 	cfg.IdlePresets = [2]time.Duration{15 * time.Minute, time.Hour} // the numbers these tests use
 	g := New(cfg, c.now, p, nil)
+	var mu sync.Mutex // events come from whichever goroutine caused them
 	var evs []Event
-	g.OnEvent = func(e Event) { evs = append(evs, e) }
+	g.OnEvent = func(e Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		evs = append(evs, e)
+	}
 	return g, c, p, &evs
 }
 
