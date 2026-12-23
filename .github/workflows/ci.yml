@@ -10,11 +10,20 @@ permissions:
 
 jobs:
   test:
+    name: Test (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, windows-2025]
+        include:
+          - { name: macOS, os: macos-15 }
+          - { name: Linux, os: ubuntu-24.04, tags: purego }
+          - { name: Windows, os: windows-2025 }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAGS: ${{ matrix.tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -22,26 +31,32 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-          cache: false # no cross-run state in builds we verify
       - name: Check formatting
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-      # Linux uses Wails' purego backend (GTK and WebKitGTK are loaded at
-      # run time), so no GTK development packages are needed to build.
-      - name: Build tags
-        shell: bash
-        run: |
-          tags=""
-          [[ "$RUNNER_OS" == Linux ]] && tags="purego"
-          echo "TAGS=$tags" >> "$GITHUB_ENV"
-          echo "HARNESS_TAGS=harness${tags:+,$tags}" >> "$GITHUB_ENV"
       - run: go vet -tags "$TAGS" ./...
-        shell: bash
-      - run: go vet -tags "$HARNESS_TAGS" ./...
-        shell: bash
+      - run: go vet -tags "harness,$TAGS" ./...
+      # Windows is only built and vetted: several tests assume POSIX file
+      # modes and /bin/sh.
       - run: go build -tags "$TAGS" ./...
-        shell: bash
-      # Windows is not supported yet: several tests assume POSIX file modes
-      # and /bin/sh. It is built and vetted only.
       - run: go test -race -tags "$TAGS" ./...
         if: runner.os != 'Windows'
+
+  browser:
+    name: Browser tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: npm ci
+        working-directory: test/e2e
+      - run: npx playwright install chromium
+        working-directory: test/e2e
+      - run: node run.mjs
+        working-directory: test/e2e
+        env:
+          CHANNEL: chromium

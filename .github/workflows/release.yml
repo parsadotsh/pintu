@@ -1,8 +1,9 @@
 name: Release
 
-# Builds every platform with scripts/build.sh, attests build provenance
-# (Sigstore, via GitHub artifact attestations) and creates a draft release.
-# Signing/notarisation of macOS and Windows binaries is not set up yet.
+# On a version tag: builds Pintu.zip twice, on separate machines, and goes on
+# only if both are identical. Then signs a build attestation (SLSA provenance,
+# through Sigstore) and publishes the release.
+# See docs/reproducible-builds.md.
 
 on:
   push:
@@ -12,21 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - { os: macos-15, goos: darwin, goarch: arm64 }
-          - { os: macos-15, goos: darwin, goarch: amd64 }
-          - { os: ubuntu-24.04, goos: linux, goarch: amd64 }
-          - { os: ubuntu-24.04, goos: linux, goarch: arm64 }
-          - { os: ubuntu-24.04, goos: windows, goarch: amd64 }
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      id-token: write      # Sigstore signing of the attestation
-      attestations: write
+  test:
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,45 +23,63 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Test
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64' || matrix.goos == 'darwin' && matrix.goarch == 'arm64'
-        run: go test ./...
-      - name: Build
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          VERSION: ${{ github.ref_name }}
-        run: ./scripts/build.sh
-      - name: Zip the macOS app
-        if: matrix.goos == 'darwin'
-        run: |
-          cd dist
-          ditto -c -k --keepParent "Pintu-${{ matrix.goarch }}.app" "Pintu-macOS-${{ matrix.goarch }}.zip"
-          rm -rf "Pintu-${{ matrix.goarch }}.app"
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - run: go test ./...
+
+  build:
+    name: Build (${{ matrix.copy }} of 2)
+    strategy:
+      matrix:
+        copy: [1, 2]
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          subject-path: |
-            dist/pintu-*
-            dist/Pintu-*.zip
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false # nothing carried over from other runs
+      - run: ./scripts/build.sh release
+        env:
+          VERSION: ${{ github.ref_name }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pintu-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: copy-${{ matrix.copy }}
           path: dist/
           if-no-files-found: error
 
   release:
-    needs: build
+    name: Compare, attest, publish
+    needs: [test, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write # signs the attestation
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Both builds are identical
+        run: |
+          sha256sum copy-*/Pintu.zip
+          cmp copy-1/Pintu.zip copy-2/Pintu.zip
+          cmp copy-1/buildinfo.txt copy-2/buildinfo.txt
+      # The program inside is attested too: Safari unpacks the zip and throws
+      # it away, and this way an installed app can be checked.
+      - run: unzip -q copy-1/Pintu.zip -d app
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          path: dist
-          merge-multiple: true
-      - name: Checksums
-        run: cd dist && sha256sum pintu-* Pintu-*.zip 2>/dev/null | grep -v buildinfo > SHA256SUMS
-      - name: Draft release
+          subject-path: |
+            copy-1/Pintu.zip
+            app/Pintu.app/Contents/MacOS/Pintu
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" --draft --verify-tag --repo "${{ github.repository }}" --title "${{ github.ref_name }}" dist/*
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd copy-1
+          sha256sum Pintu.zip > SHA256SUMS
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Pintu ${TAG#v}" \
+            --notes "For macOS 13 or later, Apple silicon and Intel. [How to open it the first time](https://pintu.computer/#open) and [how to check it](https://pintu.computer/#check)." \
+            Pintu.zip SHA256SUMS buildinfo.txt

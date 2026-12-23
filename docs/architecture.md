@@ -1,12 +1,12 @@
 # Pintu: architecture
 
-Status: milestone 1. Pintu was called Session Gate; internal names (module
-path, data folder, keychain service) still use that name.
+How Pintu works inside, what it protects against, and what it doesn't. Pintu
+is new and has not been audited by anyone outside the project.
 
 ## 1. Goal and non-goals
 
 A desktop app (one binary) that runs on the owner's computer and exposes a
-remote MCP server to Claude.ai (custom connector). Pintu is **locked** until
+remote MCP server to Claude.ai (custom connector) and other MCP clients. Pintu is **locked** until
 the owner **unlocks** it for a connected app; only then can that app run
 commands and read/write files. There is no server operated by us. The only
 third party is Tailscale, for coordination and the Funnel relay.
@@ -18,7 +18,7 @@ The owner can unlock with:
   computer), or from the phone page (made for the Home Screen);
 - an authenticator code.
 
-Web Push was removed in milestone 1: it was unreliable (silent on iPhone,
+Web Push was tried and removed: it was unreliable (silent on iPhone,
 needs a Home Screen install) and only opened the approval page anyway.
 
 Non-goals for v1:
@@ -227,17 +227,18 @@ authorization spec.
   modes every OAuth path answers 404.
 * **Clients.**
   - Client ID Metadata Documents come first, then DCR (RFC 7591).
-  - Metadata documents are fetched only from `claude.ai`, `claude.com` or
-    `anthropic.com` (and their subdomains). The fetch is HTTPS only, takes at
+  - Metadata documents may come from any public host, so clients other than
+    Claude can connect. The fetch is HTTPS only, takes at
     most 5 s and 64 KB, follows no redirects, and refuses private or loopback
     addresses at connect time.
   - Fetched documents are cached for 10 minutes. The document's `client_id`
     must equal its URL.
   - DCR registers public clients, or confidential ones with a hashed secret.
     It is rate limited, and at most 50 clients are stored.
-  - **The only redirect URI accepted is
-    `https://claude.ai/api/mcp/auth_callback`**, so an authorization code can
-    only ever go to Claude.
+  - Redirect URIs must be `https://`, or `http://` on loopback (for apps on
+    the owner's computer), with no user info or fragment. The request is
+    matched exactly against the client's registered URIs, and the consent
+    page, window and panel show the host the code goes back to.
 * **Authorization.**
   - The flow is the authorization code flow with **PKCE S256** (required; no
     other method is accepted) and the resource parameter (RFC 8707), which
@@ -628,11 +629,11 @@ data folder and its keychain items, and restarts into first run.
   codes and pending connection requests live in memory only.
 * **Unlocks** are sealed rows too (kind `session`: the app, reason, method,
   idle window and times). Unlock requests live in memory only.
-* **Keychain items** use the service `session-gate`. A non-default `--data-dir`
-  gets its own `session-gate (<hash>)`, so development runs never touch the
+* **Keychain items** use the service `Pintu`. A non-default `--data-dir`
+  gets its own `Pintu (<hash>)`, so development runs never touch the
   real items. The items are `master-key`, `tailscale-state-key` and
-  `connector-key` (a `vapid-private-key` from earlier versions is deleted on
-  reset).
+  `connector-key`. Pintu was first called Session Gate: an installation from
+  then keeps its folder, file names and keychain items (`session-gate`).
 * **Tailscale log upload** (`log.tailscale.com`) is **off** unless
   `tailscale_log_upload` is set (`logtail.Disable()`).
 
@@ -755,9 +756,9 @@ lock. Pintu is each server's MCP client:
 |--------|------------|
 | Scanner finds the ts.net host name | secret paths (404); optional Anthropic IP allowlist |
 | Connector URL/key leaks | in `oauth` mode the URL alone gets nothing: a token needs the owner's consent; in `key` and `url` modes, whoever has the URL (and key) shares the `connector` app's unlock while it lasts, and while it is locked can only ask; requests show a verification code; rotation in Settings |
-| OAuth endpoints are discoverable at the origin root | they need the owner's passkey or Touch ID to issue anything; codes go only to Claude's callback; tokens only work at the secret MCP path |
+| OAuth endpoints are discoverable at the origin root | they need the owner's passkey or Touch ID to issue anything; the consent shows which app asks and the host it returns to; codes need the client's PKCE verifier; tokens only work at the secret MCP path |
 | Someone tricks the owner into approving their connection request | the consent page and Pintu show a verification code to match; a new connection is its own app and stays locked until the owner unlocks it |
-| Metadata-document fetch used for SSRF | host allowlist, HTTPS only, no redirects, private/loopback addresses refused at connect time |
+| Metadata-document fetch used for SSRF | HTTPS only, no redirects, private/loopback addresses refused at connect time |
 | Stolen refresh token | rotation with reuse detection revokes the connection; expiry after 30 days idle and 90 days total; disconnect in Settings |
 | Stolen access token | works only at the secret MCP path, for 1 h at most, and only while its app is unlocked; locking or disconnecting the app stops it |
 | Prompt-injected Claude spams `unlock` | 3 pending at most, rate limit, deny button; requests show the reason and code |
@@ -783,7 +784,7 @@ read them without a prompt. Touch ID stops synthetic clicks in the tray panel;
 it does not stop a process that reads the keychain.
 
 **Planned:** once binaries are signed, call Security.framework directly (cgo),
-with items restricted to the signed app ([roadmap.md](roadmap.md) §2).
+with items restricted to the signed app.
 
 ## 11. Verified vs. unverified
 
