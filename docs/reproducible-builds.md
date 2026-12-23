@@ -49,7 +49,7 @@ Command Line Tools) version in the release's `buildinfo.txt`.
 | Version | only from the tag, with `-X main.version` |
 | macOS | deployment target 13.0; the SDK and clang come from Xcode 16.2 |
 | Icon, licences, zip | made by `scripts/bundle`, in Go: sorted entries, one timestamp (the commit's) |
-| Signature | ad hoc: it has no identity or date in it |
+| Signature | ad hoc: it has no identity or date in it; 16 KB pages, whichever Mac signs it |
 
 macOS builds need C (the menu bar and Touch ID), which is why the Xcode version
 matters. It is written to `buildinfo.txt` with each release.

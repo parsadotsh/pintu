@@ -128,8 +128,9 @@ if [[ -n "$release" ]]; then
   lipo -create -output "$tmp/universal" "$tmp/arm64" "$tmp/amd64"
   app="$tmp/Pintu.app"
   make_app "$tmp/universal" "$app"
-  # Ad hoc: no identity, so the same bytes for everyone.
-  codesign --force --timestamp=none --sign - "$app" 2>/dev/null
+  # Ad hoc: no identity, so the same bytes for everyone. The page size is
+  # otherwise the Mac's own (4 KB on Intel, 16 KB on Apple silicon).
+  codesign --force --timestamp=none --pagesize 16384 --sign - "$app" 2>/dev/null
   codesign --verify --deep --strict "$app"
   bundle zip "$app" dist/Pintu.zip
   buildinfo "darwin/universal" dist/Pintu.zip | tee dist/buildinfo.txt
