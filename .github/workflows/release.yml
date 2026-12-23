@@ -1,13 +1,15 @@
 name: Release
 
-# On a version tag: builds Pintu.zip twice, on separate machines, and goes on
-# only if both are identical. Then signs a build attestation (SLSA provenance,
-# through Sigstore) and publishes the release.
+# On a version tag: builds Pintu.zip twice, on an Apple silicon Mac and an
+# Intel one, and goes on only if both are identical. Then signs a build
+# attestation (SLSA provenance, through Sigstore) and publishes the release.
+# Run by hand, it only builds and compares.
 # See docs/reproducible-builds.md.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,11 +28,13 @@ jobs:
       - run: go test ./...
 
   build:
-    name: Build (${{ matrix.copy }} of 2)
+    name: Build (${{ matrix.name }})
     strategy:
       matrix:
-        copy: [1, 2]
-    runs-on: macos-15
+        include:
+          - { copy: 1, name: Apple silicon, os: macos-15 }
+          - { copy: 2, name: Intel, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
     steps:
@@ -68,12 +72,14 @@ jobs:
       # The program inside is attested too: Safari unpacks the zip and throws
       # it away, and this way an installed app can be checked.
       - run: unzip -q copy-1/Pintu.zip -d app
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             copy-1/Pintu.zip
             app/Pintu.app/Contents/MacOS/Pintu
       - name: Publish
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

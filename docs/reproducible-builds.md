@@ -27,8 +27,8 @@ to it.
 ## Is it what the source builds to?
 
 The build is reproducible: the same tag gives the same `Pintu.zip`, byte for
-byte. Every release is built twice, on separate machines, and is published
-only if both came out identical. To be the third:
+byte. Every release is built twice, on an Apple silicon Mac and on an
+Intel one, and is published only if both came out identical. To be the third:
 
 ```sh
 git clone https://github.com/parsadotsh/pintu && cd pintu
