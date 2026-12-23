@@ -3,12 +3,14 @@
 //
 //	go run ./scripts/bundle icns <Pintu.icns>          the app icon (from internal/icon)
 //	go run ./scripts/bundle notices <file>             licences of everything in the binary
+//	go run ./scripts/bundle clean-signature <binary>   zero the unused end of its code signatures
 //	go run ./scripts/bundle zip <Pintu.app> <out.zip>  sorted entries, one timestamp (SOURCE_DATE_EPOCH)
 package main
 
 import (
 	"archive/zip"
 	"bytes"
+	"debug/macho"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -35,10 +37,12 @@ func main() {
 		err = os.WriteFile(args[1], icns(), 0o644)
 	case len(args) == 2 && args[0] == "notices":
 		err = notices(args[1])
+	case len(args) == 2 && args[0] == "clean-signature":
+		err = cleanSignature(args[1])
 	case len(args) == 3 && args[0] == "zip":
 		err = zipApp(args[1], args[2])
 	default:
-		err = errors.New("usage: bundle icns <out> | notices <out> | zip <app> <out>")
+		err = errors.New("usage: bundle icns <out> | notices <out> | clean-signature <binary> | zip <app> <out>")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bundle:", err)
@@ -142,6 +146,46 @@ func notices(out string) error {
 		}
 	}
 	return os.WriteFile(out, buf.Bytes(), 0o644)
+}
+
+// cleanSignature zeroes what codesign leaves after the signature in each
+// architecture's reserved space. Some macOS versions leave whatever was in
+// memory there, so signing the same program twice gives different files. The
+// space is past the end of the signature and nothing reads it.
+func cleanSignature(path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	fat, err := macho.NewFatFile(bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	defer fat.Close()
+	const (
+		lcCodeSignature = 0x1d
+		superBlobMagic  = 0xfade0cc0
+	)
+	for _, arch := range fat.Arches {
+		signed := false
+		for _, l := range arch.Loads {
+			raw := l.Raw()
+			if arch.ByteOrder.Uint32(raw) != lcCodeSignature {
+				continue
+			}
+			start := int(arch.Offset) + int(arch.ByteOrder.Uint32(raw[8:]))
+			space := b[start:][:arch.ByteOrder.Uint32(raw[12:])]
+			if binary.BigEndian.Uint32(space) != superBlobMagic {
+				return fmt.Errorf("%s: unexpected code signature", arch.Cpu)
+			}
+			clear(space[binary.BigEndian.Uint32(space[4:]):])
+			signed = true
+		}
+		if !signed {
+			return fmt.Errorf("%s: not signed", arch.Cpu)
+		}
+	}
+	return os.WriteFile(path, b, 0o755)
 }
 
 // zipApp archives an app bundle: entries in name order, one timestamp,
