@@ -634,8 +634,9 @@ data folder and its keychain items, and restarts into first run.
   the file and starts a helper (the same program) that waits for Pintu to
   quit, puts the new app in the old one's place, checks its signature, and
   opens it. If a step fails, the old app is put back. A release is started
-  on an Apple silicon and an Intel Mac before it is published, since a
-  version that installs but doesn't start couldn't update itself again.
+  before it is published, by GitHub on an Intel Mac and by the owner on an
+  Apple silicon one (`scripts/check-before-approval.sh`), since a version
+  that installs but doesn't start couldn't update itself again.
 * **Afterwards.** Pintu says that it was updated, or that it wasn't. If it
   finds itself signed differently from last time (after 0.1.0, or between the
   release and a build of one's own), macOS's old entries look switched on but no

@@ -15,7 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-15 }
+          # Intel: GitHub's Apple silicon Macs are often out of capacity.
+          - { name: macOS, os: macos-15-intel }
           - { name: Linux, os: ubuntu-24.04, tags: purego }
           - { name: Windows, os: windows-2025 }
     runs-on: ${{ matrix.os }}
@@ -44,7 +45,7 @@ jobs:
 
   browser:
     name: Browser tests
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

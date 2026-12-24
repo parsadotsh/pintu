@@ -1,0 +1,48 @@
+name: After a release
+
+# On an Apple silicon Mac, once a release is out: checks its attestation and
+# signature, builds its tag again and compares, and starts it. It holds nothing
+# up, since these Macs are often out of capacity: if none came, run it again.
+# See docs/reproducible-builds.md.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to check, such as v0.2.1
+        required: true
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  check:
+    name: Apple silicon
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: ./scripts/verify.sh "$TAG"
+      - run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern Pintu.zip --dir release
+          ./scripts/check-app.sh release/Pintu.zip "$TAG"
+      - name: Pintu's updater accepts the signature
+        run: |
+          ditto -x -k release/Pintu.zip app
+          PINTU_RELEASE_APP="$PWD/app/Pintu.app" go test -count=1 -run '^TestReleaseSigned$' -v ./internal/update

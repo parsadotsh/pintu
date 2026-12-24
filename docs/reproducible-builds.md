@@ -32,8 +32,11 @@ to it.
 ## Is it what the source builds to?
 
 The build is reproducible: the same tag gives the same app, byte for byte.
-Every release is built twice, on an Apple silicon Mac and on an Intel one, and
-goes on only if both came out identical. Then it is signed with Pintu's
+Every release is built twice by GitHub, on two separate Intel Macs, and goes on
+only if both came out identical. (Either kind of Mac builds the whole app, for
+both. GitHub's Apple silicon ones are too often out of capacity to depend on;
+once a release is out, one of them [builds it again](../.github/workflows/after-release.yml)
+and compares.) Then it is signed with Pintu's
 certificate. Nobody else can make that signature, but it can be taken off
 again, which leaves the bytes anyone can build. To be the third:
 

@@ -2,15 +2,20 @@ name: Release
 
 # On a version tag:
 #
-#   build     builds the app twice, on an Apple silicon Mac and an Intel one,
-#             and starts it on each
+#   build     builds the app twice, on two separate Macs, and starts it on each
 #   compare   goes on only if both are identical
 #   sign      waits for the owner's approval, then signs it with Pintu's
 #             certificate. Only this job, in the protected "release"
 #             environment, can read the key
-#   check     starts the signed app on both kinds of Mac
+#   check     starts the signed app
 #   publish   signs a build attestation (SLSA provenance, through Sigstore)
 #             and publishes the release with it
+#
+# All on GitHub's Intel Macs: its Apple silicon ones are often out of capacity,
+# and a job that waits 15 minutes for one is cancelled. Either kind builds both
+# halves of the app. For Apple silicon, the owner runs
+# scripts/check-before-approval.sh on such a Mac before approving, and
+# after-release.yml rebuilds and starts the published release on one of GitHub's.
 #
 # Installed copies of Pintu update only to a file that the attestation covers
 # and that is signed with the certificate (internal/update).
@@ -27,7 +32,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,13 +44,11 @@ jobs:
       - run: go test ./...
 
   build:
-    name: Build (${{ matrix.name }})
+    name: Build (copy ${{ matrix.copy }})
     strategy:
       matrix:
-        include:
-          - { copy: 1, name: Apple silicon, os: macos-15 }
-          - { copy: 2, name: Intel, os: macos-15-intel }
-    runs-on: ${{ matrix.os }}
+        copy: [1, 2]
+    runs-on: macos-15-intel
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
     steps:
@@ -90,7 +93,7 @@ jobs:
     name: Sign (waits for approval)
     needs: compare
     if: github.ref_type == 'tag'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     environment: release # its secret is the key; the owner has to approve each run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,14 +118,9 @@ jobs:
           if-no-files-found: error
 
   check:
-    name: Check the signed app (${{ matrix.name }})
+    name: Check the signed app
     needs: sign
-    strategy:
-      matrix:
-        include:
-          - { name: Apple silicon, os: macos-15 }
-          - { name: Intel, os: macos-15-intel }
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
