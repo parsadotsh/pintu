@@ -1,8 +1,12 @@
 package desktop
 
 import (
+	"golang.org/x/sys/unix"
 	"log/slog"
+	"os"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 	"github.com/godbus/dbus/v5"
@@ -119,15 +123,23 @@ func (n *linuxNotes) close(id string) {
 }
 
 // Complain tells the owner why Pintu couldn't start: opened from the app menu
-// or at login, it has no other way to say so.
+// or at login, it has no other way to say so. In a terminal it has, and this
+// does nothing.
 func Complain(message string) {
+	if st, err := os.Stderr.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
+		if _, err := unix.IoctlGetTermios(int(os.Stderr.Fd()), unix.TCGETS); err == nil {
+			return
+		}
+	}
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return
 	}
 	defer conn.Close()
-	conn.Object(notifyName, notifyPath).Call(notifyName+".Notify", 0, "Pintu", uint32(0), AppID, "Pintu couldn't start", message,
+	conn.Object(notifyName, notifyPath).Call(notifyName+".Notify", 0, "Pintu", uint32(0), AppID, "Pintu couldn't start", strings.ToUpper(message[:1])+message[1:],
 		[]string{}, map[string]dbus.Variant{"desktop-entry": dbus.MakeVariant(AppID), "urgency": dbus.MakeVariant(byte(urgencyHigh))}, int32(-1))
+	// GNOME takes it down once whoever sent it is gone.
+	time.Sleep(12 * time.Second)
 }
 
 // useToken has the window come forward with the token of the click that asked

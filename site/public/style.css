@@ -96,6 +96,8 @@ pre {
   overflow-wrap: break-word;
 }
 code { font: inherit; }
+p code { font: .875em "SF Mono", Menlo, ui-monospace, monospace; }
+.after { margin-top: 1.125rem; }
 
 footer { margin-top: 5rem; color: var(--faint); font-size: .875rem; text-align: center; }
 footer p { margin: 0; }

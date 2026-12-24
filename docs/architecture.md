@@ -13,7 +13,8 @@ third party is Tailscale, for coordination and the Funnel relay.
 
 The owner can unlock with:
 - Touch ID on the computer, from the tray panel that opens by itself when
-  Claude asks, or before Claude asks;
+  Claude asks, or before Claude asks (on Linux, the login password or a
+  fingerprint, in Pintu's window);
 - a passkey, from the per-request link Claude shows in the chat (phone or
   computer), or from the phone page (made for the Home Screen);
 - an authenticator code.
@@ -824,6 +825,29 @@ it does not stop a process that reads the keychain.
 **Planned:** call Security.framework directly (cgo), with items restricted to
 the app's signature, now that it stays the same.
 
+### Linux
+
+The same program, with the desktop's own services where macOS has its own:
+
+- **Keys:** the Secret Service (`org.freedesktop.secrets`), which KWallet and
+  GNOME Keyring both provide. `internal/secrets/wake_linux.go` starts it if
+  nothing has. As on macOS, a program running as the owner can read them.
+- **Approving at the computer:** polkit, with an action of Pintu's own
+  (`computer.pintu.app.confirm`, `auth_self`). It has to be described in
+  `/usr/share/polkit-1/actions`, so setup writes that one file through `pkexec`.
+  It grants nothing: the answer is yes or no, and is asked for every time.
+- **Screenshots:** the Screenshot portal, which asks the owner once and gives the
+  whole screen. No protocol lets an app on Wayland list or capture others' windows.
+- **Notifications, tray, dark mode:** freedesktop.org's D-Bus interfaces. A click on
+  a notification carries an activation token, without which Wayland won't bring
+  the window forward.
+- **The window's sandbox:** WebKit runs its pages in a bubblewrap sandbox. Ubuntu
+  23.10 and later doesn't let programs make one without an AppArmor profile, and
+  WebKit then stops the app; Pintu checks first, and there runs its window
+  without. It only ever shows Pintu's own pages, under a strict content policy.
+- **Installing:** `pintu install` puts everything in `~/.local`, so updating needs no
+  administrator. Updates are checked by attestation alone.
+
 ## 11. Verified vs. unverified
 
 Verified:
@@ -866,10 +890,12 @@ Unverified:
   trigger is unit-tested).
 * The Touch ID **prompt** wording for an unbundled binary.
 * Open at login from an unbundled binary (LaunchAgent) across reboots.
-* The desktop app on Windows (WebView2) and Linux (GTK 4 / WebKitGTK 6 via
-  purego): it compiles; nothing has run there yet. That includes what was
-  written for them since: PowerShell and hidden consoles, the data-folder
-  lock, screenshots (Windows), `pintu install` (Linux), the installer
-  (`scripts/windows`, `scripts/linux`), and updating there.
+* The desktop app on Windows (WebView2): it compiles; nothing has run there
+  yet. That includes PowerShell and hidden consoles, the data-folder lock,
+  screenshots, the installer (`scripts/windows`), and updating there.
+* On Linux (tried by hand on Fedora 45 KDE and Ubuntu 24.04 GNOME, Wayland,
+  x86-64, in virtual machines): going online with a real Tailscale account,
+  a fingerprint reader, X11 sessions, more than one display, and the window
+  on ARM.
 * Real-world Funnel behaviour: first-certificate latency and public DNS
   propagation for a new machine name.

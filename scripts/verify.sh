@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Checks a release: its attestation, its signature, and that this Mac builds
-# the same bytes (all but the signature, which needs the key).
+# Checks a release: its attestation, its signature, and that this machine
+# builds the same bytes (all but the signature, which needs the key). The Linux
+# programs on any machine, the Mac app on a Mac.
 #
 #   ./scripts/verify.sh v0.1.0
 #
-# Needs a Mac, Go, the GitHub CLI, and the release's Xcode or Command Line
+# Needs Go and the GitHub CLI; for the Mac app, also the release's Xcode or Command Line
 # Tools version (see docs/reproducible-builds.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,13 +18,31 @@ trap 'git worktree remove --force "$tmp/src" 2>/dev/null || true; rm -rf "$tmp"'
 echo "Downloading $tag…"
 gh release download "$tag" --repo "$repo" --dir "$tmp/release"
 
+linux=()
+for f in pintu-linux-amd64 pintu-linux-arm64; do # since 0.3.0
+  [[ ! -f "$tmp/release/$f" ]] || linux+=("$f")
+done
+
 echo "Checking its attestation…"
-gh attestation verify "$tmp/release/Pintu.zip" --repo "$repo" --source-ref "refs/tags/$tag" >/dev/null
-echo "  Pintu.zip was built by $repo's workflow, from $tag."
+for f in Pintu.zip ${linux[@]+"${linux[@]}"}; do
+  gh attestation verify "$tmp/release/$f" --repo "$repo" --source-ref "refs/tags/$tag" >/dev/null
+  echo "  $f was built by $repo's workflow, from $tag."
+done
 
 echo "Building $tag here…"
 git fetch --quiet --force origin tag "$tag"
 git worktree add --quiet --detach "$tmp/src" "$tag"
+if [[ ${#linux[@]} != 0 ]]; then
+  VERSION="$tag" "$tmp/src/scripts/build.sh" release-linux >"$tmp/build.log" 2>&1 || { tail -30 "$tmp/build.log" >&2; exit 1; }
+  for f in "${linux[@]}"; do
+    cmp "$tmp/release/$f" "$tmp/src/dist/$f"
+    echo "  $f is identical."
+  done
+fi
+if [[ "$(uname -s)" != Darwin ]]; then
+  echo "The Mac app needs a Mac to check."
+  exit
+fi
 VERSION="$tag" "$tmp/src/scripts/build.sh" release >"$tmp/build.log" 2>&1 || { tail -30 "$tmp/build.log" >&2; exit 1; }
 
 release="$tmp/release/Pintu.zip" built="$tmp/src/dist/Pintu.zip" # 0.1.0 wasn't signed

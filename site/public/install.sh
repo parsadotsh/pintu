@@ -9,7 +9,7 @@ set -eu
 
 main() {
   releases=https://github.com/parsadotsh/pintu/releases/latest/download
-  [ "$(uname -s)" = Linux ] || die "This is for Linux. For Mac and Windows, see https://pintu.computer"
+  [ "$(uname -s)" = Linux ] || die "This is for Linux. For Mac, see https://pintu.computer"
   [ "$(id -u)" != 0 ] || die "Run this as yourself, not as root: Pintu runs with your permissions."
   case "$(uname -m)" in
     x86_64 | amd64) file=pintu-linux-amd64 ;;

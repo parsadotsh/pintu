@@ -16,14 +16,17 @@ SLSA provenance signed through Sigstore). With the
 # the app you installed
 gh attestation verify --repo parsadotsh/pintu /Applications/Pintu.app/Contents/MacOS/Pintu
 
+# on Linux
+gh attestation verify --repo parsadotsh/pintu ~/.local/bin/pintu
+
 # or the zip
 gh attestation verify --repo parsadotsh/pintu Pintu.zip
 ```
 
 Pintu makes the same check itself before it installs an update: the release
 includes the record (`pintu.sigstore.json`), and only a file it covers, built
-by this repository's release workflow from that version's tag, is installed. It
-must also be signed with Pintu's certificate (below).
+by this repository's release workflow from that version's tag, is installed. On a
+Mac it must also be signed with Pintu's certificate (below).
 
 The program's signature covers the rest of the app (icon, Info.plist,
 licences), so `codesign --verify --strict /Applications/Pintu.app` ties those
@@ -46,8 +49,14 @@ git clone https://github.com/parsadotsh/pintu && cd pintu
 ```
 
 It downloads the release, checks its attestation and signature, builds the tag
-in a fresh checkout, takes the signature off the release, and compares. You need a Mac, Go, the GitHub CLI, and the Xcode (or
-Command Line Tools) version in the release's `buildinfo.txt`.
+in a fresh checkout, takes the signature off the release, and compares. For the Mac
+app you need a Mac, Go, the GitHub CLI, and the Xcode (or Command Line Tools)
+version in the release's `buildinfo.txt`.
+
+The Linux programs are plain Go, so any machine builds them, and the script checks
+them on Linux as well as on a Mac. GitHub builds both on an x86-64 machine and on
+an ARM one, and goes on only if they came out identical. They have no signature
+besides the attestation.
 
 ## What makes it the same every time
 

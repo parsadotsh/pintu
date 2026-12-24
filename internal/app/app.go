@@ -164,7 +164,7 @@ func Run(ctx context.Context, opts Options) error {
 			if cmd := packages(); cmd != nil {
 				how = " Install it with: " + strings.Join(cmd, " ")
 			}
-			desktop.Complain("Its window needs " + m + "." + how)
+			go desktop.Complain("Its window needs " + m + "." + how)
 		}
 		fmt.Printf("\nPintu %s is running (%s mode).\nOpen Pintu (this computer only): %s\n\n", opts.Version, a.cfg.Mode, setup.LaunchURL())
 		select {
@@ -310,8 +310,14 @@ func timeLeft(d time.Duration) string {
 // from the real one.
 func (a *App) instanceSuffix() string { return instanceSuffix(a.opts.DataDir) }
 
-// instanceID is how a second Pintu finds the running one.
-func instanceID(dataDir string) string { return BundleID + instanceSuffix(dataDir) }
+// instanceID is how a second Pintu finds the running one. On Linux it is part
+// of a D-Bus name, where no part may start with a digit.
+func instanceID(dataDir string) string {
+	if s := instanceSuffix(dataDir); s != "" {
+		return BundleID + ".data-" + s[1:]
+	}
+	return BundleID
+}
 
 func instanceSuffix(dataDir string) string {
 	if abs, _ := filepath.Abs(dataDir); abs != DefaultDataDir() {
