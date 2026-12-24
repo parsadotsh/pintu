@@ -1,7 +1,7 @@
-// Package icon provides Pintu's icons: the app icon ("Peek": an arched door
-// swung open, eyes peeking out of the doorway, on a cream tile), drawn by
-// scripts/appicon/peek.mjs and resized here, and the menu-bar door, closed
-// or open, drawn here at any size.
+// Package icon provides Pintu's icons: the app icon ("Peek": an arched door in
+// its frame, swung open into the room, eyes peeking out from behind it, on a
+// cream tile), drawn by scripts/appicon/peek.mjs and resized here, and the
+// menu-bar door, closed or open, drawn here at any size.
 package icon
 
 import (
