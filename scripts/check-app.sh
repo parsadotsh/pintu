@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts a built Mac app and sees that it stays up, before anyone gets it:
 #
-#   ./scripts/check-app.sh dist/Pintu.zip v0.2.0
+#   ./scripts/check-app.sh dist/Pintu-unsigned.zip v0.2.0
 #
 # It runs on a temporary data folder, without Tailscale or the keychain. On a
 # CI machine it also opens the real window and menu-bar icon.

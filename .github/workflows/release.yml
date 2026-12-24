@@ -1,11 +1,20 @@
 name: Release
 
-# On a version tag: builds Pintu.zip twice, on an Apple silicon Mac and an
-# Intel one, starts it on each, and goes on only if both are identical. Then
-# signs a build attestation (SLSA provenance, through Sigstore) and publishes
-# the release with it: installed copies of Pintu update only to a file that
-# this attestation covers (internal/update).
-# Run by hand, it only builds and compares.
+# On a version tag:
+#
+#   build     builds the app twice, on an Apple silicon Mac and an Intel one,
+#             and starts it on each
+#   compare   goes on only if both are identical
+#   sign      waits for the owner's approval, then signs it with Pintu's
+#             certificate. Only this job, in the protected "release"
+#             environment, can read the key
+#   check     starts the signed app on both kinds of Mac
+#   publish   signs a build attestation (SLSA provenance, through Sigstore)
+#             and publishes the release with it
+#
+# Installed copies of Pintu update only to a file that the attestation covers
+# and that is signed with the certificate (internal/update).
+# Run by hand, it only builds, compares, and tries signing with a throwaway key.
 # See docs/reproducible-builds.md.
 
 on:
@@ -50,18 +59,93 @@ jobs:
       - run: ./scripts/build.sh release
         env:
           VERSION: ${{ github.ref_name }}
-      - run: ./scripts/check-app.sh dist/Pintu.zip "$VERSION"
+      - run: ./scripts/check-app.sh dist/Pintu-unsigned.zip "$VERSION"
         env:
           VERSION: ${{ github.ref_name }}
+      # So that signing can't fail for a reason that was there all along.
+      - run: ./scripts/signing/rehearse.sh dist/Pintu-unsigned.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: copy-${{ matrix.copy }}
           path: dist/
           if-no-files-found: error
 
-  release:
-    name: Compare, attest, publish
+  compare:
+    name: Both builds are identical
     needs: [test, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - run: |
+          sha256sum copy-*/Pintu-unsigned.zip
+          cmp copy-1/Pintu-unsigned.zip copy-2/Pintu-unsigned.zip
+          cmp copy-1/buildinfo.txt copy-2/buildinfo.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: copy-1/
+          if-no-files-found: error
+
+  sign:
+    name: Sign (waits for approval)
+    needs: compare
+    if: github.ref_type == 'tag'
+    runs-on: macos-15
+    environment: release # its secret is the key; the owner has to approve each run
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: dist
+      - run: go build ./scripts/bundle # downloads what it needs, before the key is around
+      - run: ./scripts/signing/sign.sh dist/Pintu-unsigned.zip dist/Pintu.zip
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: dist/Pintu.zip
+          if-no-files-found: error
+
+  check:
+    name: Check the signed app (${{ matrix.name }})
+    needs: sign
+    strategy:
+      matrix:
+        include:
+          - { name: Apple silicon, os: macos-15 }
+          - { name: Intel, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: dist
+      - run: ./scripts/check-app.sh dist/Pintu.zip "$VERSION"
+        env:
+          VERSION: ${{ github.ref_name }}
+      - name: Pintu's updater accepts the signature
+        run: |
+          ditto -x -k dist/Pintu.zip app
+          PINTU_RELEASE_APP="$PWD/app/Pintu.app" go test -count=1 -run '^TestReleaseSigned$' -v ./internal/update
+
+  publish:
+    name: Attest and publish
+    needs: [sign, check]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -76,38 +160,39 @@ jobs:
           go-version-file: go.mod
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      - name: Both builds are identical
-        run: |
-          sha256sum copy-*/Pintu.zip
-          cmp copy-1/Pintu.zip copy-2/Pintu.zip
-          cmp copy-1/buildinfo.txt copy-2/buildinfo.txt
+        with:
+          name: unsigned
+          path: unsigned
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: release
       # The program inside is attested too: Safari unpacks the zip and throws
       # it away, and this way an installed app can be checked.
-      - run: unzip -q copy-1/Pintu.zip -d app
-      - if: github.ref_type == 'tag'
-        id: attest
+      - run: |
+          cp unsigned/buildinfo.txt release/
+          unzip -q release/Pintu.zip -d app
+      - id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            copy-1/Pintu.zip
+            release/Pintu.zip
             app/Pintu.app/Contents/MacOS/Pintu
       # What an installed Pintu will do with it, before there is no way back
       # (published releases can't be changed).
       - name: Pintu's updater accepts it
-        if: github.ref_type == 'tag'
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
           PINTU_RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          cp "$BUNDLE" copy-1/pintu.sigstore.json
-          PINTU_RELEASE_DIR="$PWD/copy-1" go test -count=1 -run '^TestReleaseFiles$' -v ./internal/update
+          cp "$BUNDLE" release/pintu.sigstore.json
+          PINTU_RELEASE_DIR="$PWD/release" go test -count=1 -run '^TestReleaseFiles$' -v ./internal/update
       - name: Publish
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          cd copy-1
+          cd release
           sha256sum Pintu.zip > SHA256SUMS
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Pintu ${TAG#v}" \
             --notes "For macOS 13 or later, Apple silicon and Intel. [How to open it the first time](https://pintu.computer/#open) and [how to check it](https://pintu.computer/#check)." \

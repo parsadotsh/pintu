@@ -2,5 +2,5 @@
 
 package app
 
-func adHocSigned() bool { return false }
+func signature() string { return "" }
 func bundleID() string  { return "" }

@@ -51,13 +51,14 @@ yourself, read [Checking a release](docs/reproducible-builds.md).
 
 Pintu asks GitHub once a day whether there is a newer version, and tells you in
 its window. Nothing is installed until you click *Update*; it then downloads the
-new version, checks that GitHub built it from this repository's source, and
-restarts. You can turn the daily check off in Settings.
+new version, checks that GitHub built it from this repository's source and that
+it is signed with Pintu's certificate, and restarts. You can turn the daily check off in Settings.
 
-macOS remembers permissions such as Desktop and Screen Recording for one
-build of an app that isn't notarized, so it asks again after each update.
+macOS keeps the permissions you gave Pintu, such as Desktop and Screen
+Recording, when it updates.
 
-Pintu 0.1.0 can't update itself: download the new version once by hand.
+Pintu 0.1.0 can't update itself: download the new version once by hand. It was
+signed differently, so macOS asks for the permissions again, that one time.
 
 ## Build
 
@@ -65,14 +66,15 @@ With the Go version in `go.mod` and Xcode's command line tools:
 
 ```sh
 ./scripts/build.sh            # dist/mac-<arch>/Pintu.app
-./scripts/build.sh release    # dist/Pintu.zip, the same as the release
+./scripts/build.sh release    # dist/Pintu-unsigned.zip, the release before signing
 go test ./...
 cd test/e2e && npm ci && node run.mjs    # every page and state, in a real browser
 node test/update/run.mjs                 # an app updating itself (macOS)
 ```
 
 `./scripts/dev-signing.sh`, once per Mac, makes macOS keep Pintu's permissions
-between your own builds. To run a separate copy without Tailscale or the
+between your own builds. (Yours and the released Pintu are signed differently:
+going from one to the other, macOS asks again.) To run a separate copy without Tailscale or the
 keychain:
 
 ```sh

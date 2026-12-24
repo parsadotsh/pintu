@@ -7,23 +7,23 @@ package app
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 
-// Asks the signature itself: the kernel's flags for a process (csops) don't
-// say "ad hoc" on every macOS.
-static int adHoc(void) {
+static int signature(char *out, int n) {
 	SecCodeRef code = NULL;
 	SecStaticCodeRef file = NULL;
-	CFDictionaryRef info = NULL;
-	uint32_t flags = 0;
+	SecRequirementRef req = NULL;
+	CFStringRef text = NULL;
+	int ok = 0;
 	if (SecCodeCopySelf(kSecCSDefaultFlags, &code) == errSecSuccess &&
 	    SecCodeCopyStaticCode(code, kSecCSDefaultFlags, &file) == errSecSuccess &&
-	    SecCodeCopySigningInformation(file, kSecCSSigningInformation, &info) == errSecSuccess) {
-		CFNumberRef n = CFDictionaryGetValue(info, kSecCodeInfoFlags);
-		if (n) CFNumberGetValue(n, kCFNumberSInt32Type, &flags);
+	    SecCodeCopyDesignatedRequirement(file, kSecCSDefaultFlags, &req) == errSecSuccess &&
+	    SecRequirementCopyString(req, kSecCSDefaultFlags, &text) == errSecSuccess) {
+		ok = CFStringGetCString(text, out, n, kCFStringEncodingUTF8);
 	}
-	if (info) CFRelease(info);
+	if (text) CFRelease(text);
+	if (req) CFRelease(req);
 	if (file) CFRelease(file);
 	if (code) CFRelease(code);
-	return (flags & kSecCodeSignatureAdhoc) != 0;
+	return ok;
 }
 
 static int bundleID(char *out, int n) {
@@ -34,9 +34,16 @@ static int bundleID(char *out, int n) {
 */
 import "C"
 
-// adHocSigned reports whether this program's signature names no developer,
-// so that macOS knows it only by its exact code.
-func adHocSigned() bool { return C.adHoc() != 0 }
+// signature is what macOS knows this program by, and keeps its privacy
+// permissions for: its identifier and certificate or, signed ad hoc, its exact
+// code. "" if it can't be told.
+func signature() string {
+	var buf [2048]C.char
+	if C.signature(&buf[0], 2048) == 0 {
+		return ""
+	}
+	return C.GoString(&buf[0])
+}
 
 // bundleID is the identifier of the app this runs from, "" if none.
 func bundleID() string {

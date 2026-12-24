@@ -137,6 +137,18 @@ func TestDownloadStalls(t *testing.T) {
 	}
 }
 
+// TestReleaseSigned checks the app in a release about to be published the way
+// an installed Pintu will, on a Mac (.github/workflows/release.yml).
+func TestReleaseSigned(t *testing.T) {
+	app := os.Getenv("PINTU_RELEASE_APP")
+	if app == "" {
+		t.Skip("only for a release")
+	}
+	if err := checkSignature(app); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestReleaseFiles checks a release about to be published the way an
 // installed Pintu will (.github/workflows/release.yml).
 func TestReleaseFiles(t *testing.T) {

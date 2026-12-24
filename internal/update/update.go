@@ -52,7 +52,8 @@ type State struct {
 type Result struct {
 	Version string `json:"version"`
 	OK      bool   `json:"ok"`
-	// Permissions: macOS forgot Pintu's privacy permissions with this update.
+	// Permissions: macOS forgot Pintu's privacy permissions (the update is
+	// signed differently; between releases that is only 0.1.0's successor).
 	Permissions bool `json:"permissions,omitempty"`
 }
 
@@ -98,13 +99,13 @@ type engine interface {
 }
 
 // Manager checks for updates and installs one when the owner says so. It
-// never installs by itself: an update restarts Pintu, and on macOS (which
-// ties privacy permissions to one build of an app that isn't notarized) it
-// means allowing Desktop, Screen Recording and the rest again.
+// never installs by itself: an update restarts Pintu, which stops what Claude
+// is running.
 type Manager struct {
 	opts   Options
 	source *source
 	eng    engine
+	signed func(app string) error // the downloaded app's signature
 
 	mu    sync.Mutex
 	st    State
@@ -120,9 +121,9 @@ const (
 
 // New prepares a Manager; Attach gives it the updater.
 func New(opts Options) *Manager {
-	m := &Manager{opts: opts, source: newSource(opts.CacheDir)}
+	m := &Manager{opts: opts, source: newSource(opts.CacheDir), signed: checkSignature}
 	if testSource != nil {
-		m.source = testSource()
+		m.source, m.signed = testSource(), testSigned
 	}
 	m.source.progress = m.progress
 	var err error
@@ -140,11 +141,7 @@ func New(opts Options) *Manager {
 			opts.Logger.Error("the update wasn't installed", "version", p, "running", opts.Version, "log", string(why))
 		}
 		// An update that wasn't installed leaves its download next to Pintu.
-		if dir := filepath.Dir(m.saved.Staged); strings.HasPrefix(filepath.Base(dir), "wails-update-") {
-			if err := os.RemoveAll(dir); err != nil {
-				opts.Logger.Warn("removing the update's download", "err", err)
-			}
-		}
+		m.removeStaged(m.saved.Staged)
 		m.saved.Helper, m.saved.Staged = "", ""
 		m.save()
 	}
@@ -159,7 +156,10 @@ func New(opts Options) *Manager {
 }
 
 // testSource replaces GitHub in test builds.
-var testSource func() *source
+var (
+	testSource func() *source
+	testSigned func(app string) error
+)
 
 // Attach hands over the app's updater. Without a call to it (or in a build
 // that isn't a release) nothing is ever checked.
@@ -312,11 +312,16 @@ func (m *Manager) install(eng engine, version string) error {
 	if err := eng.DownloadAndInstall(context.Background()); err != nil {
 		return err
 	}
+	app := eng.DownloadedPath()
+	if err := m.signed(app); err != nil {
+		m.removeStaged(app)
+		return err
+	}
 	m.mu.Lock()
 	m.st.Phase, m.st.Percent = Installing, 100
 	m.saved.Pending, m.saved.Last = version, nil
 	// (Where Wails's Restart has its helper write.)
-	m.saved.Staged = eng.DownloadedPath()
+	m.saved.Staged = app
 	m.saved.Helper = filepath.Join(os.TempDir(), fmt.Sprintf("wails-update-%d.log", os.Getpid()))
 	m.save()
 	m.mu.Unlock()
@@ -330,6 +335,16 @@ func (m *Manager) install(eng engine, version string) error {
 		return err
 	}
 	return nil
+}
+
+// removeStaged removes a downloaded update (Wails keeps each in a folder of
+// its own next to the app).
+func (m *Manager) removeStaged(app string) {
+	if dir := filepath.Dir(app); strings.HasPrefix(filepath.Base(dir), "wails-update-") {
+		if err := os.RemoveAll(dir); err != nil {
+			m.opts.Logger.Warn("removing the update's download", "err", err)
+		}
+	}
 }
 
 func (m *Manager) restarting(yes bool) {
@@ -354,8 +369,8 @@ func (m *Manager) Seen() {
 	m.save()
 }
 
-// PermissionsForgotten notes that macOS forgot the permissions with the
-// update that just happened (also one done by hand).
+// PermissionsForgotten notes that macOS forgot the permissions, since this
+// Pintu is signed differently from the last one.
 func (m *Manager) PermissionsForgotten() {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -22,7 +22,8 @@ gh attestation verify --repo parsadotsh/pintu Pintu.zip
 
 Pintu makes the same check itself before it installs an update: the release
 includes the record (`pintu.sigstore.json`), and only a file it covers, built
-by this repository's release workflow from that version's tag, is installed.
+by this repository's release workflow from that version's tag, is installed. It
+must also be signed with Pintu's certificate (below).
 
 The program's signature covers the rest of the app (icon, Info.plist,
 licences), so `codesign --verify --strict /Applications/Pintu.app` ties those
@@ -30,17 +31,19 @@ to it.
 
 ## Is it what the source builds to?
 
-The build is reproducible: the same tag gives the same `Pintu.zip`, byte for
-byte. Every release is built twice, on an Apple silicon Mac and on an
-Intel one, and is published only if both came out identical. To be the third:
+The build is reproducible: the same tag gives the same app, byte for byte.
+Every release is built twice, on an Apple silicon Mac and on an Intel one, and
+goes on only if both came out identical. Then it is signed with Pintu's
+certificate. Nobody else can make that signature, but it can be taken off
+again, which leaves the bytes anyone can build. To be the third:
 
 ```sh
 git clone https://github.com/parsadotsh/pintu && cd pintu
 ./scripts/verify.sh v0.1.0
 ```
 
-It downloads the release, checks its attestation, builds the tag in a fresh
-checkout, and compares. You need a Mac, Go, the GitHub CLI, and the Xcode (or
+It downloads the release, checks its attestation and signature, builds the tag
+in a fresh checkout, takes the signature off the release, and compares. You need a Mac, Go, the GitHub CLI, and the Xcode (or
 Command Line Tools) version in the release's `buildinfo.txt`.
 
 ## What makes it the same every time
@@ -53,12 +56,21 @@ Command Line Tools) version in the release's `buildinfo.txt`.
 | Version | only from the tag, with `-X main.version` |
 | macOS | deployment target 13.0; the SDK and clang come from Xcode 16.2 |
 | Icon, licences, zip | made by `scripts/bundle`, in Go: sorted entries, one timestamp (the commit's) |
-| Signature | ad hoc: it has no identity or date in it; fixed page size and space, with the unused end zeroed |
+| Signature | the build itself is signed ad hoc, with no identity or date; fixed page size and space, with the unused end zeroed. Signing with the certificate after that changes only the signature (`scripts/signing/sign.sh` checks) |
 
 macOS builds need C (the menu bar and Touch ID), which is why the Xcode version
 matters. It is written to `buildinfo.txt` with each release.
 
-## Not notarized
+## The certificate, and not notarized
 
 Pintu isn't signed with an Apple Developer ID or notarized, so macOS asks you to
 allow it by hand. The checks above don't depend on Apple.
+
+It is signed with a certificate of its own, [signing.pem](../internal/update/signing.pem),
+for one reason: macOS then sees every version as the same app, and keeps the
+permissions you gave it. A self-signed certificate says nothing about who made
+the app; that is what the attestation is for. 0.1.0 was signed ad hoc.
+
+The key is made by `scripts/signing/new-key.sh`. On GitHub it is a secret of the
+protected `release` environment, which only the `sign` job of `release.yml` uses, and
+each run waits there until the owner approves it.

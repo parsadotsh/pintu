@@ -46,10 +46,29 @@ async function makeApp(version, out) {
 <key>CFBundleVersion</key><string>${version}</string>
 <key>LSUIElement</key><true/>
 </dict></plist>`);
-  await exec("codesign", ["--force", "--sign", "-", join(out, "Pintu.app")]);
+  await sign(join(out, "Pintu.app"), "ours");
 }
 
+// Two certificates made for this run, in a keychain of their own: "ours",
+// which stands in for Pintu's, and "theirs".
+const keychain = join(tmp, "test.keychain-db"), prints = {};
+async function makeCertificate(name) {
+  const at = f => join(tmp, `${name}-${f}`);
+  await exec(join(root, "scripts/signing/new-key.sh"), [at("key"), at("cert.pem")]);
+  await exec("/usr/bin/openssl", ["pkcs12", "-export", "-inkey", join(at("key"), "pintu-signing-key.pem"), "-in", at("cert.pem"), "-out", at("id.p12"), "-passout", "pass:test"]);
+  await exec("security", ["import", at("id.p12"), "-k", keychain, "-P", "test", "-T", "/usr/bin/codesign"]);
+  const { stdout } = await exec("/usr/bin/openssl", ["x509", "-in", at("cert.pem"), "-noout", "-fingerprint", "-sha1"]);
+  prints[name] = stdout.trim().replace(/.*=/, "").replaceAll(":", "");
+}
+const sign = (app, name) => exec("codesign", name === "ad hoc" ? ["--force", "--sign", "-", app]
+  : ["--force", "--timestamp=none", "--keychain", keychain, "--sign", prints[name], app]);
+
 console.log("Building two versions…");
+await exec("security", ["create-keychain", "-p", "test", keychain]);
+await exec("security", ["unlock-keychain", "-p", "test", keychain]);
+await makeCertificate("ours");
+await makeCertificate("theirs");
+await exec("security", ["set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", "test", keychain]);
 await makeApp("0.2.0", join(tmp, "old"));
 await makeApp("0.3.0", join(tmp, "new"));
 // Zipped the way releases are.
@@ -60,6 +79,12 @@ async function zipOf(name) {
   return readFileSync(out);
 }
 const good = await zipOf("new");
+// Whole and signed, but not with the certificate.
+await sign(join(tmp, "new/Pintu.app"), "theirs");
+const theirs = await zipOf("new");
+await sign(join(tmp, "new/Pintu.app"), "ad hoc");
+const unsigned = await zipOf("new");
+await sign(join(tmp, "new/Pintu.app"), "ours");
 // Changed after it was signed.
 writeFileSync(join(tmp, "new/Pintu.app/Contents/Info.plist"), readFileSync(join(tmp, "new/Pintu.app/Contents/Info.plist"), "utf8").replace("Update Test", "Broken"));
 const broken = await zipOf("new");
@@ -83,7 +108,7 @@ const server = createServer((req, res) => {
 mkdirSync(dir);
 await exec("ditto", [join(tmp, "old/Pintu.app"), app]);
 writeFileSync(join(dir, "harness.json"), JSON.stringify({
-  Env: { PINTU_HARNESS_CONTROL: control, PINTU_HARNESS_QUIET: "1", PINTU_HARNESS_UPDATES: "http://127.0.0.1:8798" },
+  Env: { PINTU_HARNESS_CONTROL: control, PINTU_HARNESS_QUIET: "1", PINTU_HARNESS_UPDATES: "http://127.0.0.1:8798", PINTU_HARNESS_CERT: join(tmp, "ours-cert.pem") },
   Args: ["--data-dir", join(tmp, "data"), "--secrets", "file"],
 }));
 mkdirSync(join(tmp, "data"));
@@ -120,16 +145,14 @@ try {
   let s = await until("an answer", s => s.state.error);
   check("refused, and still on offer", s.pid === first.pid && s.state.phase === "available", JSON.stringify(s));
 
-  for (const [what, bad] of [["An app with nothing in it:", hollow], ["An app whose signature is broken:", broken]]) {
+  for (const [what, bad] of [["An app signed with another certificate:", theirs], ["An app signed ad hoc:", unsigned], ["An app with nothing in it:", hollow], ["An app whose signature is broken:", broken]]) {
     console.log(what);
     zip = bad; sum = sha(bad);
-    const { pid } = await get();
-    await post("seen");
     for (let i = 0; i < 50 && (await post("check").then(() => false, () => true)); i++) await sleep(100);
     await post("install");
-    s = await until("the old version is back", s => s.pid !== pid && s.state.last);
-    check("the old version runs, and says so", s.version === "v0.2.0" && !s.state.last.ok, JSON.stringify(s));
-    for (let i = 0; i < 50 && (await post("check").then(() => false, () => true)); i++) await sleep(100);
+    s = await until("an answer", s => s.state.error);
+    check("refused without restarting, and still on offer", s.pid === first.pid && s.version === "v0.2.0" && s.state.phase === "available", JSON.stringify(s));
+    check("the download is gone", readdirSync(dir).sort().join() === "Pintu.app,harness.json", readdirSync(dir).join());
   }
 
   console.log("The real update, while quitting would ask:");
@@ -143,7 +166,7 @@ try {
   s = await until("the new version runs", s => s.version === "v0.3.0", 90000);
   console.log(`  (${((Date.now() - t) / 1000).toFixed(1)} s)`);
   check("it says so", s.state.last && s.state.last.ok && s.state.last.version === "0.3.0", JSON.stringify(s.state));
-  check("it knows macOS forgot its permissions", s.state.last && s.state.last.permissions, JSON.stringify(s.state));
+  check("it keeps its permissions", s.state.last && !s.state.last.permissions, JSON.stringify(s.state));
   check("nothing newer", !s.state.version && s.state.phase === "idle", JSON.stringify(s.state));
   await sleep(1500);
   check("one Pintu runs", processes() === 1, String(processes()));
@@ -157,6 +180,7 @@ try {
   const s = await get();
   if (s) process.kill(s.pid);
   server.close();
+  await exec("security", ["delete-keychain", keychain]).catch(() => {});
   await sleep(500);
   rmSync(dir, { recursive: true, force: true });
   rmSync(tmp, { recursive: true, force: true });

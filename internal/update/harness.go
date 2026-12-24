@@ -11,8 +11,10 @@ import (
 )
 
 // UseTestServer takes releases from a test server instead of GitHub. Its
-// "build record" is plain JSON: file names and their sha256.
-func UseTestServer(base string) {
+// "build record" is plain JSON: file names and their sha256. Its apps have
+// their own identifier and certificate.
+func UseTestServer(base, id string, cert []byte) {
+	testSigned = func(app string) error { return checkSignedAs(app, id, cert) }
 	testSource = func() *source {
 		return &source{
 			base: base, client: http.DefaultClient,

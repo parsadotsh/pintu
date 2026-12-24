@@ -1785,8 +1785,7 @@ function updateNavi(s) {
 
 async function installUpdate(s) {
   const u = s.update, n = (s.sessions || []).length;
-  const mac = s.os === "darwin" ? " macOS will then ask again for the permissions Pintu had, such as Desktop and Screen Recording." : "";
-  if (!await ask({ title: `Update to Pintu ${u.version}?`, body: `Pintu downloads it, checks where it came from, and restarts.${n ? " Anything Claude is running right now will stop." : ""}${mac}`, ok: "Update" })) return;
+  if (!await ask({ title: `Update to Pintu ${u.version}?`, body: `Pintu downloads it, checks where it came from, and restarts.${n ? " Anything Claude is running right now will stop." : ""}`, ok: "Update" })) return;
   try { await api("update/install", {}); } catch (e) { toast(e.message, "err"); }
   refresh();
 }

@@ -2,7 +2,7 @@
 # Reproducible build of Pintu. See docs/reproducible-builds.md.
 #
 #   ./scripts/build.sh                        # this machine's OS/arch
-#   ./scripts/build.sh release                # the Mac download: dist/Pintu.zip (universal)
+#   ./scripts/build.sh release                # the Mac download before signing: dist/Pintu-unsigned.zip (universal)
 #   ./scripts/build.sh release-others         # the Linux programs, and the Windows one and its installer
 #   GOOS=linux GOARCH=arm64 ./scripts/build.sh
 #   VERSION=v0.1.0 ./scripts/build.sh release
@@ -26,7 +26,7 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 
 if [[ "$release" == release && "$(uname -s)" != Darwin ]]; then
-  echo "Pintu.zip is a macOS app, and building it needs a Mac." >&2
+  echo "This is a macOS app, and building it needs a Mac." >&2
   exit 1
 fi
 mkdir -p dist
@@ -151,14 +151,10 @@ if [[ "$release" == release ]]; then
   lipo -create -output "$tmp/universal" "$tmp/arm64" "$tmp/amd64"
   app="$tmp/Pintu.app"
   make_app "$tmp/universal" "$app"
-  # Ad hoc: no identity, so it can be the same bytes for everyone. By default
-  # the page size depends on the Mac's processor, and the space reserved for
-  # the signature (and what's left in it) on its macOS version.
-  codesign --force --timestamp=none --pagesize 16384 --signature-size 18000 --sign - "$app" 2>/dev/null
-  bundle clean-signature "$app/Contents/MacOS/Pintu"
-  codesign --verify --deep --strict "$app"
-  bundle zip "$app" dist/Pintu.zip
-  buildinfo "darwin/universal" dist/Pintu.zip | tee dist/buildinfo.txt
+  # Not signed with Pintu's certificate yet: this is what anyone can build.
+  ./scripts/signing/adhoc.sh "$app"
+  bundle zip "$app" dist/Pintu-unsigned.zip
+  buildinfo "darwin/universal" dist/Pintu-unsigned.zip | tee dist/buildinfo.txt
   exit
 fi
 

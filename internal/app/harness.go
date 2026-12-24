@@ -102,7 +102,8 @@ func init() {
 	// Releases from a test server, whose build record is a list of hashes.
 	if u := os.Getenv("PINTU_HARNESS_UPDATES"); u != "" {
 		harnessUpdates = true
-		update.UseTestServer(u)
+		cert, _ := os.ReadFile(os.Getenv("PINTU_HARNESS_CERT"))
+		update.UseTestServer(u, bundleID(), cert)
 	}
 	control := os.Getenv("PINTU_HARNESS_CONTROL")
 	if control == "" {

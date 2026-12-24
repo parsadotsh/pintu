@@ -42,6 +42,7 @@ func manager(t *testing.T, st *memStore, version string, e *fakeEngine) *Manager
 	t.Helper()
 	m := New(Options{Version: version, Desktop: true, CacheDir: t.TempDir(), Store: st, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	m.st.Supported, m.st.Manual = releaseTag.MatchString(version), "" // whatever this test runs on
+	m.signed = func(string) error { return nil }
 	m.Attach(e)
 	return m
 }

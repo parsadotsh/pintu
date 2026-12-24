@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks a release: its attestation, and that this Mac builds the same bytes.
+# Checks a release: its attestation, its signature, and that this Mac builds
+# the same bytes (all but the signature, which needs the key).
 #
 #   ./scripts/verify.sh v0.1.0
 #
@@ -25,8 +26,19 @@ git fetch --quiet --force origin tag "$tag"
 git worktree add --quiet --detach "$tmp/src" "$tag"
 VERSION="$tag" "$tmp/src/scripts/build.sh" release >"$tmp/build.log" 2>&1 || { tail -30 "$tmp/build.log" >&2; exit 1; }
 
-if cmp -s "$tmp/release/Pintu.zip" "$tmp/src/dist/Pintu.zip"; then
-  echo "  Identical: $(shasum -a 256 "$tmp/release/Pintu.zip" | cut -d' ' -f1)"
+release="$tmp/release/Pintu.zip" built="$tmp/src/dist/Pintu.zip" # 0.1.0 wasn't signed
+if [[ -f "$tmp/src/internal/update/signing.pem" ]]; then
+  ditto -x -k "$release" "$tmp/app"
+  id="$(/usr/bin/openssl x509 -in "$tmp/src/internal/update/signing.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
+  codesign --verify --deep --strict --all-architectures \
+    "-R=identifier \"computer.pintu.app\" and certificate leaf = H\"$id\"" "$tmp/app/Pintu.app"
+  echo "  It is signed with Pintu's certificate."
+  "$tmp/src/scripts/signing/unsign.sh" "$release" "$tmp/unsigned.zip"
+  release="$tmp/unsigned.zip" built="$tmp/src/dist/Pintu-unsigned.zip"
+fi
+
+if cmp -s "$release" "$built"; then
+  echo "  Identical: $(shasum -a 256 "$built" | cut -d' ' -f1)"
 else
   echo "  Different. A different clang or SDK is the usual reason:"
   diff "$tmp/release/buildinfo.txt" "$tmp/src/dist/buildinfo.txt" || true
