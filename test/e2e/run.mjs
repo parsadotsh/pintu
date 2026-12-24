@@ -20,6 +20,9 @@ import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { Harness, build, buildFakeMCP, fakeHome, fakeCloudflared, tunnelToken, sleep, registerClient, authorizeURL, exchangeCode, MCP, totp, audit, ensureDir, root } from "./lib.mjs";
 
+// What the pages call things on this system (words() in ui.js).
+const W = process.platform === "darwin" ? { computer: "this Mac", local: "Touch ID" } : { computer: "this computer", local: "your password" };
+
 const FULL = process.argv.includes("--full") || process.env.E2E === "full";
 const started = Date.now();
 const shots = join(root, "test", "e2e", "shots");
@@ -188,7 +191,7 @@ async function main() {
     const consentCode = await consent.locator("#code").getAttribute("data-code");
     assert.equal(await mac.locator(".req .keys").getAttribute("aria-label"), "Verification code " + consentCode, "same code on both pages"); ok("same verification code on the connect page and in Pintu");
     await shot(mac, "setup-claude-request");
-    await mac.click(".req >> text=Approve with Touch ID");
+    await mac.click(`.req >> text=Approve with ${W.local}`);
     await consent.waitForURL(/claude\.ai/, { timeout: 10000 });
     const cb = callbacks.at(-1);
     assert.equal(cb.searchParams.get("state"), az.state);
@@ -205,7 +208,7 @@ async function main() {
     // The phone's QR code is ready at once (no click needed).
     await mac.waitForSelector(".choice .qr img");
     await shot(mac, "setup-passkey-qr");
-    await mac.click("text=Create a passkey on this Mac");
+    await mac.click(`text=Create a passkey on ${W.computer}`);
     await shot(mac, "setup-passkey-mac");
 
     // On this Mac: a new tab opens the enrolment page; create the passkey there.
@@ -382,7 +385,7 @@ async function main() {
     // Unlock on the Mac (Touch ID): the phone page follows.
     await mac.bringToFront();
     await mac.waitForSelector(".req");
-    await mac.click(".req >> text=Unlock with Touch ID");
+    await mac.click(`.req >> text=Unlock with ${W.local}`);
     await p2.waitForSelector("text=Already unlocked", { timeout: 8000 });
     await shot(p2, "request-already-approved");
     ok("request page notices an approval made with Touch ID");
@@ -569,7 +572,7 @@ async function main() {
     await mac.click('.navi:has-text("Tools")');
     await mac.waitForSelector("text=No MCP servers added yet");
     await mac.waitForSelector(".discover");
-    assert.match(await mac.locator(".discover").textContent(), /Found 2 MCP servers on this Mac.*From Claude Desktop and Claude Code/);
+    assert.match(await mac.locator(".discover").textContent(), new RegExp(`Found 2 MCP servers on ${W.computer}.*From Claude Desktop and Claude Code`));
     await shot(mac, "tools-empty");
     await mac.click("text=Review & import…");
     await mac.waitForSelector("dialog.sheet");

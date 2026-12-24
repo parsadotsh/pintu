@@ -1,9 +1,20 @@
 name: CI
 
+# A release needs a run of this to have passed on its commit (release.yml). For
+# a commit that skipped it, such as one that only changes the docs, start it by
+# hand.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**", "site/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "site/**"]
+  workflow_dispatch:
+
+# A newer push makes the run before it pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -45,7 +56,7 @@ jobs:
 
   browser:
     name: Browser tests
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04 # a Mac is slower to get; run them on one before a release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,7 +66,7 @@ jobs:
           go-version-file: go.mod
       - run: npm ci
         working-directory: test/e2e
-      - run: npx playwright install chromium
+      - run: npx playwright install --with-deps chromium
         working-directory: test/e2e
       - run: node run.mjs
         working-directory: test/e2e
