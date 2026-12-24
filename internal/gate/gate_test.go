@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/parsadotsh/pintu/internal/localauth"
 	"strings"
 	"sync"
 	"testing"
@@ -639,7 +640,7 @@ func TestFirstApprovalWins(t *testing.T) {
 	if !errors.Is(err, ErrNotPending) || got.ApprovedVia != MethodLocal {
 		t.Fatalf("second approval: %+v %v", got, err)
 	}
-	if got.Outcome() != "already approved on the computer (Touch ID)" {
+	if got.Outcome() != "already approved on the computer ("+localauth.Name+")" {
 		t.Fatalf("outcome %q", got.Outcome())
 	}
 	if _, err := g.Deny(r.ID); !errors.Is(err, ErrNotPending) {

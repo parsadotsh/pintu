@@ -116,3 +116,6 @@ func capture(t Target, w *Window) ([]byte, error) {
 }
 
 func exists(p string) bool { st, err := os.Stat(p); return err == nil && st.Size() > 0 }
+
+// WholeScreenOnly: single windows and displays can be chosen.
+const WholeScreenOnly = false

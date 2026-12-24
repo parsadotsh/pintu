@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -865,7 +866,7 @@ func (a *App) apiOverview(w http.ResponseWriter, r *http.Request) {
 		"apps":     apps,
 		"limits": map[string]any{"idle_seconds": int64(cfg.IdlePresets[0].Seconds()), "max_seconds": int64(cfg.MaxLifetime.Seconds()),
 			"presets": presets(cfg)},
-		"computer": a.opts.ComputerName,
+		"computer": a.opts.ComputerName, "os": runtime.GOOS,
 	})
 }
 

@@ -181,7 +181,7 @@ b, strong { font-weight: 600; }
 .keys .gap { width: 12px; height: 2px; border-radius: 1px; background: var(--ink-3); margin: 0 5px; opacity: .7; }
 .keys.sm { gap: 4px; } .keys.sm .key { width: 31px; height: 38px; font-size: 17px; border-radius: 6px; box-shadow: inset 0 1px 0 var(--key-hi), 0 1.5px 0 var(--key-edge), 0 2px 4px -1px var(--key-drop); } .keys.sm .gap { width: 8px; margin: 0 3px; }
 .keys.md { gap: 5px; } .keys.md .key { width: 38px; height: 47px; font-size: 21px; border-radius: 7px; } .keys.md .gap { width: 10px; margin: 0 4px; }
-.code-inline { font: 500 .95em var(--mono); letter-spacing: .02em; font-stretch: 100%; }
+.code-inline { white-space: nowrap; font: 500 .95em var(--mono); letter-spacing: .02em; font-stretch: 100%; }
 
 /* ---------- copyable values ---------- */
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -155,7 +156,7 @@ func (a *App) requestView(req gate.Request) map[string]any {
 	link := a.RequestURL(req.ID)
 	cfg := a.opts.Gate.Config()
 	return map[string]any{
-		"id": req.ID, "code": req.Code, "reason": req.Reason, "state": req.State, "computer": a.opts.ComputerName, "client": clientName(req.App),
+		"id": req.ID, "code": req.Code, "reason": req.Reason, "state": req.State, "computer": a.opts.ComputerName, "os": runtime.GOOS, "client": clientName(req.App),
 		"approved_via": req.ApprovedVia, "created_at": req.CreatedAt, "expires_at": req.ExpiresAt,
 		"passkeys": a.HasPasskeys(), "touch_id": a.opts.TouchID(),
 		"tool_servers": a.toolServers(),

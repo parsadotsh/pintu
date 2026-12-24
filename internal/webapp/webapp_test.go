@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"github.com/parsadotsh/pintu/internal/localauth"
 	"io"
 	"log/slog"
 	"net/http"
@@ -321,7 +322,7 @@ func TestFirstApprovalWinsAcrossMethods(t *testing.T) {
 	_, begin := e.do("POST", "api/auth/begin", map[string]string{"action": "approve", "target": r.ID}, "")
 	e.gate.Approve(r.ID, gate.MethodLocal, 0) // Touch ID approves while the phone is mid-ceremony
 	code, out := e.do("POST", "api/auth/finish?ceremony="+str(begin, "ceremony"), e.auth.assert(begin["options"]), "")
-	if code != 409 || !strings.Contains(str(out, "error"), "already approved on the computer (Touch ID)") {
+	if code != 409 || !strings.Contains(str(out, "error"), "already approved on the computer ("+localauth.Name+")") {
 		t.Fatalf("%d %s", code, out["error"])
 	}
 	got, _ := e.gate.Request(r.ID)

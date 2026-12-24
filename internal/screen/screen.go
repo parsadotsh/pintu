@@ -1,5 +1,5 @@
-// Package screen takes screenshots (macOS and Windows): a display, or one
-// window, found by its id or by its app's name and title. On macOS, Pintu
+// Package screen takes screenshots: a display, or one window, found by its id
+// or by its app's name and title (on Linux, always the whole screen). On macOS, Pintu
 // must be allowed Screen Recording (System Settings → Privacy & Security);
 // window titles also need it.
 package screen
@@ -74,7 +74,11 @@ func Find(t Target) (Window, error) {
 func Capture(t Target) ([]byte, string, error) {
 	if t.WindowID == 0 && t.App == "" {
 		data, err := capture(t, nil)
-		return data, fmt.Sprintf("display %d", max(t.Display, 1)), err
+		what := fmt.Sprintf("display %d", max(t.Display, 1))
+		if WholeScreenOnly {
+			what = "the screen"
+		}
+		return data, what, err
 	}
 	w, err := Find(t)
 	if err != nil {

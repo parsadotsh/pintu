@@ -8,3 +8,6 @@ var errInstall = errors.New("only Linux installs this way: on a Mac, move Pintu 
 
 func Install() error   { return errInstall }
 func Uninstall() error { return errInstall }
+
+// packages is only for Linux.
+func packages() []string { return nil }

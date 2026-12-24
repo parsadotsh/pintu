@@ -160,6 +160,11 @@ func Run(ctx context.Context, opts Options) error {
 		defer setup.Close()
 		if m := desktop.Missing(); m != "" && !opts.Headless && runtime.GOOS == "linux" {
 			fmt.Printf("\nPintu's window needs %s, which isn't installed.\n", m)
+			how := ""
+			if cmd := packages(); cmd != nil {
+				how = " Install it with: " + strings.Join(cmd, " ")
+			}
+			desktop.Complain("Its window needs " + m + "." + how)
 		}
 		fmt.Printf("\nPintu %s is running (%s mode).\nOpen Pintu (this computer only): %s\n\n", opts.Version, a.cfg.Mode, setup.LaunchURL())
 		select {
@@ -353,6 +358,7 @@ func (a *App) uiDeps() localui.Deps {
 		ApproveLocal: a.approveLocal, Deny: func(id string) (localui.Result, error) { return a.deny(id, "Pintu") },
 		OAuth:             a.oauth,
 		TouchID:           touchIDStatus,
+		SetUpLocal:        localauth.SetUp,
 		SetupDone:         func() bool { return !a.needsSetup() },
 		Reset:             a.reset,
 		ConnectorLastSeen: a.mcp.LastSeen, Logger: a.logger, Version: a.opts.Version, Mode: a.cfg.Mode,
@@ -779,7 +785,7 @@ func (a *App) approveLocal(ctx context.Context, id string, idle time.Duration) (
 				return localui.Result{Code: r.Code, Outcome: r.Outcome()}, localui.ErrDecided
 			}
 			a.audit.Record(audit.Entry{Event: audit.EventSessionApproved, Outcome: audit.OutcomeOK, RequestID: id, Source: "this computer",
-				Summary: fmt.Sprintf("Request %s approved with Touch ID", r.Code)})
+				Summary: fmt.Sprintf("Request %s approved with %s", r.Code, localauth.Name)})
 			return localui.Result{Code: r.Code, Outcome: r.Outcome()}, nil
 		}
 	}
@@ -920,10 +926,13 @@ func desktopAvailable() bool {
 
 // trayIcon is a black template image on macOS (the system tints it): the
 // door closed, or open while an app is unlocked. Elsewhere it is the app
-// icon (the tooltip says whether it's unlocked).
+// icon, on Linux with a dot while unlocked (the tooltip says so too).
 func trayIcon(open bool) []byte {
 	if runtime.GOOS == "darwin" {
 		return icon.TrayPNG(44, open)
+	}
+	if runtime.GOOS == "linux" {
+		return icon.DesktopTrayPNG(64, open)
 	}
 	return icon.AppPNG(64)
 }

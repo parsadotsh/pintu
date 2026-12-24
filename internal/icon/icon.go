@@ -60,6 +60,72 @@ func AppPNG(size int) []byte { return resized(0, size) }
 // transparent margin (824 of 1024 points).
 func MacPNG(size int) []byte { return resized(1, size) }
 
+// DesktopPNG returns the app icon for Linux desktops, which show icons as they
+// are: a tile with round corners and a little air around it.
+func DesktopPNG(size int) []byte { return encode(tile(size, 0.045)) }
+
+// DesktopTrayPNG is the same for the Linux tray, with an amber dot while an
+// app is unlocked.
+func DesktopTrayPNG(size int, open bool) []byte {
+	img := tile(size, 0)
+	if open {
+		const r, ring = 0.16, 0.06
+		c := 1 - r - 0.01
+		each(img, func(x, y float64) bool { return math.Hypot(x-c, y-c) < r+ring }, color.NRGBA{})
+		each(img, func(x, y float64) bool { return math.Hypot(x-c, y-c) < r }, color.NRGBA{0xff, 0x9f, 0x0a, 0xff})
+	}
+	return encode(img)
+}
+
+// tile is the full-bleed icon with round corners, inside a margin (a part of
+// the size).
+func tile(size int, margin float64) *image.NRGBA {
+	src, err := png.Decode(bytes.NewReader(appSrc))
+	if err != nil {
+		panic(err)
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	m := int(math.Round(margin * float64(size)))
+	draw.CatmullRom.Scale(img, img.Bounds().Inset(m), src, src.Bounds(), draw.Src, nil)
+	lo := float64(m) / float64(size)
+	hi, r := 1-lo, 0.225*(1-2*lo)
+	each(img, func(x, y float64) bool {
+		dx, dy := max(lo+r-x, x-(hi-r), 0), max(lo+r-y, y-(hi-r), 0)
+		return math.Hypot(dx, dy) > r
+	}, color.NRGBA{})
+	return img
+}
+
+// each blends c (transparent: cuts out) where in is true, in unit-square
+// terms, with 4×4 supersampling.
+func each(img *image.NRGBA, in func(x, y float64) bool, c color.NRGBA) {
+	n := img.Bounds().Dx()
+	for py := range n {
+		for px := range n {
+			hits := 0
+			for i := range 16 {
+				if in((float64(px)+(float64(i%4)+0.5)/4)/float64(n), (float64(py)+(float64(i/4)+0.5)/4)/float64(n)) {
+					hits++
+				}
+			}
+			if hits == 0 {
+				continue
+			}
+			k := float64(hits) / 16
+			old := img.NRGBAAt(px, py)
+			if c.A == 0 {
+				old.A = uint8(math.Round(float64(old.A) * (1 - k)))
+				img.SetNRGBA(px, py, old)
+				continue
+			}
+			// Straight alpha: weigh the colours by how much each covers.
+			oa := float64(old.A) / 255 * (1 - k)
+			mix := func(a, b uint8) uint8 { return uint8(math.Round((float64(a)*k + float64(b)*oa) / (k + oa))) }
+			img.SetNRGBA(px, py, color.NRGBA{mix(c.R, old.R), mix(c.G, old.G), mix(c.B, old.B), uint8(math.Round((k + oa) * 255))})
+		}
+	}
+}
+
 // The menu-bar door, in a 24-unit box: x 7.8–16.2, y 5.2–18.8, top corners
 // rounded, and a round knob cut out near the right edge (it is hinged on
 // the left).

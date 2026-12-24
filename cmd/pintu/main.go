@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/parsadotsh/pintu/internal/app"
+	"github.com/parsadotsh/pintu/internal/desktop"
 	"github.com/parsadotsh/pintu/internal/permissions"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
@@ -95,6 +96,9 @@ func main() {
 	defer stop()
 	if err := app.Run(ctx, opts); err != nil {
 		fmt.Fprintln(os.Stderr, "pintu:", err)
+		if !opts.Headless {
+			desktop.Complain(err.Error())
+		}
 		os.Exit(1)
 	}
 }

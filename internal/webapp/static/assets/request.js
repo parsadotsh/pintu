@@ -2,12 +2,11 @@
 // in the chat. It shows the request and runs a passkey ceremony; the server
 // decides.
 
-import { $, h, icon, client, say, ago, until, duration, busy, isMobile, keys, idlePick, pollEvery } from "/assets/ui.js";
+import { $, h, icon, client, say, ago, until, duration, busy, words, via, isMobile, keys, idlePick, pollEvery } from "/assets/ui.js";
 import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const id = location.pathname.split("/").filter(Boolean).pop();
 const api = client("/r/" + encodeURIComponent(id) + "/");
-const via = { passkey: "a passkey", totp: "an authenticator code", local: "Touch ID" };
 let info = null;
 let poll = null;
 let acting = false;
@@ -38,6 +37,7 @@ function done(kind, title, text) {
 
 function render() {
   const r = info;
+  words(r.os);
   const c = r.client || "Claude";
   if (r.state === "approved" || r.state === "claimed") {
     return done("ok", "Already unlocked", `Request ${r.code} was already approved with ${via[r.approved_via] || "another method"}. Go back to ${c} to continue.`);
@@ -58,7 +58,8 @@ function render() {
     ` Locks after ${duration(idle)} idle, or ${duration(Math.max(r.max_seconds, idle))} at most. You can lock anytime.`));
   $("p-idle").replaceChildren(idlePick(r.presets, idle, (v) => { idle = v; render(); }));
   if (!$("p-approve").childNodes.length) $("p-approve").replaceChildren(icon("key"), "Unlock with passkey");
-  $("o-touch-text").replaceChildren("Unlock ", h("b", { class: "code-inline" }, r.code), " with Touch ID from the Pintu icon in the menu bar.");
+  if (info.os === "darwin") $("o-touch-title").textContent = "At your Mac";
+  $("o-touch-text").replaceChildren("Unlock ", h("b", { class: "code-inline" }, r.code), info.os === "darwin" ? " with Touch ID from the Pintu icon in the menu bar." : " with your password in Pintu's window.");
   const reason = $("p-reason");
   reason.textContent = r.reason ? "“" + r.reason + "”" : "";
   reason.hidden = !r.reason;

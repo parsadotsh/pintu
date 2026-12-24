@@ -75,3 +75,15 @@ func Authenticate(ctx context.Context, reason string) error {
 		return fmt.Errorf("%w: %s", ErrFailed, C.GoString(&buf[0]))
 	}
 }
+
+// CanSetUp: macOS needs nothing set up.
+func CanSetUp() bool { return false }
+
+// SetUp always fails: there is nothing to set up.
+func SetUp(context.Context) error { return ErrUnavailable }
+
+// What it's called: to the owner, and to Claude about the owner.
+const (
+	Name  = "Touch ID"
+	Their = "Touch ID"
+)

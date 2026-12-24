@@ -20,6 +20,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"github.com/parsadotsh/pintu/internal/localauth"
 	"slices"
 	"strings"
 	"sync"
@@ -44,7 +45,7 @@ func (m Method) Describe() string {
 	case MethodTOTP:
 		return "with an authenticator code"
 	case MethodLocal:
-		return "on the computer (Touch ID)"
+		return "on the computer (" + localauth.Name + ")"
 	}
 	return ""
 }

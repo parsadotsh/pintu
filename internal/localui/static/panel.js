@@ -54,7 +54,7 @@ function requestCard(r) {
   const verb = r.kind === "connect" ? "Approve" : "Unlock";
   const approve = local
     ? h("button", { class: "btn primary grow", type: "button", disabled: busy },
-      busy ? [spinner(), `Confirm with ${W.local}…`] : [icon("fingerprint"), `${verb} with ${W.local}`])
+      busy ? [spinner(), `Confirm with ${W.local}…`] : [icon(W.localIcon), `${verb} with ${W.local}`])
     : r.link ? h("button", { class: "btn primary grow", type: "button" }, "Unlock in browser", icon("external")) : null;
   const deny = h("button", { class: "btn", type: "button", disabled: busy }, "Deny");
   if (approve) {
@@ -125,7 +125,7 @@ function lockedCard(s) {
   const btn = (a) => {
     const busy = busyIds.has("app:" + a.id);
     const b = h("button", { class: "btn grow" + (apps.length === 1 ? " primary" : ""), type: "button", disabled: busy || !local },
-      busy ? [spinner(), `Confirm with ${W.local}…`] : [icon(local ? "fingerprint" : "doorOpen"), `Unlock for ${a.name}`]);
+      busy ? [spinner(), `Confirm with ${W.local}…`] : [icon(local ? W.localIcon : "doorOpen"), `Unlock for ${a.name}`]);
     b.onclick = async () => {
       busyIds.add("app:" + a.id); notes.delete("unlock"); render();
       try { await api("unlock", { app: a.id, idle_seconds: idle, from: "tray" }); idleFor = null; } catch (e) { notes.set("unlock", e.message); }

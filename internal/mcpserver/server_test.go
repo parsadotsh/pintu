@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/parsadotsh/pintu/internal/localauth"
+	"github.com/parsadotsh/pintu/internal/screen"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -544,7 +546,7 @@ func TestToolListAndInstructions(t *testing.T) {
 		names = append(names, tl.Name)
 	}
 	want := "lock,read_file,run_command,unlock,write_file"
-	if runtime.GOOS == "darwin" {
+	if screen.Supported {
 		want = "lock,read_file,run_command,screenshot,unlock,write_file"
 	}
 	if strings.Join(names, ",") != want {
@@ -660,7 +662,7 @@ func TestCodeAfterAnotherMethodApproved(t *testing.T) {
 	id := reqIDRe.FindStringSubmatch(out)[1]
 	e.gate.Approve(id, gate.MethodLocal, 0) // Touch ID wins the race
 	out, isErr := call(t, cs, "unlock", map[string]any{"request_id": id, "totp_code": "000000"})
-	if isErr || !strings.Contains(out, "approved on the computer (Touch ID)") {
+	if isErr || !strings.Contains(out, "approved on the computer ("+localauth.Name+")") {
 		t.Fatalf("first approval should win regardless of the code: %q", out)
 	}
 }
@@ -679,14 +681,14 @@ func TestApprovalWaysInMessage(t *testing.T) {
 
 	ap = Approvers{TouchID: true}
 	out, _ = call(t, cs, "unlock", nil)
-	if !strings.Contains(out, "with Touch ID from the Pintu icon in their menu bar") || strings.Contains(out, "link") {
+	if !strings.Contains(out, "with "+localauth.Their+" "+localWhere()) || strings.Contains(out, "link") {
 		t.Fatalf("Touch ID only: %q", out)
 	}
 
 	ap = Approvers{Passkeys: 1, TouchID: true}
 	e.totp.enrolled = true
 	out, _ = call(t, cs, "unlock", nil)
-	if !strings.Contains(out, "by opening the link and confirming with their passkey, with Touch ID from the Pintu icon in their menu bar, or by giving you the 6-digit code") {
+	if !strings.Contains(out, "by opening the link and confirming with their passkey, with "+localauth.Their+" "+localWhere()+", or by giving you the 6-digit code") {
 		t.Fatalf("all methods: %q", out)
 	}
 	if !strings.Contains(out, "Unlock link: https://example.test/r/req_") {

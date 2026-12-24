@@ -4,7 +4,7 @@
 // Opened with #home (from a /h/ link, the request page's offer, or right
 // after adding a passkey), it shows how to add it to the Home Screen.
 
-import { $, h, icon, client, say, busy, ago, until, clock, activityRows, viaShort, isMobile, isIOS, ask, keys, idlePick, duration, pollEvery } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, ago, until, clock, activityRows, words, viaShort, isMobile, isIOS, ask, keys, idlePick, duration, pollEvery } from "/assets/ui.js";
 import { createPasskey, usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const base = location.pathname.replace(/[^/]*$/, "");
@@ -145,6 +145,7 @@ async function refresh() {
     return;
   }
   overview = ov;
+  words(ov.os);
   const p = (ov.limits && ov.limits.presets) || [];
   const what = (ov.pending || []).map((r) => r.id).join() || "door";
   if (what !== idleFor || !p.includes(idle)) { idleFor = what; idle = p[0]; }

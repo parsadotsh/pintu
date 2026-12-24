@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -20,6 +21,11 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/updater"
 )
+
+// AppID is Pintu's name to the system: the bundle on macOS, and on Linux the
+// .desktop file, which is how desktops find the name and icon for its windows
+// and notifications.
+const AppID = "computer.pintu.app"
 
 // Options configure the shell.
 type Options struct {
@@ -68,6 +74,9 @@ type App struct {
 	fakeAutostart bool // when AutostartID is empty
 }
 
+// requestNote is the notification that Claude is waiting (Linux).
+const requestNote = "request"
+
 const (
 	panelWidth  = 360
 	panelHeight = 420
@@ -87,9 +96,10 @@ func New(opts Options) *App {
 		single = &application.SingleInstanceOptions{
 			UniqueID: opts.InstanceID,
 			// Opening Pintu again brings its window forward.
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) { d.ShowMain("") },
+			OnSecondInstanceLaunch: func(s application.SecondInstanceData) { d.showMain("", s.AdditionalData["token"]) },
 		}
 	}
+	allowWindow(opts.Logger)
 	d.app = application.New(application.Options{
 		Name:        "Pintu",
 		Description: "Let Claude use this computer, only when you unlock it.",
@@ -117,7 +127,7 @@ func New(opts Options) *App {
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 		Windows:        application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
-		Linux:          application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ProgramName: "pintu"},
+		Linux:          application.LinuxOptions{DisableQuitOnLastWindowClosed: true, ApplicationID: AppID},
 		SingleInstance: single,
 		OnShutdown: func() {
 			if opts.OnQuit != nil {
@@ -166,64 +176,18 @@ func New(opts Options) *App {
 		e.Cancel()
 	})
 
-	d.panel = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:          "panel",
-		Title:         "Pintu",
-		Width:         panelWidth,
-		Height:        panelHeight,
-		URL:           "/panel",
-		Frameless:     true,
-		Hidden:        true,
-		DisableResize: true,
-		AlwaysOnTop:   true,
-		HideOnEscape:  true,
-		Mac: application.MacWindow{
-			// A non-activating panel: showing it (for example when a request
-			// arrives) never takes the keyboard from the app you're using.
-			WindowClass: application.MacWindowClassPanel,
-			PanelPreferences: application.MacPanelPreferences{
-				FloatingPanel: true, NonActivating: true, BecomesKeyOnlyIfNeeded: true,
-			},
-			CornerRadius: 12,
-		},
-		Windows:          application.WindowsWindow{HiddenOnTaskbar: true},
-		BackgroundColour: background(),
-		KeyBindings: map[string]func(application.Window){
-			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
-		},
-	})
-	// The panel hides when you click elsewhere, except while it waits for
-	// Touch ID: the system's dialog takes the focus, and the panel should
-	// still be there to show the outcome (see HoldPanel).
+	// Wayland doesn't let a window be placed under the icon, so on Linux
+	// there is no panel: a click on the icon opens the main window.
 	if runtime.GOOS != "linux" {
-		d.panel.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
-			if d.held.Load() == 0 {
-				d.panel.Hide()
-			}
-		})
-		// Opened by itself (a request arrived), the panel doesn't take the
-		// keyboard, so it never had the focus to lose: a click elsewhere
-		// closes it too (macOS).
-		d.panel.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
-			watchOutsideClicks(true, d.panel.NativeWindow(), func() {
-				if d.held.Load() == 0 {
-					application.InvokeAsync(func() { d.panel.Hide() })
-				}
-			})
-		})
-		d.panel.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) { watchOutsideClicks(false, nil, nil) })
+		d.newPanel()
 	}
-	d.panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if d.isQuitting() {
-			return
-		}
-		d.panel.Hide()
-		e.Cancel()
-	})
 
 	d.tray = d.app.SystemTray.New()
 	d.setTrayIcon(false)
 	d.tray.SetTooltip("Pintu")
+	if runtime.GOOS == "linux" {
+		d.tray.SetLabel("Pintu") // its name, in the desktop's settings
+	}
 	menu := d.app.NewMenu()
 	menu.Add("Open Pintu").OnClick(func(*application.Context) { d.ShowMain("") })
 	menu.AddSeparator()
@@ -240,9 +204,8 @@ func New(opts Options) *App {
 		}
 	})
 	if runtime.GOOS == "linux" {
-		// Attached windows aren't reliable on Linux trays: left click opens
-		// the menu there.
-		d.tray.OnClick(func() { d.tray.OpenMenu() })
+		// (The desktop itself opens the menu, with the right button.)
+		d.tray.OnClick(func() { d.ShowMain("") })
 	} else {
 		d.tray.AttachWindow(d.panel).WindowOffset(6)
 	}
@@ -274,14 +237,24 @@ func HandOff(instanceID string) {
 	if !haveSessionBus() {
 		return
 	}
-	application.New(application.Options{Name: "Pintu", SingleInstance: &application.SingleInstanceOptions{UniqueID: instanceID}})
+	application.New(application.Options{Name: "Pintu", SingleInstance: &application.SingleInstanceOptions{
+		UniqueID: instanceID,
+		// From the app menu on Linux: what lets the window come forward.
+		AdditionalData: map[string]string{"token": os.Getenv("XDG_ACTIVATION_TOKEN")},
+	}})
 }
 
 // ShowMain brings the main window forward, optionally on a view
 // ("settings", "dashboard").
-func (d *App) ShowMain(view string) {
+func (d *App) ShowMain(view string) { d.showMain(view, "") }
+
+// showMain also takes the token of the click that asked for the window
+// (Linux, see useToken).
+func (d *App) showMain(view, token string) {
 	application.InvokeAsync(func() {
-		d.panel.Hide()
+		if d.panel != nil {
+			d.panel.Hide()
+		}
 		if view != "" {
 			d.main.ExecJS(fmt.Sprintf("window.pintuShow && window.pintuShow(%q)", view))
 		}
@@ -291,7 +264,10 @@ func (d *App) ShowMain(view string) {
 			return
 		}
 		inDock(true)
-		d.app.Show()
+		if runtime.GOOS != "linux" { // there, it shows every window
+			d.app.Show()
+		}
+		useToken(d.main, token)
 		d.main.Show()
 		d.main.Focus()
 		toFront()
@@ -306,6 +282,62 @@ func (d *App) BringBack() {
 	if d.mainOpen.Load() {
 		d.ShowMain("")
 	}
+}
+
+// newPanel makes the panel under the tray icon.
+func (d *App) newPanel() {
+	d.panel = d.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:          "panel",
+		Title:         "Pintu",
+		Width:         panelWidth,
+		Height:        panelHeight,
+		URL:           "/panel",
+		Frameless:     true,
+		Hidden:        true,
+		DisableResize: true,
+		AlwaysOnTop:   true,
+		HideOnEscape:  true,
+		Mac: application.MacWindow{
+			// A non-activating panel: showing it (for example when a request
+			// arrives) never takes the keyboard from the app you're using.
+			WindowClass: application.MacWindowClassPanel,
+			PanelPreferences: application.MacPanelPreferences{
+				FloatingPanel: true, NonActivating: true, BecomesKeyOnlyIfNeeded: true,
+			},
+			CornerRadius: 12,
+		},
+		Windows:          application.WindowsWindow{HiddenOnTaskbar: true},
+		BackgroundColour: background(),
+		KeyBindings: map[string]func(application.Window){
+			"CmdOrCtrl+Q": func(application.Window) { d.Quit() },
+		},
+	})
+	// The panel hides when you click elsewhere, except while it waits for
+	// Touch ID: the system's dialog takes the focus, and the panel should
+	// still be there to show the outcome (see HoldPanel).
+	d.panel.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+		if d.held.Load() == 0 {
+			d.panel.Hide()
+		}
+	})
+	// Opened by itself (a request arrived), the panel doesn't take the
+	// keyboard, so it never had the focus to lose: a click elsewhere
+	// closes it too (macOS).
+	d.panel.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) {
+		watchOutsideClicks(true, d.panel.NativeWindow(), func() {
+			if d.held.Load() == 0 {
+				application.InvokeAsync(func() { d.panel.Hide() })
+			}
+		})
+	})
+	d.panel.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) { watchOutsideClicks(false, nil, nil) })
+	d.panel.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if d.isQuitting() {
+			return
+		}
+		d.panel.Hide()
+		e.Cancel()
+	})
 }
 
 // hideMain closes the window (Pintu stays in the menu bar). On the main
@@ -323,7 +355,14 @@ func (d *App) hideMain() {
 func (d *App) RequestArrived() {
 	if runtime.GOOS == "linux" {
 		// No panel under the icon there (see New), so say it.
-		d.notify("request", "Claude is waiting for you", "Open Pintu to unlock or deny.")
+		if d.notes != nil {
+			go func() {
+				if application.InvokeSyncWithResult(func() bool { return d.main.IsVisible() && d.main.IsFocused() }) {
+					return
+				}
+				d.notes.bus.show(requestNote, "Claude is waiting for you", "Open Pintu to unlock or deny.", true)
+			}()
+		}
 		return
 	}
 	application.InvokeAsync(func() {
@@ -337,6 +376,10 @@ func (d *App) RequestArrived() {
 
 // ShowPanel opens the tray panel under the icon.
 func (d *App) ShowPanel() {
+	if d.panel == nil {
+		d.ShowMain("")
+		return
+	}
 	application.InvokeAsync(func() {
 		d.panel.ExecJS("window.pintuRefresh && window.pintuRefresh()")
 		d.tray.ShowWindow()
@@ -362,10 +405,17 @@ func (d *App) HoldPanel(on bool) {
 func (d *App) HideMain() { application.InvokeAsync(d.hideMain) }
 
 // HidePanel hides the tray panel.
-func (d *App) HidePanel() { application.InvokeAsync(func() { d.panel.Hide() }) }
+func (d *App) HidePanel() {
+	if d.panel != nil {
+		application.InvokeAsync(func() { d.panel.Hide() })
+	}
+}
 
 // SetPanelHeight fits the panel to its content.
 func (d *App) SetPanelHeight(h int) {
+	if d.panel == nil {
+		return
+	}
 	h = min(max(h, 160), 640)
 	d.opts.Logger.Debug("panel size", "height", h)
 	application.InvokeAsync(func() { d.panel.SetSize(panelWidth, h) })
@@ -413,8 +463,17 @@ func (d *App) SetPending(n int, headline string) {
 	d.pending = n
 	open, p := d.unlocked, d.pill
 	d.mu.Unlock()
+	if n == 0 && d.notes != nil && d.notes.bus != nil {
+		go d.notes.bus.close(requestNote) // answered, here or elsewhere
+	}
 	application.InvokeAsync(func() {
-		if n > 0 {
+		if runtime.GOOS == "linux" {
+			// The label is the icon's name there, not shown next to it.
+			if n > 0 {
+				headline = fmt.Sprintf("%d waiting for approval", n)
+			}
+			d.tray.SetTooltip(headline)
+		} else if n > 0 {
 			d.tray.SetLabel(fmt.Sprint(n))
 			d.tray.SetTooltip(fmt.Sprintf("Pintu: %d waiting for approval", n))
 		} else {
@@ -457,7 +516,11 @@ func (d *App) SetAutostart(on bool) error {
 		return nil
 	}
 	if on {
-		return d.app.Autostart.EnableWithOptions(application.AutostartOptions{Identifier: d.opts.AutostartID})
+		err := d.app.Autostart.EnableWithOptions(application.AutostartOptions{Identifier: d.opts.AutostartID})
+		if err == nil {
+			dressAutostart(d.opts.AutostartID)
+		}
+		return err
 	}
 	return d.app.Autostart.Disable()
 }
@@ -529,6 +592,12 @@ func background() application.RGBA {
 		if out, err := exec.Command("/usr/bin/defaults", "read", "-g", "AppleInterfaceStyle").Output(); err == nil && strings.TrimSpace(string(out)) == "Dark" {
 			return application.NewRGB(0x13, 0x12, 0x10)
 		}
+	}
+	if prefersDark() {
+		return application.NewRGB(0x1c, 0x1c, 0x1e)
+	}
+	if runtime.GOOS == "linux" {
+		return application.NewRGB(0xf5, 0xf5, 0xf4)
 	}
 	return application.NewRGB(0xf4, 0xf1, 0xea)
 }

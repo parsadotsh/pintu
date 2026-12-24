@@ -76,7 +76,8 @@ async function refresh() {
   }
   if (!$("allow").childNodes.length) $("allow").replaceChildren(icon("key"), "Allow with passkey");
   for (const id of ["c-client", "c-client2"]) if ($(id)) $(id).textContent = info.client_name || clientLabel;
-  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, info.code), " with Touch ID in Pintu or from the Pintu icon in the menu bar.");
+  $("o-touch-text").replaceChildren("Approve ", h("b", { class: "code-inline" }, info.code), info.os === "darwin" ? " with Touch ID in Pintu or from the Pintu icon in the menu bar." : " with your password in Pintu's window.");
+  if (info.os === "darwin") $("o-touch-title").textContent = "Approve on your Mac";
   $("o-phone-text").replaceChildren("Scan with your phone to approve ", h("b", { class: "code-inline" }, info.code), " with Face ID or Touch ID.");
 
   const canPasskey = info.passkeys && passkeysSupported();

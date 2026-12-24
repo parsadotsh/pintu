@@ -256,3 +256,6 @@ func drawCursor(dc uintptr, r rect) {
 	const diNormal = 3
 	pDrawIconEx.Call(dc, uintptr(x), uintptr(y), ci.cursor, 0, 0, 0, 0, diNormal)
 }
+
+// WholeScreenOnly: single windows and displays can be chosen.
+const WholeScreenOnly = false

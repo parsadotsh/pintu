@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>Pintu</vendor>
+  <vendor_url>https://pintu.computer</vendor_url>
+  <icon_name>computer.pintu.app</icon_name>
+  <!-- Lets Pintu ask the person at the computer to confirm that it's them.
+       It gives Pintu no rights: the answer is only yes or no. -->
+  <action id="computer.pintu.app.confirm">
+    <description>Confirm it's you in Pintu</description>
+    <message>Pintu wants to confirm it's you</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

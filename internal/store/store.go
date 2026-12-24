@@ -27,7 +27,7 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrWrongKey means the database was created with a different key (or
 	// has been tampered with).
-	ErrWrongKey = errors.New("the database cannot be decrypted with the key from the keychain")
+	ErrWrongKey = errors.New("the database cannot be decrypted with the saved key")
 	ErrCorrupt  = errors.New("a database record failed authentication (corrupted or tampered with)")
 )
 

@@ -168,11 +168,13 @@ func TestReleaseFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "Pintu.zip"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sum := sha256.Sum256(b); !bytes.Equal(sum[:], files["Pintu.zip"]) {
-		t.Errorf("Pintu.zip is %x, the build record says %x", sum, files["Pintu.zip"])
+	for _, name := range []string{"Pintu.zip", "pintu-linux-amd64", "pintu-linux-arm64"} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum := sha256.Sum256(b); !bytes.Equal(sum[:], files[name]) {
+			t.Errorf("%s is %x, the build record says %x", name, sum, files[name])
+		}
 	}
 }

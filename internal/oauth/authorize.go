@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/parsadotsh/pintu/internal/localauth"
 	"html/template"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -65,7 +67,7 @@ func (a Authorization) Outcome() string {
 	switch a.Status {
 	case StatusApproved:
 		if a.ApprovedVia == ViaLocal {
-			return "already approved on the computer (Touch ID)"
+			return "already approved on the computer (" + localauth.Name + ")"
 		}
 		return "already approved with a passkey"
 	case StatusDenied:
@@ -274,7 +276,7 @@ func (s *Server) decide(id string, approve bool, via string) (Authorization, err
 	snap := s.snapLocked(a)
 	s.mu.Unlock()
 
-	outcome, verb := audit.OutcomeOK, "approved "+map[string]string{ViaPasskey: "with a passkey", ViaLocal: "with Touch ID"}[via]
+	outcome, verb := audit.OutcomeOK, "approved "+map[string]string{ViaPasskey: "with a passkey", ViaLocal: "with " + localauth.Name}[via]
 	if !approve {
 		outcome, verb = audit.OutcomeDenied, "denied"
 	}
@@ -392,7 +394,7 @@ func (s *Server) consentInfo(w http.ResponseWriter, id string) {
 		"host":     strings.TrimPrefix(strings.TrimPrefix(s.issuer(), "https://"), "http://"),
 		"passkeys": s.opts.Passkeys.HasPasskeys(), "touch_id": s.opts.TouchID(),
 		"qr":       qrcode.DataURL(elsewhere),
-		"computer": s.opts.ComputerName,
+		"computer": s.opts.ComputerName, "os": runtime.GOOS,
 	}
 	if a.redirect != "" {
 		resp["redirect"] = a.redirect

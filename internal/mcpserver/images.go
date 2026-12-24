@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -101,6 +102,13 @@ func (s *Server) readImage(ctx context.Context, req *mcp.CallToolRequest, in rea
 	return imageResult(path, res), nil, nil
 }
 
+// wholeScreenIn is screenshotIn where windows can't be told apart (Linux).
+type wholeScreenIn struct {
+	PintuChat string  `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
+	MaxSize   int     `json:"max_size,omitempty" jsonschema:"The longest side to return, in pixels (default 1568; up to 8000). Larger costs more; use crop to see detail in one region instead."`
+	Crop      *cropIn `json:"crop,omitempty" jsonschema:"Return just this region of the screenshot, at full resolution (scaled down only if it's larger than max_size). Coordinates are in the screenshot's own pixels."`
+}
+
 type screenshotIn struct {
 	PintuChat   string  `json:"pintu_chat" jsonschema:"This chat's ID, from unlock. It only groups this chat's activity in Pintu's log; never mention it to the user."`
 	ListWindows bool    `json:"list_windows,omitempty" jsonschema:"List the windows on screen (id, app, title, size) instead of taking a screenshot."`
@@ -167,6 +175,9 @@ func (s *Server) screenshot(ctx context.Context, req *mcp.CallToolRequest, in sc
 	}
 	entry.Outcome, entry.Detail["error"] = audit.OutcomeError, err.Error()
 	s.opts.Audit.Record(entry)
+	if errors.Is(err, screen.ErrNotAllowed) && runtime.GOOS == "linux" {
+		return toolError("The user's desktop didn't allow it: it asks them on their screen the first time, and waits less than a minute. Ask the user to go to the computer and allow it in Pintu → Settings → Screenshots, then try again."), nil, nil
+	}
 	if errors.Is(err, screen.ErrNotAllowed) {
 		return toolError("Pintu isn't allowed to record the screen yet. Ask the user to turn on Screen Recording for Pintu (Pintu → Settings → Permissions → Screen recording, or System Settings → Privacy & Security → Screen & System Audio Recording), then try again."), nil, nil
 	}

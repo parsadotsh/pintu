@@ -1,7 +1,8 @@
 // Package secrets stores the few long-lived secrets Pintu needs.
 //
 // The production backend is the OS keychain (macOS Keychain, Windows
-// Credential Manager, Secret Service on Linux) via zalando/go-keyring.
+// Credential Manager, and on Linux whatever provides the Secret Service: KWallet,
+// GNOME Keyring, KeePassXC, …) via zalando/go-keyring.
 //
 // macOS caveat: go-keyring drives the keychain through /usr/bin/security, so
 // items' access control lists trust that tool, and any process running as
@@ -69,24 +70,33 @@ func Keychain(service string) Store { return keychain{service: service} }
 type keychain struct{ service string }
 
 func (k keychain) Get(name string) (string, error) {
+	if err := wake(); err != nil {
+		return "", err
+	}
 	v, err := keyring.Get(k.service, name)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return "", ErrNotFound
 	}
 	if err != nil {
-		return "", fmt.Errorf("reading %q from the keychain: %w", name, err)
+		return "", fmt.Errorf("reading %q from "+place+": %w", name, err)
 	}
 	return v, nil
 }
 
 func (k keychain) Set(name, value string) error {
+	if err := wake(); err != nil {
+		return err
+	}
 	if err := keyring.Set(k.service, name, value); err != nil {
-		return fmt.Errorf("saving %q to the keychain: %w", name, err)
+		return fmt.Errorf("saving %q to "+place+": %w", name, err)
 	}
 	return nil
 }
 
 func (k keychain) Delete(name string) error {
+	if err := wake(); err != nil {
+		return err
+	}
 	err := keyring.Delete(k.service, name)
 	if errors.Is(err, keyring.ErrNotFound) {
 		return nil
@@ -94,7 +104,7 @@ func (k keychain) Delete(name string) error {
 	return err
 }
 
-func (k keychain) Describe() string { return fmt.Sprintf("OS keychain (service %q)", k.service) }
+func (k keychain) Describe() string { return fmt.Sprintf("%s (service %q)", place, k.service) }
 
 // File returns a backend that keeps secrets in a JSON file readable only by
 // the owner. It is for development and headless testing only: anyone who can

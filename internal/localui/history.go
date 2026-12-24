@@ -48,7 +48,7 @@ func viaFromPhrase(p string) string {
 		return string(gate.MethodPasskey)
 	case strings.Contains(p, "authenticator"):
 		return string(gate.MethodTOTP)
-	case strings.Contains(p, "Touch ID"), strings.Contains(p, "computer"):
+	case strings.Contains(p, "Touch ID"), strings.Contains(p, "password"), strings.Contains(p, "computer"):
 		return string(gate.MethodLocal)
 	}
 	return ""

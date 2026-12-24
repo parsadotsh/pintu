@@ -65,7 +65,7 @@ func Doctor(opts Options) int {
 	case !store.Exists(dbPath):
 		info("database", "not created yet (first run)")
 	case keys.Master == nil || keys.TailscaleState == nil:
-		bad("database", "exists, but its keys are missing from the keychain")
+		bad("database", "exists, but its keys are missing from where this system keeps passwords")
 	default:
 		if db, err := store.Open(dbPath, keys); err != nil {
 			bad("database", err.Error())
@@ -87,9 +87,9 @@ func Doctor(opts Options) int {
 	}
 
 	if avail, why := localauth.Available(); avail {
-		ok("Touch ID", "available for approving on this computer")
+		ok("approving here", "with "+localauth.Name)
 	} else {
-		info("Touch ID", why)
+		info("approving here", "off: "+why)
 	}
 	if desktopAvailable() {
 		ok("desktop", "available (window and "+map[bool]string{true: "menu bar", false: "system tray"}[runtime.GOOS == "darwin"]+")")

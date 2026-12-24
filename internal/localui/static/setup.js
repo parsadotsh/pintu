@@ -39,6 +39,7 @@ const ui = {
 try {
   ui.skipped = localStorage.getItem("pintu_skip_passkey") === "1";
   ui.tryDismissed = localStorage.getItem("pintu_try_dismissed") === "1";
+  ui.localSkipped = localStorage.getItem("pintu_skip_local") === "1";
   ui.permsSkipped = localStorage.getItem("pintu_skip_perms") === "1";
 } catch { /* private mode */ }
 const remember = (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } };
@@ -141,6 +142,10 @@ function setupSteps(s) {
   // Without local approval, the passkey comes first: the connect page
   // needs a way to approve.
   if (!touch) [list[1], list[2]] = [list[2], list[1]];
+  // Linux: unlocking here with the password has to be turned on once.
+  if (s.os === "linux" && (s.touch_id.can_set_up || touch)) {
+    list.splice(1, 0, { id: "local", title: "Unlock on this computer", optional: true, done: touch || ui.localSkipped, sub: touch ? "With your password" : "Skipped" });
+  }
   // macOS: the permissions commands need (folders, screenshots), asked up
   // front so a command never waits on a prompt nobody can see.
   const p = s.folders;
@@ -305,6 +310,7 @@ function renderSetup() {
   else if (step.id === "online") v = withOtherWays(s, stepOnline(s));
   else if (step.id === "claude") v = stepClaude(s);
   else if (step.id === "permissions") v = stepPermissions(s);
+  else if (step.id === "local") v = stepLocal(s);
   else v = stepPasskey(s, step);
 
   const meta = step ? h("span", { class: "meta" }, `Step ${view + 1} of ${list.length}`)
@@ -344,6 +350,7 @@ function checkRows(s) {
 
 function machineGroup(s) {
   const n = s.network;
+  if (!n.machine && !(n.origin && n.phase === "certificate") && n.phase !== "ready") return null;
   return sec(W.Computer, null, h("div", { class: "group" },
     n.machine ? row(label("Machine name", "Generic on purpose: HTTPS addresses are recorded in public certificate logs."), h("code", { class: "val" }, n.machine)) : null,
     n.origin && n.phase === "certificate" || n.phase === "ready" ? row(label("Public address"), h("code", { class: "val" }, host(s))) : null));
@@ -484,7 +491,7 @@ async function chooseRoute(s, mode) {
   }
   ui.cfSetup = false;
   if (hasSetup(s)) {
-    const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
+    const keeps = s.touch_id.available ? `${W.Local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
     const ok = await ask({
       title: "Move Pintu to a new address?",
       body: ["Changing your address locks all access, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Pintu in Claude and add your passkeys again.",
@@ -745,7 +752,7 @@ function viewCloudflare(s, { app = false } = {}) {
   const connect = h("button", { class: "btn primary", type: "button" }, "Connect & verify");
   connect.onclick = () => busy(connect, async () => {
     if (hasSetup(s) && n.route !== "cloudflare") {
-      const keeps = W.local ? `${W.local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
+      const keeps = s.touch_id.available ? `${W.Local}, your authenticator app, and all your MCP servers stay as they are.` : "Your authenticator app and all your MCP servers stay as they are.";
       if (!await ask({ title: "Move Pintu to a new address?", ok: "Continue",
         body: ["Changing your address locks all access, disconnects Claude, and removes existing passkeys (passkeys are bound to the address). You'll re-add Pintu in Claude and add your passkeys again.",
           keeps + (n.route === "funnel" ? " Your Tailscale sign-in is kept, so switching back later is quick." : "")] })) return;
@@ -843,7 +850,7 @@ function stepClaude(s) {
     return {
       key: ["req", r.id, r.code, s.touch_id.available],
       pane: [intro("link", "Claude opened Pintu's sign-in page. Check the code, then approve the connection."), requestCard(r, "connect", s)],
-      bbar: desktop ? [msg(`You can also approve from the Pintu icon in the ${W.tray}.`, "bell")] : [],
+      bbar: desktop && s.os !== "linux" ? [msg(`You can also approve from the Pintu icon in the ${W.tray}.`, "bell")] : [],
     };
   }
   if (connected(s)) {
@@ -899,7 +906,7 @@ function requestCard(r, kind, s) {
   const note = h("p", { class: "note", role: "status" });
   const verb = kind === "connect" ? "Approve" : "Unlock";
   const approve = local
-    ? h("button", { class: "btn primary grow", type: "button" }, icon("fingerprint"), `${verb} with ${W.local}`)
+    ? h("button", { class: "btn primary grow", type: "button" }, icon(W.localIcon), `${verb} with ${W.local}`)
     : link ? h("button", { class: "btn primary grow", type: "button" }, `${verb} in browser`, icon("external")) : null;
   const deny = h("button", { class: "btn", type: "button" }, "Deny");
   if (approve) {
@@ -943,6 +950,37 @@ async function decide(r, approve, approveBtn, denyBtn, note, okText) {
   setTimeout(refresh, 300);
 }
 
+// ---------- setup (Linux): unlocking with the password ----------
+
+const localWhat = "Unlock Pintu in its window by typing your password, or with a fingerprint if you use one.";
+
+function localButton(note, cls) {
+  const b = h("button", { class: cls, type: "button" }, "Turn on");
+  b.onclick = () => busy(b, async () => {
+    say(note, "Your desktop is asking for an administrator's password…");
+    try { await api("local/setup", {}); say(note, ""); } catch (e) { say(note, e.message, "err"); }
+    await refresh();
+  });
+  return b;
+}
+
+function stepLocal(s) {
+  const on = s.touch_id.available;
+  const note = h("p", { class: "note", role: "status" });
+  return {
+    key: ["local", on, s.touch_id.can_set_up],
+    pane: [
+      intro("lock", on ? "You can unlock Pintu here with your password." : "Unlock Pintu here with your password, whenever Claude asks."),
+      h("div", { class: "group icons" }, row(tile("lock"), label("Your password", on ? "Your desktop asks for it, or for a fingerprint if you use one. Pintu never sees it." : "Your desktop asks for it, not Pintu, so Pintu never sees it. If you use a fingerprint, that works too."), on ? okSt() : null)),
+      on ? null : h("p", { class: "foot" }, "Turning this on adds one small file to your system, so your desktop asks for an administrator's password once."),
+      note,
+    ],
+    bbar: on ? [] : [msg("You can turn this on anytime in Settings."),
+      h("button", { class: "btn", type: "button", onclick: () => { ui.localSkipped = true; remember("pintu_skip_local", "1"); render(); } }, "Skip for now"),
+      localButton(note, "btn primary")],
+  };
+}
+
 // ---------- setup 3: passkey ----------
 
 function stepPasskey(s, step) {
@@ -965,7 +1003,7 @@ function stepPasskey(s, step) {
       h("div", { class: "qrtile" }, h("img", { src: e.qr, alt: "QR code that adds your phone", width: 132, height: 132 })),
       h("ol", { class: "qsteps" },
         h("li", {}, h("span", { class: "n" }, "1"), h("span", {}, "Scan this code with your phone's camera and open the link.")),
-        h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, "Tap ", h("b", {}, "Create passkey"), " and confirm with Face ID or Touch ID.")),
+        h("li", {}, h("span", { class: "n" }, "2"), h("span", {}, "Tap ", h("b", {}, "Create passkey"), s.os === "darwin" ? " and confirm with Face ID or Touch ID." : " and confirm with your face, fingerprint, or screen lock.")),
         h("li", { class: "meta" }, spinner(), h("span", {}, "Waiting for your phone · expires ", live("until", e.expires_at))),
         h("li", {}, copyButton(e.link, "Copy link"))));
   } else if (how === "mac" && e && ui.macOpened) {
@@ -987,7 +1025,7 @@ function stepPasskey(s, step) {
     key: ["choose", how, e && e.link, ui.macOpened],
     pane: [
       intro("key", touch
-        ? `${W.local} works whenever you're at ${W.computer}. Add a passkey if you also want to unlock Pintu from your phone or browser.`
+        ? `${W.Local} works whenever you're at ${W.computer}. Add a passkey if you also want to unlock Pintu from your phone or browser.`
         : "Create a passkey so you can unlock Pintu with Face ID, Touch ID, or your device lock."),
       h("div", { class: "group choice" },
         h("div", { class: "opts" },
@@ -1032,7 +1070,7 @@ function stepDone(s, list) {
   const k = (s.passkeys || []);
   const prompt = `Use Pintu to check what's on ${W.my}.`;
   return {
-    key: ["done", host(s), g && g.id, k.map((x) => x.id), desktop && desktop.autostart, s.totp.enrolled],
+    key: ["done", host(s), g && g.id, k.map((x) => x.id), desktop && desktop.autostart, s.totp.enrolled, s.screenshots],
     title: "Setup complete",
     paneClass: "flush ready-pane",
     pane: [h("div", { class: "ready-grid" },
@@ -1041,16 +1079,16 @@ function stepDone(s, list) {
         h("h2", {}, "Pintu is ready"),
         h("p", { class: "muted mt-4" }, `Open a Claude chat and try unlocking ${W.computer}:`),
         h("div", { class: "group prompt mt-12" }, h("q", { class: "selectable" }, prompt), copyButton(prompt, "Copy prompt")),
-        h("p", { class: "foot" }, (s.passkeys || []).length ? "Claude will send a link and a short code. Unlock, then tell Claude you're ready." : `Claude will show a short code. Unlock from the ${W.tray}, then tell Claude you're ready.`),
-        desktop ? h("div", { class: "group icons mt-20" }, autostartRow()) : null),
+        h("p", { class: "foot" }, (s.passkeys || []).length ? "Claude will send a link and a short code. Unlock, then tell Claude you're ready." : `Claude will show a short code. ${s.os === "linux" ? "Unlock in Pintu" : `Unlock from the ${W.tray}`}, then tell Claude you're ready.`),
+        desktop ? h("div", { class: "group icons mt-20" }, autostartRow(), screenshotsRow(s)) : null),
       h("aside", { class: "ready-side" },
         h("div", { class: "sec-h" }, h("span", {}, "Summary")),
         h("div", { class: "group sum" },
           row(okSt(), label("Online", h("code", {}, host(s)))),
           row(okSt(), label("Connected to Claude", g ? "Approved with " + (viaShort[g.approved_via] || g.approved_via) : "")),
-          row(okSt(), k.length ? label("Passkey ready", k[k.length - 1].device) : label(`${W.local} on ${W.computer}`, "Add a passkey anytime in Settings"))),
+          row(okSt(), k.length ? label("Passkey ready", k[k.length - 1].device) : label(`${W.Local} on ${W.computer}`, "Add a passkey anytime in Settings"))),
         s.totp.enrolled ? null : h("p", { class: "tip" }, icon("info"), h("span", {}, "Use voice chats? Add an ", h("b", {}, "authenticator app"), " in Settings to unlock by speaking a 6-digit code."))))],
-    bbar: [msg(desktop ? `Pintu stays in the ${W.tray}. Requests open automatically.` : ""),
+    bbar: [msg(!desktop ? "" : s.os === "linux" ? "Pintu keeps running in the background, and tells you when Claude asks." : `Pintu stays in the ${W.tray}. Requests open automatically.`),
       h("button", { class: "btn primary", type: "button", onclick: () => { mode = "app"; ui.sel = "all"; render(); } }, "Open Dashboard", icon("arrowRight"))],
   };
 }
@@ -1065,6 +1103,19 @@ function autostartRow() {
   return h("label", { class: "row", for: "autostart" }, tile("power"),
     label("Open Pintu at login", `Claude can only reach ${W.computer} while Pintu is running.`),
     h("span", { class: "switch" }, input, h("span", { class: "knob", "aria-hidden": "true" })));
+}
+
+// Linux: the desktop asks once whether Pintu may take screenshots. Better now
+// than when Claude wants one and nobody is there.
+function screenshotsRow(s) {
+  if (!s.screenshots) return null;
+  const b = h("button", { class: "btn small", type: "button" }, "Allow");
+  b.onclick = () => busy(b, async () => {
+    try { await api("permissions/screen", {}); } catch (e) { toast(e.message, "err"); }
+    await refresh();
+  });
+  return row(tile("eye"), label("Screenshots", s.screenshots === "yes" ? "Claude can see your screen while Pintu is unlocked." : "Lets Claude see your screen while Pintu is unlocked. Your desktop asks you once."),
+    s.screenshots === "yes" ? h("span", { class: "on-txt" }, h("span", { class: "dot ok" }), "Allowed") : b);
 }
 
 // ---------- app: source list ----------
@@ -1097,7 +1148,7 @@ function idleChoice(s, what) {
 }
 const idleHint = (s) => `Extends while active · ${duration(Math.max(s.limits.max_seconds, ui.idle || 0))} max`;
 // Short enough for the sidebar.
-const viaSide = { passkey: "Passkey", totp: "Code", local: "Touch ID" };
+const viaSide = { passkey: "Passkey", totp: "Code", get local() { return viaTitle.local; } };
 
 function select(sel) {
   if (sel !== ui.sel) { for (const k of Object.keys(notes)) delete notes[k]; dismissToast(); }
@@ -1180,6 +1231,7 @@ function renderApp() {
 // Activity rows: the shared table for All activity and a session.
 const ACT = {
   run_command: ["terminal", "Ran"], read_file: ["fileText", "Read"], write_file: ["filePen", "Wrote"],
+  screenshot: ["eye", "Saw"],
   mcp_servers: ["plug", "Viewed"], add_mcp_server: ["plug", "Added"], remove_mcp_server: ["plug", "Removed"],
   session_requested: ["message", "Requested"], session_approved: ["shield", "Approved", "accent"], session_denied: ["ban", "Denied", "bad"],
   session_started: ["doorOpen", "Unlocked", "accent"], session_ended: ["doorClosed", "Locked"], auth_failed: ["alert", "Auth failed", "bad"],
@@ -1338,11 +1390,11 @@ function lockedBar(s) {
   const apps = s.apps || [];
   const note = h("p", { class: "note", role: "status" });
   const btn = (a) => h("button", { class: "btn" + (apps.length === 1 ? " primary" : ""), type: "button", disabled: !s.touch_id.available,
-    onclick: (ev) => busy(ev.currentTarget, () => unlockApp(a, "app", note)) }, icon(s.touch_id.available ? "fingerprint" : "doorOpen"), `Unlock for ${a.name}`);
+    onclick: (ev) => busy(ev.currentTarget, () => unlockApp(a, "app", note)) }, icon(s.touch_id.available ? W.localIcon : "doorOpen"), `Unlock for ${a.name}`);
   return h("div", { class: "locked-bar" },
     h("span", { class: "lb-ic" }, icon("doorClosed")),
     h("div", { class: "lb-text" }, h("b", {}, "Pintu is locked"), h("span", {}, s.touch_id.available ? `Claude can't access ${W.computer} until you unlock.`
-      : `Claude can't access ${W.computer} until you unlock. ${W.local} isn't available here: unlock from your phone or with an authenticator code.`),
+      : `Claude can't access ${W.computer} until you unlock, from your phone or with an authenticator code.`),
       s.touch_id.available ? idlePick(s.limits.presets, idleChoice(s, "door"), (v) => { ui.idle = v; render(); }, { hint: idleHint(s) }) : null, note),
     s.touch_id.available ? h("div", { class: "lb-act" },
       apps.length > 1 ? h("span", { class: "faint small" }, "Choose an app to unlock:") : null,
@@ -1384,7 +1436,7 @@ function viewRequest(s, r) {
           ? `Any chat in ${client} can run commands, read or write files, and use ${serversPhrase(s.tool_servers)} on ${W.computer} with your permissions.`
           : `Any chat in ${client} can run commands and read or write files on ${W.computer} with your permissions.`)),
         row(tile("timer"), label(`Locks automatically after ${duration(idleChoice(s, r.id))} idle, or ${duration(Math.max(max, idleChoice(s, r.id)))} at most.`)),
-        row(tile("lock"), label(desktop ? `You can lock anytime, here or from the ${W.tray}.` : "You can lock anytime here.")))) : null,
+        row(tile("lock"), label(desktop && s.os !== "linux" ? `You can lock anytime, here or from the ${W.tray}.` : "You can lock anytime here.")))) : null,
       r.kind === "unlock" && today.length ? sec("Earlier today", null, h("div", { class: "group" }, today.map((x) =>
         row(label(windowTitle(x), `Unlocked with ${viaShort[x.approved_via] || "—"} · ${clock(x.started)}`), h("span", { class: "val faint" }, x.active ? "Unlocked" : "Locked"))))) : null,
     ],
@@ -1634,9 +1686,11 @@ function settingsMethods(s) {
 
   return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "Ways to unlock"), h("span", { class: "aside" }, "Whichever you use first unlocks Pintu.")),
     h("div", { class: "group icons" },
-      W.local || tid.available ? row(tile("fingerprint"), label(`${W.local || "Approval"} on ${W.computer}`,
-        tid.available ? `Approve from the Pintu icon in the ${W.tray} or this window. Nothing to set up.` : tid.detail || "Not available on this computer."),
-      on(tid.available, "Active", "Unavailable")) : null,
+      row(tile(W.localIcon), label(`${W.Local} on ${W.computer}`,
+        tid.can_set_up ? localWhat
+          : !tid.available ? tid.detail ? tid.detail[0].toUpperCase() + tid.detail.slice(1) + "." : "Not available on this computer."
+            : s.os === "darwin" ? `Approve from the Pintu icon in the ${W.tray} or this window. Nothing to set up.` : "Approve in this window. Your desktop asks for it, or for a fingerprint if you use one."),
+      tid.can_set_up ? localButton(note, "btn small") : on(tid.available, "Active", "Unavailable")),
       ks.map((k) => row(tile(isPhone(k.device) ? "phone" : "laptop"), label(k.device || "Passkey", `Passkey · added ${ago(k.created_at)} · last used ${ago(k.last_used_at)}`),
         h("button", { class: "btn small", type: "button", onclick: async () => {
           if (!await ask({ title: `Remove “${k.device || "this passkey"}”?`, body: "That device won't be able to unlock Pintu anymore.", ok: "Remove", danger: true })) return;
@@ -1743,7 +1797,7 @@ function openChooser(s) {
 
 function settingsGeneral() {
   return h("section", { class: "sec" }, h("div", { class: "sec-h" }, h("span", {}, "General")),
-    h("div", { class: "group icons" }, autostartRow(), desktop.os === "darwin" ? pulseRow() : null));
+    h("div", { class: "group icons" }, autostartRow(), desktop.os === "darwin" ? pulseRow() : null, screenshotsRow(state)));
 }
 
 // "Pulse while unlocked": the amber pill in the menu bar. On by default.

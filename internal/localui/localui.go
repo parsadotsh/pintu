@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/parsadotsh/pintu/internal/screen"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -91,6 +92,8 @@ type Deps struct {
 	ConnectorLastSeen func() time.Time
 	// TouchID reports whether Touch ID can be used, and why not.
 	TouchID func() (bool, string)
+	// SetUpLocal, if set, sets that up where the system needs it (Linux).
+	SetUpLocal func(context.Context) error
 	// Apps lists the connected apps that can be unlocked.
 	Apps func() []gate.App
 	// Chats keeps the chats that have used Pintu (for grouping activity).
@@ -306,14 +309,16 @@ func (s *Server) owner(w http.ResponseWriter, r *http.Request, reason string, st
 	case errors.Is(err, localauth.ErrUnavailable) && !strict:
 		return true
 	case errors.Is(err, localauth.ErrUnavailable):
-		writeError(w, http.StatusForbidden, "Touch ID isn't available on this computer, so requests can't be approved here. Approve on your phone or with an authenticator code instead.")
+		writeError(w, http.StatusForbidden, unavailable)
 	case errors.Is(err, localauth.ErrCancelled), errors.Is(err, context.Canceled):
 		writeError(w, http.StatusForbidden, "Cancelled.")
 	default:
-		writeError(w, http.StatusForbidden, "Touch ID didn't confirm it's you.")
+		writeError(w, http.StatusForbidden, "That didn't confirm it's you.")
 	}
 	return false
 }
+
+const unavailable = "Pintu can't confirm it's you on this computer, so requests can't be approved here. Approve on your phone or with an authenticator code instead."
 
 func (s *Server) changed() {
 	if s.d.OnChanged != nil {
@@ -534,9 +539,37 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.d.Folders.Ask(body.IDs...)
 		writeJSON(w, s.d.Folders.State())
 
+	case route == "local/setup" && post:
+		// Linux: what unlocking with the password needs. The desktop asks
+		// for an administrator's.
+		if s.d.SetUpLocal == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.d.SetUpLocal(r.Context()); errors.Is(err, localauth.ErrCancelled) {
+			writeError(w, http.StatusForbidden, "Nothing was changed: it needs an administrator's password.")
+			return
+		} else if err != nil {
+			writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+			return
+		}
+		s.changed()
+		writeJSON(w, map[string]bool{"ok": true})
+
 	case route == "permissions/screen" && post:
 		// Screen Recording: macOS's request (the first time), then its page
 		// in System Settings, where it's turned on.
+		if runtime.GOOS == "linux" {
+			// The desktop asks, and remembers.
+			if err := screen.Ask(); errors.Is(err, screen.ErrNotAllowed) {
+				writeError(w, http.StatusForbidden, "Your desktop didn't allow screenshots. Click Allow to be asked again.")
+			} else if err != nil {
+				writeError(w, http.StatusInternalServerError, capitalize(err.Error())+".")
+			} else {
+				writeJSON(w, map[string]bool{"ok": true})
+			}
+			return
+		}
 		if s.d.Folders == nil || s.d.OpenSettings == nil {
 			http.NotFound(w, r)
 			return
@@ -718,7 +751,7 @@ func (s *Server) apiRequest(w http.ResponseWriter, r *http.Request, id, action s
 	case errors.Is(err, ErrDecided):
 		writeError(w, http.StatusConflict, "Request "+got.Code+" was "+got.Outcome+".")
 	case errors.Is(err, localauth.ErrUnavailable):
-		writeError(w, http.StatusForbidden, "Touch ID isn't available on this computer, so requests can't be approved here. Approve on your phone or with an authenticator code instead.")
+		writeError(w, http.StatusForbidden, unavailable)
 	case errors.Is(err, localauth.ErrCancelled), errors.Is(err, context.Canceled):
 		writeError(w, http.StatusForbidden, "Cancelled.")
 	default:
@@ -761,13 +794,14 @@ func (s *Server) apiState(w http.ResponseWriter) {
 		"connect_requests": s.d.OAuth.Pending(),
 		"passkeys":         passkeys,
 		"totp":             map[string]any{"enrolled": s.d.TOTP.Enrolled(), "enrolled_at": s.d.TOTP.EnrolledAt()},
-		"touch_id":         map[string]any{"available": touch, "detail": detail},
+		"touch_id":         map[string]any{"available": touch, "detail": detail, "can_set_up": !touch && s.d.SetUpLocal != nil && localauth.CanSetUp()},
 		"pending":          s.d.Gate.Pending(),
 		"activity_seq":     s.activitySeq(),
 		"tool_servers":     s.toolServers(),
 		"sessions":         s.d.Gate.Sessions(),
 		"apps":             s.apps(),
 		"folders":          s.folderState(),
+		"screenshots":      s.screenshots(),
 		"update":           s.updateState(),
 		"limits": func() map[string]any {
 			cfg := s.d.Gate.Config()
@@ -778,6 +812,18 @@ func (s *Server) apiState(w http.ResponseWriter) {
 			}
 		}(),
 	})
+}
+
+// screenshots is whether the desktop lets Pintu take them (Linux): "yes",
+// "no" or "ask"; elsewhere, "".
+func (s *Server) screenshots() string {
+	if runtime.GOOS != "linux" || s.desktop == nil {
+		return ""
+	}
+	if a := screen.Answer(); a != "" {
+		return a
+	}
+	return "ask"
 }
 
 // folderState is the protected folders' access (macOS), or nothing.
@@ -903,7 +949,7 @@ func (s *Server) apiUnlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.d.Audit.Record(audit.Entry{Event: audit.EventSessionStarted, Outcome: audit.OutcomeOK, SessionID: sess.ID, Source: "this computer",
-		Summary: fmt.Sprintf("Unlocked for %s with Touch ID (%s)", app.Name, strings.ToLower(reason[:1])+reason[1:]),
+		Summary: fmt.Sprintf("Unlocked for %s with %s (%s)", app.Name, localauth.Name, strings.ToLower(reason[:1])+reason[1:]),
 		Detail:  map[string]any{"reason": reason, "approved_via": string(gate.MethodLocal), "app": app.Name}})
 	s.changed()
 	writeJSON(w, sess)

@@ -3,14 +3,15 @@
 #
 #   ./scripts/build.sh                        # this machine's OS/arch
 #   ./scripts/build.sh release                # the Mac download before signing: dist/Pintu-unsigned.zip (universal)
-#   ./scripts/build.sh release-others         # the Linux programs, and the Windows one and its installer
+#   ./scripts/build.sh release-linux          # the Linux downloads: dist/pintu-linux-<arch>
+#   ./scripts/build.sh release-windows        # the Windows program and its installer (not released yet)
 #   GOOS=linux GOARCH=arm64 ./scripts/build.sh
 #   VERSION=v0.1.0 ./scripts/build.sh release
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 release=""
-[[ "${1:-}" == release || "${1:-}" == release-others ]] && release="$1"
+case "${1:-}" in release | release-linux | release-windows) release="$1" ;; esac
 
 GO_VERSION="$(awk '/^go /{print $2}' go.mod)"
 export GOTOOLCHAIN="go${GO_VERSION}"          # exact toolchain, downloaded and checksummed by Go if needed
@@ -120,12 +121,16 @@ buildinfo() {
   echo "sha256:    $(shasum -a 256 "$2" | cut -d' ' -f1)"
 }
 
-if [[ "$release" == release-others ]]; then
+if [[ "$release" == release-linux ]]; then
   # Plain Go: any machine builds the same bytes.
   compile linux amd64 dist/pintu-linux-amd64
   compile linux arm64 dist/pintu-linux-arm64
-  compile windows amd64 dist/pintu-windows-amd64.exe
   bundle notices dist/ThirdPartyNotices-linux.txt linux
+  exit
+fi
+
+if [[ "$release" == release-windows ]]; then
+  compile windows amd64 dist/pintu-windows-amd64.exe
   if command -v makensis >/dev/null; then
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT

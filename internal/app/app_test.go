@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/parsadotsh/pintu/internal/localauth"
 	"github.com/parsadotsh/pintu/internal/localui"
 	"io"
 	"net"
@@ -135,7 +136,7 @@ func TestEndToEnd(t *testing.T) {
 	// ---- Claude: pending request approved with (stubbed) Touch ID ----
 	out = callTool(t, cs, "unlock", map[string]any{"reason": "second"})
 	reqID := regexp.MustCompile(`request_id: (req_\w+)`).FindStringSubmatch(out)
-	if reqID == nil || !strings.Contains(out, "Touch ID") || !strings.Contains(out, "authenticator app") {
+	if reqID == nil || !strings.Contains(out, localauth.Their) || !strings.Contains(out, "authenticator app") {
 		t.Fatalf("pending request: %s", out)
 	}
 	getJSON(t, setup, base+"/api/state", &state)
@@ -144,7 +145,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	postJSON(t, setup, base+"/api/requests/"+reqID[1]+"/approve", nil, nil)
 	out = callTool(t, cs, "unlock", map[string]any{"request_id": reqID[1]})
-	if !strings.Contains(out, "Pintu is unlocked for") || !strings.Contains(out, "Touch ID") {
+	if !strings.Contains(out, "Pintu is unlocked for") || !strings.Contains(out, localauth.Name) {
 		t.Fatalf("claim after Touch ID: %s", out)
 	}
 	if len(ownerReasons) < 2 || !strings.Contains(ownerReasons[len(ownerReasons)-1], "unlock this computer for") {

@@ -16,6 +16,7 @@ import (
 type notes struct {
 	d    *App
 	ns   *notifications.NotificationService
+	bus  *linuxNotes // Linux's, instead of ns
 	once sync.Once
 	ok   bool
 }
@@ -34,15 +35,40 @@ func newNotes(d *App) (*notes, []application.Service) {
 		if !haveSessionBus() {
 			return nil, nil
 		}
+		n := &notes{d: d}
+		if n.bus = newLinuxNotes(d.opts.Logger, n.clicked); n.bus == nil {
+			return nil, nil
+		}
+		return n, nil
 	}
 	n := &notes{d: d, ns: notifications.New()}
 	return n, []application.Service{application.NewService(n.ns)}
 }
 
+// resumed is what the id of a "resumed" notification starts with; the
+// unlock's own id follows.
+const resumed = "resumed-"
+
+// clicked is a click on Linux.
+func (n *notes) clicked(id, button, token string) {
+	session, isResumed := strings.CutPrefix(id, resumed)
+	switch {
+	case isResumed && button == "lock":
+		n.bus.close(id)
+		if n.d.opts.OnLock != nil {
+			n.d.opts.OnLock(session)
+		}
+	case isResumed:
+		n.d.showMain("sess:"+session, token)
+	default:
+		n.d.showMain("", token)
+	}
+}
+
 // listen handles clicks: Lock now locks; the notification itself opens
 // that unlock in Pintu.
 func (n *notes) listen() {
-	if n == nil {
+	if n == nil || n.bus != nil {
 		return
 	}
 	n.ns.OnNotificationResponse(func(r notifications.NotificationResult) {
@@ -82,7 +108,7 @@ func (n *notes) ready() bool {
 // AskToNotify asks macOS, once, whether Pintu may show notifications. It is
 // called at the first unlock, when the question makes sense.
 func (d *App) AskToNotify() {
-	if d.notes != nil {
+	if d.notes != nil && d.notes.bus == nil {
 		go d.notes.ready()
 	}
 }
@@ -94,30 +120,21 @@ func (d *App) NotifyResumed(sessionID, title, subtitle, body string) {
 	if n == nil {
 		return
 	}
-	go func() {
-		if !n.ready() {
-			return
+	if n.bus != nil {
+		if subtitle != "" {
+			body = subtitle + "\n" + body
 		}
-		if err := n.ns.SendNotificationWithActions(notifications.NotificationOptions{
-			ID: "resumed-" + sessionID, Title: title, Subtitle: subtitle, Body: body, CategoryID: "resumed",
-			Data: map[string]any{"session": sessionID},
-		}); err != nil {
-			d.opts.Logger.Warn("notification", "err", err)
-		}
-	}()
-}
-
-// notify shows a plain notification; clicking it opens Pintu.
-func (d *App) notify(id, title, body string) {
-	n := d.notes
-	if n == nil {
+		go n.bus.show(resumed+sessionID, title, body, false, button{"lock", "Lock now"})
 		return
 	}
 	go func() {
 		if !n.ready() {
 			return
 		}
-		if err := n.ns.SendNotification(notifications.NotificationOptions{ID: id, Title: title, Body: body}); err != nil {
+		if err := n.ns.SendNotificationWithActions(notifications.NotificationOptions{
+			ID: resumed + sessionID, Title: title, Subtitle: subtitle, Body: body, CategoryID: "resumed",
+			Data: map[string]any{"session": sessionID},
+		}); err != nil {
 			d.opts.Logger.Warn("notification", "err", err)
 		}
 	}()

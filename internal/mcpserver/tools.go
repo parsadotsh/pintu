@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/parsadotsh/pintu/internal/localauth"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -332,7 +333,7 @@ func (s *Server) approvalWays(ap Approvers) []string {
 		ways = append(ways, "by opening the link and confirming with their passkey")
 	}
 	if ap.TouchID {
-		ways = append(ways, "with Touch ID from the Pintu icon in their menu bar")
+		ways = append(ways, "with "+localauth.Their+" "+localWhere())
 	}
 	if s.opts.TOTP != nil && s.opts.TOTP.Enrolled() {
 		ways = append(ways, "by giving you the 6-digit code from their authenticator app")
@@ -783,8 +784,29 @@ func shellName(c tools.Config) string {
 	return "the user's login shell on Linux"
 }
 
-// addScreenshot registers screenshot (macOS and Windows).
+// localWhere is where the owner approves on the computer itself.
+func localWhere() string {
+	if runtime.GOOS == "darwin" {
+		return "from the Pintu icon in their menu bar"
+	}
+	return "in Pintu's window on that computer"
+}
+
+// addScreenshot registers screenshot.
 func (s *Server) addScreenshot() {
+	if screen.WholeScreenOnly {
+		addTool(s, &mcp.Tool{
+			Name:  "screenshot",
+			Title: "Take a screenshot",
+			Description: `Take a screenshot of the user's screen and see it (all of it: every display, side by side). Always tell the user what you captured. The first time, their desktop asks them to allow it, so they need to be at the computer.
+
+It comes back scaled to 1568 px on the long side. To read small text, pass crop (a region, in the screenshot's own pixels, returned at full resolution) or a larger max_size.`,
+			Annotations: &mcp.ToolAnnotations{Title: "Take a screenshot", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
+		}, func(ctx context.Context, req *mcp.CallToolRequest, in wholeScreenIn) (*mcp.CallToolResult, any, error) {
+			return s.screenshot(ctx, req, screenshotIn{PintuChat: in.PintuChat, MaxSize: in.MaxSize, Crop: in.Crop})
+		})
+		return
+	}
 	addTool(s, &mcp.Tool{
 		Name:  "screenshot",
 		Title: "Take a screenshot",

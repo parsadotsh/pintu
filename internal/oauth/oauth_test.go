@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/parsadotsh/pintu/internal/localauth"
 	"io"
 	"log/slog"
 	"net/http"
@@ -430,7 +431,7 @@ func TestTouchIDApprovalAndFirstWins(t *testing.T) {
 	if _, err := e.s.Approve(cid, ViaLocal); err != nil {
 		t.Fatal(err)
 	}
-	if a, err := e.s.Deny(cid); err != ErrNotPending || a.Outcome() != "already approved on the computer (Touch ID)" {
+	if a, err := e.s.Deny(cid); err != ErrNotPending || a.Outcome() != "already approved on the computer ("+localauth.Name+")" {
 		t.Fatalf("deny after approval: %v %q", err, a.Outcome())
 	}
 	// The consent page picks up the redirect by polling...

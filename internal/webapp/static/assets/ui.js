@@ -268,7 +268,7 @@ export const isMobile = isIOS || /Android/.test(navigator.userAgent);
 // ---------- activity log ----------
 
 const kinds = {
-  run_command: "Ran", read_file: "Read", write_file: "Wrote",
+  run_command: "Ran", read_file: "Read", write_file: "Wrote", screenshot: "Saw",
   session_requested: "Requested", session_approved: "Approved", session_denied: "Denied",
   session_started: "Unlocked", session_ended: "Locked",
   auth_failed: "Sign-in failed", lockout: "Locked", setup: "Setup", connection: "Connection",
@@ -379,13 +379,14 @@ export function toast(text, tone = "") {
 
 // Words that differ by operating system.
 export function words(os) {
+  if (os && os !== "darwin") { via.local = "your password"; viaShort.local = "password"; viaTitle.local = "Password"; }
   switch (os) {
     case "darwin":
-      return { computer: "this Mac", Computer: "This Mac", my: "my Mac", tray: "menu bar", local: "Touch ID", keychain: "keychain items", settingsKey: "⌘," };
+      return { computer: "this Mac", Computer: "This Mac", my: "my Mac", tray: "menu bar", at: "at your Mac", local: "Touch ID", Local: "Touch ID", localIcon: "fingerprint", keychain: "keychain items", settingsKey: "⌘," };
     case "windows":
-      return { computer: "this PC", Computer: "This PC", my: "my PC", tray: "system tray", local: "Windows Hello", keychain: "saved credentials", settingsKey: "Ctrl+," };
+      return { computer: "this PC", Computer: "This PC", my: "my PC", tray: "system tray", at: "at your PC", local: "Windows Hello", Local: "Windows Hello", localIcon: "fingerprint", keychain: "saved credentials", settingsKey: "Ctrl+," };
     default:
-      return { computer: "this computer", Computer: "This computer", my: "my computer", tray: "system tray", local: "", keychain: "saved credentials", settingsKey: "Ctrl+," };
+      return { computer: "this computer", Computer: "This computer", my: "my computer", tray: "system tray", at: "at your computer", local: "your password", Local: "Your password", localIcon: "lock", keychain: "saved credentials", settingsKey: "Ctrl+," };
   }
 }
 

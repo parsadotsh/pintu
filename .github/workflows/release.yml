@@ -2,7 +2,8 @@ name: Release
 
 # On a version tag:
 #
-#   build     builds the app twice, on two separate Macs, and starts it on each
+#   build     builds the Mac app twice, on two separate Macs, and starts it on each
+#   linux     builds the Linux programs twice, on x86-64 and on ARM, and starts them
 #   compare   goes on only if both are identical
 #   sign      waits for the owner's approval, then signs it with Pintu's
 #             certificate. Only this job, in the protected "release"
@@ -11,7 +12,7 @@ name: Release
 #   publish   signs a build attestation (SLSA provenance, through Sigstore)
 #             and publishes the release with it
 #
-# All on GitHub's Intel Macs: its Apple silicon ones are often out of capacity,
+# The Mac part is all on GitHub's Intel Macs: its Apple silicon ones are often out of capacity,
 # and a job that waits 15 minutes for one is cancelled. Either kind builds both
 # halves of the app. For Apple silicon, the owner runs
 # scripts/check-before-approval.sh on such a Mac before approving, and
@@ -73,9 +74,40 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # The Linux programs are plain Go: no C toolchain, and either kind of machine
+  # builds both. So each of the two is built on both, and started on its own.
+  linux:
+    name: Linux (built and started on ${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test -tags purego ./...
+      - run: ./scripts/build.sh release-linux
+        env:
+          VERSION: ${{ github.ref_name }}
+      - run: ./scripts/check-linux.sh "dist/pintu-linux-${{ matrix.arch }}" "$VERSION"
+        env:
+          VERSION: ${{ github.ref_name }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+
   compare:
     name: Both builds are identical
-    needs: [test, build]
+    needs: [test, build, linux]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -83,10 +115,17 @@ jobs:
           sha256sum copy-*/Pintu-unsigned.zip
           cmp copy-1/Pintu-unsigned.zip copy-2/Pintu-unsigned.zip
           cmp copy-1/buildinfo.txt copy-2/buildinfo.txt
+          sha256sum linux-*/*
+          diff -r linux-amd64 linux-arm64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned
           path: copy-1/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: linux-amd64/
           if-no-files-found: error
 
   sign:
@@ -165,6 +204,10 @@ jobs:
         with:
           name: signed
           path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: release
       # The program inside is attested too: Safari unpacks the zip and throws
       # it away, and this way an installed app can be checked.
       - run: |
@@ -175,6 +218,8 @@ jobs:
         with:
           subject-path: |
             release/Pintu.zip
+            release/pintu-linux-amd64
+            release/pintu-linux-arm64
             app/Pintu.app/Contents/MacOS/Pintu
       # What an installed Pintu will do with it, before there is no way back
       # (published releases can't be changed).
@@ -191,7 +236,11 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd release
-          sha256sum Pintu.zip > SHA256SUMS
+          sha256sum Pintu.zip pintu-linux-amd64 pintu-linux-arm64 > SHA256SUMS
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Pintu ${TAG#v}" \
-            --notes "For macOS 13 or later, Apple silicon and Intel. [How to open it the first time](https://pintu.computer/#open) and [how to check it](https://pintu.computer/#check)." \
-            Pintu.zip pintu.sigstore.json SHA256SUMS buildinfo.txt
+            --notes "**Mac** (macOS 13 or later, Apple silicon and Intel): download Pintu.zip. [How to open it the first time](https://pintu.computer/#open).
+
+          **Linux** (x86-64 and ARM): \`curl -fsSL https://pintu.computer/install.sh | sh\`
+
+          [How to check a download](https://pintu.computer/#check)." \
+            Pintu.zip pintu-linux-amd64 pintu-linux-arm64 ThirdPartyNotices-linux.txt pintu.sigstore.json SHA256SUMS buildinfo.txt
