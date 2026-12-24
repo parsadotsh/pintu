@@ -2,7 +2,7 @@
 // in the chat. It shows the request and runs a passkey ceremony; the server
 // decides.
 
-import { $, h, icon, client, say, ago, until, duration, busy, words, via, isMobile, keys, idlePick, pollEvery } from "/assets/ui.js";
+import { $, h, icon, client, say, ago, until, duration, busy, words, via, isMobile, idlePick, pollEvery } from "/assets/ui.js";
 import { usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const id = location.pathname.split("/").filter(Boolean).pop();
@@ -48,10 +48,9 @@ function render() {
   show("pending");
   $("p-computer").textContent = r.computer || "your computer";
   $("p-client").textContent = c;
-  $("p-code-hint").textContent = `Make sure ${c} shows the same code.`;
   if (!(r.presets || []).includes(idle)) idle = (r.presets || []).includes(r.idle_seconds) ? r.idle_seconds : (r.presets || [0])[0];
   if (r.computer) { $("host").hidden = false; $("host").replaceChildren(icon("laptop"), r.computer); }
-  if ($("p-code").dataset.code !== r.code) { $("p-code").dataset.code = r.code; $("p-code").replaceChildren(keys(r.code)); }
+  $("p-code").textContent = r.code;
   $("p-when").textContent = ago(r.created_at);
   $("p-fine").replaceChildren(icon("info"), h("span", {}, h("b", {}, "If you unlock, "),
     ((r.tool_servers || []).length ? `any chat in ${c} can run commands, read or write files, and use ${serversPhrase(r.tool_servers)} with your permissions.` : `any chat in ${c} can run commands and read or write files with your permissions.`) +

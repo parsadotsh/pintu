@@ -84,10 +84,11 @@ function requestCard(r) {
       h("span", { class: "when", "data-ago": r.created_at }, ago(r.created_at))),
     h("div", { class: "reason" }, title),
     h("div", { class: "meta" },
-      r.kind === "connect" && r.redirect_host ? `Returns to ${r.redirect_host} · ` : "",
+      r.kind === "connect" ? (r.redirect_host ? `Returns to ${r.redirect_host} · ` : "") : ["Code ", h("span", { class: "code-quiet" }, r.code), " · "],
       "Expires ", h("span", { "data-until": r.expires_at }, until(r.expires_at))),
-    h("div", { class: "well" }, keys(r.code, "sm")),
-    h("p", { class: "hint" }, r.kind === "connect" ? "Check that the sign-in page shows the same code." : `Check that ${client} shows the same code.`),
+    // Connecting is where comparing codes protects: anyone with the address can
+    // ask. For an unlock the code is there to look up, not to check every time.
+    r.kind === "connect" ? [h("div", { class: "well" }, keys(r.code, "sm")), h("p", { class: "hint" }, "Check that the sign-in page shows the same code.")] : null,
     r.kind === "unlock" && local ? picker(s, r.id) : null,
     r.kind === "connect" ? replaceCheck(r, (on) => api(`requests/${encodeURIComponent(r.id)}/replace`, { replace: on })) : null,
     h("div", { class: "actions" }, deny, approve),

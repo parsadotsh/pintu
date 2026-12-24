@@ -898,7 +898,8 @@ function sketch(url) {
       h("span", { class: "pointer" }, icon("arrowLeft"), "Paste the URL here")));
 }
 
-// A request card: the code as keycaps, Approve and Deny.
+// A request card: Approve and Deny, and the code: as keycaps to compare when
+// connecting an app, in small print for an unlock.
 function requestCard(r, kind, s) {
   const local = s.touch_id.available;
   const client = kind === "connect" ? r.client_name || "Claude" : appName(r);
@@ -920,7 +921,7 @@ function requestCard(r, kind, s) {
     ? ["Make sure the sign-in page shows ", h("b", { class: "code-inline" }, r.code),
       r.redirect_host ? ` (returns to ${r.redirect_host}). ` : ". ",
       "Pintu stays locked until you unlock it."]
-    : [`Check that ${client} shows the same code.`];
+    : ["Code ", h("span", { class: "code-quiet" }, r.code), " · Expires ", live("until", r.expires_at)];
   return h("div", { class: "req" },
     h("div", { class: "eyebrow" }, h("span", { class: "dot accent" }), kind === "connect" ? "Connection request" : "Waiting for approval",
       h("span", { class: "when" }, kind === "connect" ? ["Expires ", live("until", r.expires_at)] : [`from ${client} · `, live("ago", r.created_at)])),
@@ -930,7 +931,7 @@ function requestCard(r, kind, s) {
         kind === "unlock" && approve && local ? idlePick(s.limits.presets, idleChoice(s, r.id), (v) => { ui.idle = v; render(); }) : null,
         kind === "connect" ? replaceCheck(r, (on) => api(`requests/${encodeURIComponent(r.id)}/replace`, { replace: on })) : null,
         h("div", { class: "actions" }, deny, approve), note),
-      h("div", { class: "well" }, keys(r.code, "md"))));
+      kind === "connect" ? h("div", { class: "well" }, keys(r.code, "md")) : null));
 }
 
 async function decide(r, approve, approveBtn, denyBtn, note, okText) {

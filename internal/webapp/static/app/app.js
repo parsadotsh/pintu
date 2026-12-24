@@ -4,7 +4,7 @@
 // Opened with #home (from a /h/ link, the request page's offer, or right
 // after adding a passkey), it shows how to add it to the Home Screen.
 
-import { $, h, icon, client, say, busy, ago, until, clock, activityRows, words, viaShort, isMobile, isIOS, ask, keys, idlePick, duration, pollEvery } from "/assets/ui.js";
+import { $, h, icon, client, say, busy, ago, until, clock, activityRows, words, viaShort, isMobile, isIOS, ask, idlePick, duration, pollEvery } from "/assets/ui.js";
 import { createPasskey, usePasskey, passkeyError, passkeysSupported } from "/assets/webauthn.js";
 
 const base = location.pathname.replace(/[^/]*$/, "");
@@ -191,8 +191,7 @@ function renderPending(list) {
     $("pending-list").append(h("div", { class: "panel req-card", "data-id": r.id },
       h("p", { class: "eyebrow" }, h("span", { class: "dot accent" }), "Unlock request", h("span", { class: "when" }, ago(r.created_at))),
       h("p", { class: "title" }, r.reason || `${c} wants to unlock your computer`),
-      h("div", { class: "well mt-12" }, keys(r.code, "md")),
-      h("p", { class: "code-hint" }, `Check that ${c} shows the same code. Expires ${until(r.expires_at)}.`),
+      h("p", { class: "muted small mt-4" }, "Code ", h("span", { class: "code-quiet" }, r.code), ` · Expires ${until(r.expires_at)}`),
       h("div", { class: "mt-12 center-row" }, idlePick(ov().limits.presets, idle, (v) => { idle = v; refresh(); })),
       h("div", { class: "actions" }, deny, approve), note));
   }

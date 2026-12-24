@@ -800,7 +800,7 @@ lock. Pintu is each server's MCP client:
 | Stolen refresh token | rotation with reuse detection revokes the connection; expiry after 30 days idle and 90 days total; disconnect in Settings |
 | Stolen access token | works only at the secret MCP path, for 1 h at most, and only while its app is unlocked; locking or disconnecting the app stops it |
 | Prompt-injected Claude spams `unlock` | 3 pending at most, rate limit, deny button; requests show the reason and code |
-| Owner approves the wrong request | verification code shown in Claude and on the phone |
+| Owner approves the wrong request | each request shows its reason, the app that asks and a code that Claude also gives; an unlock link opens only its own request. People are asked to compare the codes only when connecting an app, where a stranger could be the one asking |
 | Guessing TOTP codes | global lockout, 3 attempts per request, replay protection, no future steps |
 | Another chat or task on the same account uses an unlock it didn't ask for | **not prevented**: Claude.ai gives no per-chat signal (§5). Limited by: locked by default, unlocking needs the owner, per-app unlocks, short idle windows (5 min by default, 8 h at most unless the owner chose longer), the open door in the menu bar, the "resumed" notice with *Lock now*, and the activity log |
 | One connected app uses another's unlock or request | unlocks and requests are per app, keyed by the verified token's grant; client-supplied app headers are removed (tested) |

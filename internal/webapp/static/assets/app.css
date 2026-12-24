@@ -253,9 +253,6 @@ body.web.wide main { max-width: 840px; }
 .loading { display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--ink-3); font-size: 13px; padding: 60px 0; }
 header.top .host svg { width: 14px; height: 14px; }
 .eyebrow .dot { margin-right: 1px; }
-.codecard { margin-top: 22px; background: var(--row); border-radius: 14px; box-shadow: var(--group-shadow); padding: 14px 14px 16px; }
-.codecard .lbl { font-size: 12.5px; font-weight: 600; color: var(--ink-2); text-align: center; }
-.codecard .well { margin-top: 12px; }
 .details { margin-top: 12px; }
 .details .row { min-height: 44px; }
 .details .label { color: var(--ink-2); }
@@ -274,6 +271,8 @@ header.top .host svg { width: 14px; height: 14px; }
 .way .label .sub { font-weight: 400; margin-top: 3px; }
 .way .waiting { display: flex; font-weight: 400; }
 .code-inline { color: var(--ink); }
+/* An unlock's code: there to look up, not asking to be compared. */
+.code-quiet { white-space: nowrap; font: 400 .92em var(--mono); font-stretch: 100%; }
 
 /* connect page */
 .consent-cols { display: grid; grid-template-columns: minmax(0, 480px) 320px; gap: 20px; justify-content: center; align-items: start; margin-top: 24px; }
@@ -375,9 +374,9 @@ dialog.ask .btn.primary.danger { background: var(--danger); color: #fff; }
 }
 
 @media (max-width: 440px) {
-  .codecard .keys, .req-card .keys, .codewell .keys { gap: 5px; }
-  .codecard .keys .key, .codewell .keys .key { width: 38px; height: 47px; font-size: 21px; border-radius: 7px; }
-  .codecard .keys .gap, .codewell .keys .gap { width: 10px; margin: 0 4px; }
+  .codewell .keys { gap: 5px; }
+  .codewell .keys .key { width: 38px; height: 47px; font-size: 21px; border-radius: 7px; }
+  .codewell .keys .gap { width: 10px; margin: 0 4px; }
 }
 header.top #lock { margin-left: auto; }
 .urlbox code.words { word-break: normal; overflow-wrap: anywhere; }
