@@ -1,8 +1,10 @@
 name: After a release
 
-# On an Apple silicon Mac, once a release is out: checks its attestation and
-# signature, builds its tag again and compares, and starts it. It holds nothing
-# up, since these Macs are often out of capacity: if none came, run it again.
+# On GitHub's own Mac, once a release is out: checks its attestation and
+# signature, builds its tag again and compares, and starts it. (CircleCI built
+# the Mac app that was released.) It holds nothing up. GitHub is often out of
+# Macs and gives up after 15 minutes, so this tries for one three times. If the
+# verdict fails, GitHub emails the owner.
 # See docs/reproducible-builds.md.
 
 on:
@@ -19,18 +21,24 @@ permissions:
   contents: read
   attestations: read
 
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+
 jobs:
-  check:
-    name: Apple silicon
+  first:
+    name: Build it again and compare
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: macos-15
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
-    steps:
+    continue-on-error: true # the verdict counts
+    outputs: &outputs
+      started: ${{ steps.started.outputs.yes }}
+      passed: ${{ steps.passed.outputs.yes }}
+    steps: &steps
+      - id: started
+        run: echo yes=1 >>"$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -38,11 +46,58 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern Pintu.zip --pattern buildinfo.txt --dir release
+      - name: The Xcode it was built with
+        run: |
+          case "$(awk '/^sdk:/{print $2}' release/buildinfo.txt)" in
+            15.2) xcode=16.2 ;; # up to 0.3.0
+            15.5) xcode=16.4 ;;
+            *) echo "::error::Which Xcode has this SDK? Add it here."; exit 1 ;;
+          esac
+          echo "DEVELOPER_DIR=/Applications/Xcode_$xcode.app/Contents/Developer" >>"$GITHUB_ENV"
       - run: ./scripts/verify.sh "$TAG"
-      - run: |
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern Pintu.zip --dir release
-          ./scripts/check-app.sh release/Pintu.zip "$TAG"
+      - run: ./scripts/check-app.sh release/Pintu.zip "$TAG"
       - name: Pintu's updater accepts the signature
         run: |
           ditto -x -k release/Pintu.zip app
           PINTU_RELEASE_APP="$PWD/app/Pintu.app" go test -count=1 -run '^TestReleaseSigned$' -v ./internal/update
+      - id: passed
+        run: echo yes=1 >>"$GITHUB_OUTPUT"
+
+  second:
+    name: Second try for a Mac
+    needs: first
+    if: always() && needs.first.result != 'skipped' && !needs.first.outputs.started
+    runs-on: macos-15-intel
+    continue-on-error: true
+    outputs: *outputs
+    steps: *steps
+
+  third:
+    name: Third try for a Mac
+    needs: second
+    if: always() && needs.second.result != 'skipped' && !needs.second.outputs.started
+    runs-on: macos-15
+    continue-on-error: true
+    outputs: *outputs
+    steps: *steps
+
+  verdict:
+    name: Verdict
+    needs: [first, second, third]
+    if: always() && needs.first.result != 'skipped'
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          PASSED: ${{ needs.first.outputs.passed || needs.second.outputs.passed || needs.third.outputs.passed }}
+          STARTED: ${{ needs.first.outputs.started || needs.second.outputs.started || needs.third.outputs.started }}
+        run: |
+          if [[ -n "$PASSED" ]]; then
+            echo "$TAG is what its source builds to, is signed, and starts." | tee "$GITHUB_STEP_SUMMARY"
+          elif [[ -n "$STARTED" ]]; then
+            echo "::error::$TAG did NOT pass. Find out why at once: see the job before this one."
+            exit 1
+          else
+            echo "::error::GitHub had no Mac to check $TAG on. Run this again."
+            exit 1
+          fi

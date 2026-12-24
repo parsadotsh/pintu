@@ -32,7 +32,7 @@ keyUsage = critical,digitalSignature
 extendedKeyUsage = critical,codeSigning
 subjectKeyIdentifier = hash
 CNF
-/usr/bin/openssl req -x509 -sha256 -newkey rsa:4096 -nodes -days 10957 -config "$cnf" \
+openssl req -x509 -sha256 -newkey rsa:4096 -nodes -days 10957 -config "$cnf" \
   -keyout "$dir/pintu-signing-key.pem" -out "$cert" 2>/dev/null
 chmod 644 "$cert"
 echo "Key:         $dir/pintu-signing-key.pem"

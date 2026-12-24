@@ -26,7 +26,7 @@ done
 echo "Checking its attestation…"
 for f in Pintu.zip ${linux[@]+"${linux[@]}"}; do
   gh attestation verify "$tmp/release/$f" --repo "$repo" --source-ref "refs/tags/$tag" >/dev/null
-  echo "  $f was built by $repo's workflow, from $tag."
+  echo "  $f was released by $repo's workflow, from $tag."
 done
 
 echo "Building $tag here…"

@@ -4,6 +4,8 @@
 //	go run ./scripts/bundle icns <Pintu.icns>          the app icon (from internal/icon)
 //	go run ./scripts/bundle notices <file> [<os>]      licences of everything in the binary (macOS)
 //	go run ./scripts/bundle clean-signature <binary>   zero the unused end of its code signatures
+//	go run ./scripts/bundle requirement <cert> <out>   what macOS remembers a signed Pintu by
+//	go run ./scripts/bundle same <zip> <zip>           whether two apps differ only in their signature
 //	go run ./scripts/bundle ico <Pintu.ico>            the icon for Windows
 //	go run ./scripts/bundle resources <exe> <version>  icon, version and manifest for a Windows program
 //	go run ./scripts/bundle zip <Pintu.app> <out.zip>  sorted entries, one timestamp (SOURCE_DATE_EPOCH)
@@ -47,10 +49,14 @@ func main() {
 		err = resources(args[1], args[2])
 	case len(args) == 2 && args[0] == "clean-signature":
 		err = cleanSignature(args[1])
+	case len(args) == 3 && args[0] == "requirement":
+		err = requirement(args[1], args[2])
+	case len(args) == 3 && args[0] == "same":
+		err = sameButSignature(args[1], args[2])
 	case len(args) == 3 && args[0] == "zip":
 		err = zipApp(args[1], args[2])
 	default:
-		err = errors.New("usage: bundle icns <out> | notices <out> [<os>] | ico <out> | resources <exe> <version> | clean-signature <binary> | zip <app> <out>")
+		err = errors.New("usage: bundle icns <out> | notices <out> [<os>] | ico <out> | resources <exe> <version> | clean-signature <binary> | requirement <cert> <out> | same <zip> <zip> | zip <app> <out>")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bundle:", err)

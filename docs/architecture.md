@@ -634,10 +634,10 @@ data folder and its keychain items, and restarts into first run.
 * **Installing it.** Only when the owner says so. Wails's updater downloads
   the file and starts a helper (the same program) that waits for Pintu to
   quit, puts the new app in the old one's place, checks its signature, and
-  opens it. If a step fails, the old app is put back. A release is started
-  before it is published, by GitHub on an Intel Mac and by the owner on an
-  Apple silicon one (`scripts/check-before-approval.sh`), since a version
-  that installs but doesn't start couldn't update itself again.
+  opens it. If a step fails, the old app is put back. A version that
+  installs but doesn't start couldn't update itself again, so the app is
+  started before it is released (by CircleCI, also signed with a throwaway
+  key), and the released one again afterwards, by GitHub.
 * **Afterwards.** Pintu says that it was updated, or that it wasn't. If it
   finds itself signed differently from last time (after 0.1.0, or between the
   release and a build of one's own), macOS's old entries look switched on but no
@@ -811,7 +811,7 @@ lock. Pintu is each server's MCP client:
 | Secrets in saved command output | owner-only files, deleted when the unlock ends (24 h at most); not encrypted, so the normal tools can read them |
 | Database tampering | AEAD detects modified, moved or renumbered rows; whoever can read the keychain can forge rows (below) |
 | Same-user local malware | **out of scope** (see below) |
-| A tampered update, or a hijacked download | only a file in a build record signed for this repository's release workflow and that version's tag is installed (§7.1). It must also be signed with Pintu's certificate, whose key needs the owner's approval on GitHub for each release. Whoever holds the owner's GitHub account, or controls GitHub Actions, can still release a bad version |
+| A tampered update, or a hijacked download | only a file in a build record signed for this repository's release workflow and that version's tag is installed (§7.1). It must also be signed with Pintu's certificate, whose key needs the owner's approval on GitHub for each release. Whoever holds the owner's GitHub account, or controls GitHub Actions, can still release a bad version. So can whoever controls CircleCI, which builds the Mac app, until GitHub has built it again and compared, right after the release |
 | Database rollback (resurrecting a removed passkey) | not mitigated in v1 |
 | A routed MCP server is called without approval | its tools are refused while Pintu is locked for the calling app, like Pintu's own; the app's OAuth token is never forwarded to them |
 | A routed server misbehaves (prompt injection in results, crashes) | results go to Claude as the server returned them, as in any MCP client; crashes are contained to that server; the owner chose to add it |

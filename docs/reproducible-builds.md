@@ -6,11 +6,14 @@ a quick answer. For the second, build it yourself.
 
 ## Did it come from here?
 
-GitHub Actions builds every release from its tag, in the open, and signs a
-record of what it built: the file's hash, the commit, and the workflow run
+GitHub Actions makes every release from its tag, in the open, and signs a
+record of it: the files' hashes, the commit, and the workflow run
 (a [build attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations),
-SLSA provenance signed through Sigstore). With the
-[GitHub CLI](https://cli.github.com):
+SLSA provenance signed through Sigstore). It builds the Linux programs itself.
+The Mac app is built by [CircleCI](../.circleci/config.yml), from the same tag,
+because GitHub is often out of Macs; GitHub's workflow [fetches that build](../scripts/fetch-mac-build.sh),
+signs it, and later builds it again to compare (below). Up to 0.3.0, GitHub
+built the Mac app too. With the [GitHub CLI](https://cli.github.com):
 
 ```sh
 # the app you installed
@@ -24,8 +27,8 @@ gh attestation verify --repo parsadotsh/pintu Pintu.zip
 ```
 
 Pintu makes the same check itself before it installs an update: the release
-includes the record (`pintu.sigstore.json`), and only a file it covers, built
-by this repository's release workflow from that version's tag, is installed. On a
+includes the record (`pintu.sigstore.json`), and only a file it covers, released
+by this repository's workflow from that version's tag, is installed. On a
 Mac it must also be signed with Pintu's certificate (below).
 
 The program's signature covers the rest of the app (icon, Info.plist,
@@ -35,11 +38,12 @@ to it.
 ## Is it what the source builds to?
 
 The build is reproducible: the same tag gives the same app, byte for byte.
-Every release is built twice by GitHub, on two separate Intel Macs, and goes on
-only if both came out identical. (Either kind of Mac builds the whole app, for
-both. GitHub's Apple silicon ones are too often out of capacity to depend on;
-once a release is out, one of them [builds it again](../.github/workflows/after-release.yml)
-and compares.) Then it is signed with Pintu's
+CircleCI builds the Mac app, and once the release is out, a Mac at GitHub
+[builds it again](../.github/workflows/after-release.yml) and compares, in
+public. So a Mac app that CircleCI had tampered with would be found out, though
+only after it was released.
+
+Between building and publishing, the app is signed with Pintu's
 certificate. Nobody else can make that signature, but it can be taken off
 again, which leaves the bytes anyone can build. To be the third:
 
@@ -66,9 +70,9 @@ besides the attestation.
 | Dependencies | `go.sum`, `-mod=readonly`, Go's checksum database |
 | Paths, VCS data, build ID, symbols | `-trimpath`, `-buildvcs=false`, `-buildid=`, `-s -w` |
 | Version | only from the tag, with `-X main.version` |
-| macOS | deployment target 13.0; the SDK and clang come from Xcode 16.2 |
+| macOS | deployment target 13.0; the SDK and clang come from Xcode 16.4 (16.2 up to 0.3.0) |
 | Icon, licences, zip | made by `scripts/bundle`, in Go: sorted entries, one timestamp (the commit's) |
-| Signature | the build itself is signed ad hoc, with no identity or date; fixed page size and space, with the unused end zeroed. Signing with the certificate after that changes only the signature (`scripts/signing/sign.sh` checks) |
+| Signature | the build itself is signed ad hoc, with no identity or date; fixed page size and space, with the unused end zeroed. Signing with the certificate after that, with [rcodesign](https://github.com/indygreg/apple-platform-rs) on Linux, changes only the signature (`scripts/signing/sign.sh` checks) |
 
 macOS builds need C (the menu bar and Touch ID), which is why the Xcode version
 matters. It is written to `buildinfo.txt` with each release.
@@ -85,4 +89,4 @@ the app; that is what the attestation is for. 0.1.0 was signed ad hoc.
 
 The key is made by `scripts/signing/new-key.sh`. On GitHub it is a secret of the
 protected `release` environment, which only the `sign` job of `release.yml` uses, and
-each run waits there until the owner approves it.
+each run waits there until the owner approves it. CircleCI has no secrets.

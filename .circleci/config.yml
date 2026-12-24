@@ -1,0 +1,45 @@
+# Builds and starts the Mac app for a release, since GitHub is often short of
+# Macs. Mac minutes are few here, so this runs on tags only and does nothing that
+# GitHub can: the tests run there (.github/workflows/ci.yml). It holds no
+# secrets: GitHub signs and publishes the app (release.yml), and builds it again
+# to compare (after-release.yml), with the same Xcode.
+# See docs/reproducible-builds.md.
+version: 2.1
+
+jobs:
+  mac:
+    macos:
+      xcode: 16.4.0
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Get Go
+          command: |
+            v="go$(awk '/^go /{print $2}' go.mod)" f="$(mktemp -d)/go.tar.gz"
+            sum="$(curl -fsSL 'https://go.dev/dl/?mode=json&include=all' | jq -r --arg f "$v.darwin-arm64.tar.gz" '.[].files[] | select(.filename == $f) | .sha256')"
+            curl -fsSL -o "$f" "https://go.dev/dl/$v.darwin-arm64.tar.gz"
+            echo "$sum  $f" | shasum -a 256 -c -
+            tar -C "$HOME" -xzf "$f"
+            echo 'export PATH="$HOME/go/bin:$PATH" GOPATH="$HOME/gopath" VERSION="${CIRCLE_TAG:-$CIRCLE_BRANCH}"' >>"$BASH_ENV"
+      - run:
+          name: ./scripts/build.sh release
+          command: ./scripts/build.sh release
+          no_output_timeout: 3m
+      - run:
+          name: Sign it with a throwaway key, as GitHub will with the real one, and start it
+          no_output_timeout: 2m
+          command: |
+            ./scripts/signing/rehearse.sh dist/Pintu-unsigned.zip /tmp/rehearsal.zip
+            ./scripts/check-app.sh /tmp/rehearsal.zip "$VERSION"
+      - store_artifacts:
+          path: dist
+          destination: .
+
+workflows:
+  mac:
+    jobs:
+      - mac:
+          filters:
+            tags:
+              only: /.*/

@@ -81,7 +81,7 @@ yourself, read [Checking a release](docs/reproducible-builds.md).
 
 Pintu asks GitHub once a day whether there is a newer version, and tells you in
 its window. Nothing is installed until you click *Update*; it then downloads the
-new version, checks that GitHub built it from this repository's source and that
+new version, checks that it was released by this repository's workflow on GitHub and that
 (on a Mac) it is signed with Pintu's certificate, and restarts. You can turn the daily check off in Settings.
 
 macOS keeps the permissions you gave Pintu, such as Desktop and Screen

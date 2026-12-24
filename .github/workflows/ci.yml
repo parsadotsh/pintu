@@ -1,7 +1,7 @@
 name: CI
 
-# A release needs a run of this to have passed on its commit (release.yml). For
-# a commit that skipped it, such as one that only changes the docs, start it by
+# A release needs a run of this on its commit (scripts/ci-passed.sh). For a
+# commit that skipped it, such as one that only changes the docs, start it by
 # hand.
 on:
   push:
@@ -56,7 +56,7 @@ jobs:
 
   browser:
     name: Browser tests
-    runs-on: ubuntu-24.04 # a Mac is slower to get; run them on one before a release
+    runs-on: ubuntu-24.04 # a Mac is slower to get
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

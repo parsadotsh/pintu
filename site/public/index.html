@@ -70,7 +70,7 @@
 
 <h2 id="check">Checking the download</h2>
 
-<p>GitHub builds every release in public from the source, and building the same version yourself gives you <a href="https://github.com/parsadotsh/pintu/blob/main/docs/reproducible-builds.md">the same app, down to the byte</a>, apart from the Mac app’s signature. To see that your copy came from there, run this with <a href="https://cli.github.com">GitHub’s command line tool</a>:</p>
+<p>Every release is built in public from the source. CircleCI builds the Mac app, then GitHub builds it again to compare; GitHub builds the Linux one. Building the same version yourself gives you <a href="https://github.com/parsadotsh/pintu/blob/main/docs/reproducible-builds.md">the same app, down to the byte</a>, apart from the Mac app’s signature. To see that your copy came from there, run this with <a href="https://cli.github.com">GitHub’s command line tool</a>:</p>
 
 <pre><code>gh attestation verify --repo parsadotsh/pintu /Applications/Pintu.app/Contents/MacOS/Pintu</code></pre>
 

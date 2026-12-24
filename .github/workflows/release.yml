@@ -1,27 +1,26 @@
 name: Release
 
-# On a version tag:
+# A version tag starts this and, at the same time, CircleCI, which builds and
+# starts the Mac app (.circleci/config.yml): GitHub is often out of Macs, and
+# nothing here needs one.
 #
-#   build     builds the Mac app twice, on two separate Macs, and starts it on each
-#   linux     builds the Linux programs twice, on x86-64 and on ARM, and starts them
-#   compare   goes on only if both are identical
-#   sign      waits for the owner's approval, then signs it with Pintu's
+#   linux     builds and starts the Linux programs, on x86-64 and on ARM
+#   mac       waits for CI to have passed on the commit, gets the Mac app from
+#             CircleCI, and tries signing it with a throwaway key
+#   sign      waits for the owner's approval, then signs the Mac app with Pintu's
 #             certificate. Only this job, in the protected "release"
 #             environment, can read the key
-#   check     starts the signed app
-#   publish   signs a build attestation (SLSA provenance, through Sigstore)
-#             and publishes the release with it
+#   publish   compares the two Linux builds, signs a build attestation (SLSA
+#             provenance, through Sigstore) and publishes the release with it
 #
-# The Mac part is all on GitHub's Intel Macs: its Apple silicon ones are often out of capacity,
-# and a job that waits 15 minutes for one is cancelled. Either kind builds both
-# halves of the app. For Apple silicon, the owner runs
-# scripts/check-before-approval.sh on such a Mac before approving, and
-# after-release.yml rebuilds and starts the published release on one of GitHub's.
+# after-release.yml then builds the Mac app again on GitHub's own Mac, compares,
+# and starts the signed one.
 #
 # Installed copies of Pintu update only to a file that the attestation covers
 # and that is signed with the certificate (internal/update).
-# Run by hand, it only builds, compares, and tries signing with a throwaway key.
-# See docs/reproducible-builds.md.
+#
+# To practise, push another tag (try-1) and run this by hand on it: it stops
+# before signing. See docs/reproducible-builds.md.
 
 on:
   push:
@@ -32,53 +31,6 @@ permissions:
   contents: read
 
 jobs:
-  # The tests ran on every system when the commit was pushed.
-  test:
-    name: CI passed on this commit
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&status=success" --jq .total_count)"
-          if [[ "$runs" == 0 ]]; then
-            echo "::error::CI hasn't passed on $GITHUB_SHA. Run it on main, then run this again."
-            exit 1
-          fi
-
-  build:
-    name: Build (copy ${{ matrix.copy }})
-    strategy:
-      matrix:
-        copy: [1, 2]
-    runs-on: macos-15-intel
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache: false # nothing carried over from other runs
-      - run: ./scripts/build.sh release
-        env:
-          VERSION: ${{ github.ref_name }}
-      - run: ./scripts/check-app.sh dist/Pintu-unsigned.zip "$VERSION"
-        env:
-          VERSION: ${{ github.ref_name }}
-      # So that signing can't fail for a reason that was there all along.
-      - run: ./scripts/signing/rehearse.sh dist/Pintu-unsigned.zip
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: copy-${{ matrix.copy }}
-          path: dist/
-          if-no-files-found: error
-
   # The Linux programs are plain Go: no C toolchain, and either kind of machine
   # builds both. So each of the two is built on both, and started on its own.
   linux:
@@ -98,6 +50,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: go test -tags purego ./...
+        if: matrix.arch == 'arm64' # CI has no ARM machine
       - run: ./scripts/build.sh release-linux
         env:
           VERSION: ${{ github.ref_name }}
@@ -110,34 +63,45 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  compare:
-    name: Both builds are identical
-    needs: [build, linux]
+  mac:
+    name: Get the Mac app from CircleCI
+    needs: linux
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      - run: |
-          sha256sum copy-*/Pintu-unsigned.zip
-          cmp copy-1/Pintu-unsigned.zip copy-2/Pintu-unsigned.zip
-          cmp copy-1/buildinfo.txt copy-2/buildinfo.txt
-          sha256sum linux-*/*
-          diff -r linux-amd64 linux-arm64
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: ./scripts/ci-passed.sh "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: ./scripts/fetch-mac-build.sh "$GITHUB_REF_NAME" "$GITHUB_SHA" dist
+        env:
+          CIRCLECI_TOKEN: ${{ secrets.CIRCLECI_TOKEN }}
+      # So that signing can't fail for a reason that was there all along.
+      - run: ./scripts/signing/rehearse.sh dist/Pintu-unsigned.zip rehearsal.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned
-          path: copy-1/
+          path: dist/
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux
-          path: linux-amd64/
-          if-no-files-found: error
+          name: rehearsal # signed with a throwaway key: not a release
+          path: rehearsal.zip
+          retention-days: 3
 
   sign:
     name: Sign (waits for approval)
-    needs: [test, compare]
-    if: github.ref_type == 'tag'
-    runs-on: macos-15-intel
+    needs: mac
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
     environment: release # its secret is the key; the owner has to approve each run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -151,7 +115,9 @@ jobs:
         with:
           name: unsigned
           path: dist
-      - run: go build ./scripts/bundle # downloads what it needs, before the key is around
+      - run: | # downloads what it needs, before the key is around
+          ./scripts/signing/rcodesign.sh
+          go build -o /dev/null ./scripts/bundle
       - run: ./scripts/signing/sign.sh dist/Pintu-unsigned.zip dist/Pintu.zip
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
@@ -161,36 +127,13 @@ jobs:
           path: dist/Pintu.zip
           if-no-files-found: error
 
-  check:
-    name: Check the signed app
-    needs: sign
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-          cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: signed
-          path: dist
-      - run: ./scripts/check-app.sh dist/Pintu.zip "$VERSION"
-        env:
-          VERSION: ${{ github.ref_name }}
-      - name: Pintu's updater accepts the signature
-        run: |
-          ditto -x -k dist/Pintu.zip app
-          PINTU_RELEASE_APP="$PWD/app/Pintu.app" go test -count=1 -run '^TestReleaseSigned$' -v ./internal/update
-
   publish:
     name: Attest and publish
-    needs: [sign, check]
+    needs: sign
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
       id-token: write # signs the attestation
       attestations: write
     steps:
@@ -211,8 +154,16 @@ jobs:
           path: release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux
-          path: release
+          pattern: linux-*
+          path: linux
+      # Again: the Mac tests may have finished since.
+      - run: ./scripts/ci-passed.sh "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Both machines built the same Linux programs
+        run: |
+          diff -r linux/linux-amd64 linux/linux-arm64
+          cp linux/linux-amd64/* release/
       # The program inside is attested too: Safari unpacks the zip and throws
       # it away, and this way an installed app can be checked.
       - run: |
