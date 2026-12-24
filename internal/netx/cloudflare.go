@@ -160,7 +160,10 @@ func (c *Cloudflare) runOnce(ctx context.Context) error {
 	cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+c.Token)
 	cmd.WaitDelay = 5 * time.Second
 	procs.Hide(cmd)
-	stderr, _ := cmd.StderrPipe()
+	// Not StderrPipe: Wait closes that one, and what cloudflared said last (why
+	// it stopped) could be lost.
+	stderr, output := io.Pipe()
+	cmd.Stderr = output
 	cmd.Stdout = io.Discard
 	c.note("Starting cloudflared")
 	st := c.Proxy.base()
@@ -176,6 +179,7 @@ func (c *Cloudflare) runOnce(ctx context.Context) error {
 		defer close(read)
 		sc := bufio.NewScanner(stderr)
 		sc.Buffer(make([]byte, 64<<10), 64<<10)
+		defer io.Copy(io.Discard, stderr) // after a line too long to scan
 		for sc.Scan() {
 			line := sc.Text()
 			c.addLog(line)
@@ -202,6 +206,7 @@ func (c *Cloudflare) runOnce(ctx context.Context) error {
 		}
 	}()
 	err := cmd.Wait()
+	output.Close()
 	<-read
 	if r := refusal.Load(); r != nil {
 		return &refusedError{*r}
