@@ -30,6 +30,11 @@ security unlock-keychain -p "$pass" "$kc"
 security import "$tmp/id.p12" -k "$kc" -P "$pass" -T /usr/bin/codesign >/dev/null
 rm "$tmp/id.p12"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$kc" >/dev/null
+# macOS 15's codesign finds keys only in keychains on the search list, even
+# with --keychain. (Deleting a keychain takes it off the list again.)
+list=("$kc")
+while IFS= read -r line; do list+=("$line"); done < <(security list-keychains -d user | sed 's/^ *"//; s/"$//')
+security list-keychains -d user -s "${list[@]}"
 
 id="$(/usr/bin/openssl x509 -in "$cert" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')"
 umask 022
