@@ -24,7 +24,7 @@ func tryLock(dir string) (unlock func(), err error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errRunning
+			return nil, ErrRunning
 		}
 		return nil, err
 	}

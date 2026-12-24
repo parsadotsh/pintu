@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-// errRunning means another Pintu is using the data folder.
-var errRunning = errors.New("Pintu is already running. Quit it first")
+// ErrRunning means another Pintu is using the data folder.
+// ErrRunning: another Pintu has the data folder.
+var ErrRunning = errors.New("Pintu is already running. Quit it first")
 
 // restartedEnv is set for a Pintu started by one that is just quitting.
 const restartedEnv = "PINTU_RESTARTED"
@@ -24,7 +25,7 @@ func lockDataDir(dir string) (unlock func(), err error) {
 		if i > 0 {
 			time.Sleep(100 * time.Millisecond)
 		}
-		if unlock, err = tryLock(dir); !errors.Is(err, errRunning) {
+		if unlock, err = tryLock(dir); !errors.Is(err, ErrRunning) {
 			break
 		}
 	}

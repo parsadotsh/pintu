@@ -26,7 +26,7 @@ func tryLock(dir string) (unlock func(), err error) {
 	if err != nil {
 		f.Close()
 		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-			return nil, errRunning
+			return nil, ErrRunning
 		}
 		return nil, err
 	}

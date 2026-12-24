@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +16,16 @@ const (
 
 // ErrNoStore: nothing on this system keeps passwords.
 var ErrNoStore = errors.New("this system has no password store for Pintu to keep its keys in: turn on KWallet (KDE), or install gnome-keyring, then open Pintu again")
+
+// ErrLocked: the owner didn't unlock it when the desktop asked.
+var ErrLocked = errors.New("your password store (KWallet or GNOME Keyring) is locked, and Pintu keeps its keys there: open Pintu again, and unlock it when your desktop asks")
+
+func explain(err error) error {
+	if strings.Contains(err.Error(), "failed to unlock") || strings.Contains(err.Error(), "dismissed") {
+		return ErrLocked
+	}
+	return err
+}
 
 var awake struct {
 	sync.Mutex

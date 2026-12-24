@@ -123,7 +123,7 @@ func Run(ctx context.Context, opts Options) error {
 	headless := opts.Headless || !desktopAvailable()
 	unlock, err := lockDataDir(opts.DataDir)
 	if err != nil {
-		if errors.Is(err, errRunning) && !headless {
+		if errors.Is(err, ErrRunning) && !headless {
 			// Opened again: the one that's running shows its window.
 			desktop.HandOff(instanceID(opts.DataDir))
 		}

@@ -78,7 +78,7 @@ func (k keychain) Get(name string) (string, error) {
 		return "", ErrNotFound
 	}
 	if err != nil {
-		return "", fmt.Errorf("reading %q from "+place+": %w", name, err)
+		return "", explain(fmt.Errorf("reading %q from "+place+": %w", name, err))
 	}
 	return v, nil
 }
@@ -88,7 +88,7 @@ func (k keychain) Set(name, value string) error {
 		return err
 	}
 	if err := keyring.Set(k.service, name, value); err != nil {
-		return fmt.Errorf("saving %q to "+place+": %w", name, err)
+		return explain(fmt.Errorf("saving %q to "+place+": %w", name, err))
 	}
 	return nil
 }

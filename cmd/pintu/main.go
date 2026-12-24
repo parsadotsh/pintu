@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -96,7 +97,9 @@ func main() {
 	defer stop()
 	if err := app.Run(ctx, opts); err != nil {
 		fmt.Fprintln(os.Stderr, "pintu:", err)
-		if !opts.Headless {
+		// (The one that runs may still be waiting for the owner to unlock the
+		// password store. This one must be gone by then, or it's in the way.)
+		if !opts.Headless && !errors.Is(err, app.ErrRunning) {
 			desktop.Complain(err.Error())
 		}
 		os.Exit(1)
