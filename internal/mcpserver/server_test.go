@@ -1004,6 +1004,9 @@ func TestPhoneLink(t *testing.T) {
 	if ir := cs.InitializeResult(); ir == nil || !strings.Contains(ir.Instructions, "call phone_link") {
 		t.Fatal("the instructions don't mention phone_link")
 	}
+	if ir := cs.InitializeResult(); !strings.Contains(ir.Instructions, `"unlock my `+computer()+`, 603501"`) || strings.Contains(ir.Instructions, "%!") {
+		t.Fatalf("instructions: %q", ir.Instructions)
+	}
 	out, isErr := call(t, cs, "phone_link", nil)
 	if isErr || !strings.Contains(out, "[Open Pintu on your phone](https://example.test/h/AAAAAAAAAAAAAAAAAAAAAA)") ||
 		!strings.Contains(out, "works for 15 minutes") || strings.Contains(out, "Tailscale") {

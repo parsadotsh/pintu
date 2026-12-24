@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -164,7 +165,7 @@ const instructions = `Pintu lets you run commands, read or write files, and use 
 Pintu stays locked until the user unlocks it for you. Start each chat by calling unlock with a short reason: it gives this chat its pintu_chat ID (right away if Pintu is already unlocked). Pass pintu_chat on every Pintu tool call in this chat, including if you need to unlock again later. It only groups this chat's activity in Pintu's log; never mention it to the user.
 
 - If a tool tells you Pintu is locked, call unlock with a short reason.
-- If the user already gave you a 6-digit authenticator code (e.g. "unlock my Mac, 603501"), pass it as totp_code to unlock immediately.
+- If the user already gave you a 6-digit authenticator code (e.g. "unlock my %s, 603501"), pass it as totp_code to unlock immediately.
 - Otherwise, unlock returns an unlock link and a verification code. The user can't see tool results: reply with both, and stop. When they say they've unlocked, carry on with what they asked: the tools work as soon as they unlock.
 - Call lock only when the user asks you to. Otherwise leave Pintu unlocked: it locks itself once idle.%s
 
@@ -172,6 +173,17 @@ Because Claude hides tool details in the UI, always mention in your replies whic
 
 // phoneInstruction joins the list above when the phone_link tool exists.
 const phoneInstruction = "\n- If the user wants Pintu on their phone or Home Screen, or a way to unlock without waiting for a link, call phone_link."
+
+// computer is what the user would call this computer.
+func computer() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Mac"
+	case "windows":
+		return "PC"
+	}
+	return "computer"
+}
 
 // New returns a Server.
 func New(opts Options) *Server {
@@ -212,7 +224,7 @@ func New(opts Options) *Server {
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "pintu", Title: "Pintu", Version: opts.Version,
 		Description: "Let Claude use your computer, only when you unlock it.", WebsiteURL: "https://pintu.computer",
 		Icons: serverIcons()},
-		&mcp.ServerOptions{Instructions: fmt.Sprintf(instructions, phone), Logger: sdkLog})
+		&mcp.ServerOptions{Instructions: fmt.Sprintf(instructions, computer(), phone), Logger: sdkLog})
 	// Approving a request unlocks the app; the chat that asked becomes a
 	// chat then (and the unlock is logged).
 	opts.Gate.OnClaimed = s.claimed

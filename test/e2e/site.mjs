@@ -51,7 +51,7 @@ try {
   await draw("share.png", 1200, 630, `<style>@font-face{font-family:G;src:url(data:font/woff2;base64,${font});font-weight:100 900}
     body{background:#f5f5f4;color:#18181b;font-family:G;height:630px;display:flex;flex-direction:column;align-items:center;justify-content:center;-webkit-font-smoothing:antialiased}
     h1{font-size:76px;font-weight:600;letter-spacing:-.03em;line-height:1.1;margin-top:4px} p{font-size:34px;color:#52525b;margin-top:12px}</style>
-    <img src="${icon}" width="280" height="280"><h1>Pintu</h1><p>Let Claude use your Mac, locked until you let it in.</p>`);
+    <img src="${icon}" width="280" height="280"><h1>Pintu</h1><p>Let Claude use your computer, locked until you let it in.</p>`);
 } finally {
   h.stop();
   await browser.close().catch(() => {});
