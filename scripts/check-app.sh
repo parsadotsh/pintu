@@ -10,7 +10,9 @@ zip="$1" version="$2"
 
 tmp="$(mktemp -d)"
 pid=""
-trap '[[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# macOS's bash 3.2 would otherwise report success after an unset variable.
+finished=""
+trap '[[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true; rm -rf "$tmp"; [[ -n "$finished" ]] || exit 1' EXIT
 ditto -x -k "$zip" "$tmp"
 codesign --verify --deep --strict "$tmp/Pintu.app"
 bin="$tmp/Pintu.app/Contents/MacOS/Pintu"
@@ -44,3 +46,4 @@ starts() {
 
 starts headless --headless
 if [[ -n "${CI:-}" ]]; then starts window; fi
+finished=1

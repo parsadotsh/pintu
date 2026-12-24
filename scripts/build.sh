@@ -133,7 +133,8 @@ if [[ "$release" == release-windows ]]; then
   compile windows amd64 dist/pintu-windows-amd64.exe
   if command -v makensis >/dev/null; then
     tmp="$(mktemp -d)"
-    trap 'rm -rf "$tmp"' EXIT
+    finished=""
+    trap 'rm -rf "$tmp"; [[ -n "$finished" ]] || exit 1' EXIT
     bundle ico "$tmp/Pintu.ico"
     bundle notices "$tmp/notices.txt" windows
     short="${VERSION#v}"
@@ -143,12 +144,14 @@ if [[ "$release" == release-windows ]]; then
   else
     echo "No makensis: skipping Pintu-Setup.exe." >&2
   fi
+  finished=1
   exit
 fi
 
 if [[ "$release" == release ]]; then
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+  finished=""
+  trap 'rm -rf "$tmp"; [[ -n "$finished" ]] || exit 1' EXIT
   compile darwin arm64 "$tmp/arm64" & arm64=$!
   compile darwin amd64 "$tmp/amd64" & amd64=$!
   wait "$arm64"
@@ -160,6 +163,7 @@ if [[ "$release" == release ]]; then
   ./scripts/signing/adhoc.sh "$app"
   bundle zip "$app" dist/Pintu-unsigned.zip
   buildinfo "darwin/universal" dist/Pintu-unsigned.zip | tee dist/buildinfo.txt
+  finished=1 # (bash 3.2 reports success after an unset variable)
   exit
 fi
 

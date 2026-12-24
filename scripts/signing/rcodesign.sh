@@ -14,12 +14,14 @@ dir="${XDG_CACHE_HOME:-$HOME/.cache}/pintu-build/rcodesign-$version-$build"
 if [[ ! -x "$dir/rcodesign" ]]; then
   mkdir -p "$dir"
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+  finished=""
+  trap 'rm -rf "$tmp"; [[ -n "$finished" ]] || exit 1' EXIT
   name="apple-codesign-$version-$build"
   curl -fsSL --retry 5 -o "$tmp/a.tar.gz" "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$version/$name.tar.gz"
   got="$(openssl dgst -sha256 -r "$tmp/a.tar.gz" | cut -d' ' -f1)"
   [[ "$got" == "$sum" ]] || { echo "rcodesign's download isn't the expected file." >&2; exit 1; }
   tar -xzf "$tmp/a.tar.gz" -C "$tmp"
   mv "$tmp/$name/rcodesign" "$dir/rcodesign"
+  finished=1
 fi
 echo "$dir/rcodesign"

@@ -11,7 +11,9 @@ bin="$(realpath "$1")" version="$2"
 
 tmp="$(mktemp -d)"
 pid=""
-trap '[[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# macOS's bash 3.2 would otherwise report success after an unset variable.
+finished=""
+trap '[[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true; rm -rf "$tmp"; [[ -n "$finished" ]] || exit 1' EXIT
 chmod +x "$bin"
 got="$("$bin" --version)"
 [[ "$got" == *"$version"* ]] || { echo "It says it is \"$got\", not $version." >&2; exit 1; }
@@ -43,3 +45,4 @@ at_home "$tmp/home/.local/bin/pintu" uninstall >"$tmp/out"
 left="$(find "$tmp/home" -type f)"
 [[ -z "$left" ]] || { echo "Uninstalling left: $left" >&2; exit 1; }
 echo "  installs and uninstalls"
+finished=1

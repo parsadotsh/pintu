@@ -13,9 +13,11 @@ tag="${1:?usage: verify.sh <tag>}"
 repo="parsadotsh/pintu"
 
 tmp="$(mktemp -d)"
-trap 'git worktree remove --force "$tmp/src" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# macOS's bash 3.2 would otherwise report success after an unset variable.
+finished=""
+trap 'git worktree remove --force "$tmp/src" 2>/dev/null || true; rm -rf "$tmp"; [[ -n "$finished" ]] || exit 1' EXIT
 
-echo "Downloading $tag…"
+echo "Downloading ${tag}…"
 gh release download "$tag" --repo "$repo" --dir "$tmp/release"
 
 linux=()
@@ -41,6 +43,7 @@ if [[ ${#linux[@]} != 0 ]]; then
 fi
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "The Mac app needs a Mac to check."
+  finished=1
   exit
 fi
 VERSION="$tag" "$tmp/src/scripts/build.sh" release >"$tmp/build.log" 2>&1 || { tail -30 "$tmp/build.log" >&2; exit 1; }
@@ -63,3 +66,4 @@ else
   diff "$tmp/release/buildinfo.txt" "$tmp/src/dist/buildinfo.txt" || true
   exit 1
 fi
+finished=1

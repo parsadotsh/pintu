@@ -18,7 +18,9 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 
 umask 077
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+# macOS's bash 3.2 would otherwise report success after an unset variable.
+finished=""
+trap 'rm -rf "$tmp"; [[ -n "$finished" ]] || exit 1' EXIT
 rcodesign="$(./scripts/signing/rcodesign.sh)"
 env -u GOOS -u GOARCH CGO_ENABLED=0 go build -o "$tmp/bundle" ./scripts/bundle
 "$tmp/bundle" requirement "$cert" "$tmp/requirement"
@@ -50,3 +52,4 @@ if [[ "$(uname -s)" == Darwin ]]; then
 fi
 mv "$tmp/signed.zip" "$out"
 echo "Signed, and otherwise the same: $out"
+finished=1

@@ -18,7 +18,9 @@ dir="${1:?usage: new-key.sh <folder>}" cert="${2:-internal/update/signing.pem}"
 mkdir -p "$dir"
 chmod 700 "$dir"
 cnf="$(mktemp)"
-trap 'rm -f "$cnf"' EXIT
+# macOS's bash 3.2 would otherwise report success after an unset variable.
+finished=""
+trap 'rm -f "$cnf"; [[ -n "$finished" ]] || exit 1' EXIT
 cat >"$cnf" <<CNF
 [req]
 distinguished_name = dn
@@ -37,3 +39,4 @@ openssl req -x509 -sha256 -newkey rsa:4096 -nodes -days 10957 -config "$cnf" \
 chmod 644 "$cert"
 echo "Key:         $dir/pintu-signing-key.pem"
 echo "Certificate: $cert"
+finished=1
